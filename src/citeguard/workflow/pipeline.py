@@ -80,7 +80,7 @@ _NON_PAPER_HOST_PREFIXES: tuple[str, ...] = (
     "wiki.",
 )
 _NON_PAPER_PATH_RE = re.compile(
-    r"/(?:blog|blogs|docs|doc|documentation|news|models|datasets|spaces|releases|wiki)(?:[/?#]|$)",
+    r"/(?:blog|blogs|docs|doc|documentation|help|news|models|datasets|spaces|releases|wiki)(?:[/?#]|$)",
     re.I,
 )
 

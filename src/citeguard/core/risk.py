@@ -35,7 +35,7 @@ NOT_FOUND_QUORUM: int = 3
 DISTINCTIVE_TITLE_WORDS: int = 4
 
 _NON_PAPER_TYPES = frozenset({"online", "software", "webpage", "manual"})
-_NON_PAPER_PATH_RE = re.compile(r"/(?:blog|docs|documentation)(?:[/?#]|$)", re.I)
+_NON_PAPER_PATH_RE = re.compile(r"/(?:blog|docs|documentation|help)(?:[/?#]|$)", re.I)
 
 _MESSAGES: dict[str, dict[str, str]] = {
     "zh": {
@@ -44,7 +44,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "RES_HF": "链接指向 Hugging Face 平台页面",
         "RES_GITHUB_IO": "链接指向 GitHub Pages 项目主页",
         "RES_DOCS_HOST": "链接指向文档站点（docs.*）",
-        "RES_BLOG_PATH": "链接指向博客或文档路径",
+        "RES_BLOG_PATH": "链接指向博客、文档或帮助中心路径",
         "RETRACTED": "外部权威数据库标记该文献已撤稿",
         "ARXIV_NOT_FOUND": "引用的 arXiv 编号不存在",
         "ARXIV_MISMATCH": "arXiv 编号与按题名找到的文献不一致",
@@ -76,6 +76,9 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "PDF_SUFFIX_GLUED_LOW": (
             "题名末尾疑似粘连了 PDF 提取的发表场所或卷期信息，请清理尾缀并核对原文献"
         ),
+        "NON_PAPER_WEBPAGE_TITLE": (
+            "非论文网页可访问，但网页 HTML 标题与引用描述格式不同，请打开链接核对页面主体内容"
+        ),
         "BIB_SLIP": "书目信息与来源存在差异：{codes}",
         "PENDING_CONSTRAINTS": "进一步复核仍有未解决的问题：{codes}",
         "INCOMPLETE_SEARCH": "核查未完成：{searched} 个来源完成检索，{failed} 个来源未能访问",
@@ -87,7 +90,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "RES_HF": "URL points to a Hugging Face page",
         "RES_GITHUB_IO": "URL points to a GitHub Pages site",
         "RES_DOCS_HOST": "URL points to a documentation host (docs.*)",
-        "RES_BLOG_PATH": "URL points to a /blog/ or /docs/ path",
+        "RES_BLOG_PATH": "URL points to a /blog/, /docs/, or /help/ path",
         "RETRACTED": "External registry marks this publication as retracted",
         "ARXIV_NOT_FOUND": "Cited arXiv identifier was not found",
         "ARXIV_MISMATCH": "Cited arXiv identifier disagrees with the title-matched work",
@@ -138,6 +141,10 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "PDF_SUFFIX_GLUED_LOW": (
             "Title appears to have a trailing venue or volume suffix glued during PDF extraction; "
             "clean the suffix and verify against the source"
+        ),
+        "NON_PAPER_WEBPAGE_TITLE": (
+            "Non-paper webpage is reachable, but its HTML <title> differs from the citation "
+            "description; open the URL to verify"
         ),
         "BIB_SLIP": "Bibliographic fields differ from source: {codes}",
         "PENDING_CONSTRAINTS": "Unresolved issues remain after follow-up: {codes}",
@@ -195,7 +202,7 @@ def resource_reasons(result: dict[str, Any], *, lang: str = "zh") -> list[str]:
         signals.append(_msg("RES_HF", resolved_lang))
     elif host.endswith(".github.io"):
         signals.append(_msg("RES_GITHUB_IO", resolved_lang))
-    elif host.startswith("docs."):
+    elif host.startswith("docs.") or host.endswith(".readthedocs.io"):
         signals.append(_msg("RES_DOCS_HOST", resolved_lang))
     elif _NON_PAPER_PATH_RE.search(path):
         signals.append(_msg("RES_BLOG_PATH", resolved_lang))
@@ -476,12 +483,20 @@ def _triage_matched_conflicts(
             )
 
     is_github_repo_fallback = api_data.get("metadata_route") == "github_repository_title"
+    is_reachable_non_paper_webpage = (
+        (result.get("source") == "webpage" or api_data.get("source") == "webpage")
+        and bool(result.get("api_data"))
+        and bool(resource_reasons(result, lang=lang))
+    )
+    if is_reachable_non_paper_webpage and "TITLE_MISMATCH" in codes and not is_github_repo_fallback:
+        low.append(_msg("NON_PAPER_WEBPAGE_TITLE", lang))
     if (
         "TITLE_MISMATCH" in codes
         and not via_identifier
         and bool(result.get("api_data"))
         and not is_github_repo_fallback
         and not is_github_citation
+        and not is_reachable_non_paper_webpage
         and not extraction_glued_suffix
     ):
         medium.append(_msg("TITLE_MISMATCH_MED", lang))

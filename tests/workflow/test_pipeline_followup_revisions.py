@@ -328,6 +328,7 @@ def test_version_patch_retains_canonical_entrytype_venue_and_pages() -> None:
         ("https://docs.livekit.io/agents/overview/", "article"),
         ("https://github.com/modelcontextprotocol/servers", "article"),
         ("https://openai.com/blog/introducing-realtime-api", "article"),
+        ("https://www.alibabacloud.com/help/en/model-studio/realtime-api", "article"),
         ("https://modelcontextprotocol.io/introduction", "article"),
         ("https://myproject.readthedocs.io/en/latest/", "misc"),
         ("https://example.org/project-page", "software"),
@@ -398,3 +399,49 @@ def test_non_paper_url_fast_path_skips_academic_waterfall_and_expanded_followup(
             tr["source"] == "expanded_title_search" and tr["outcome"] == "skipped"
             for tr in pass2["follow_up"]["source_trace"]
         )
+
+
+def test_needs_follow_up_skips_already_fetched_non_paper_webpage() -> None:
+    from citeguard.workflow.followup import needs_follow_up
+
+    fetched_hf = {
+        "key": "ref-027",
+        "status": "ERROR",
+        "source": "webpage",
+        "api_data": {"title": "nvidia/nemotron · Hugging Face", "url": "https://huggingface.co/nvidia/nemotron"},
+        "original_fields": {
+            "ID": "ref-027",
+            "ENTRYTYPE": "article",
+            "title": "Nemotron ASR Model",
+            "url": "https://huggingface.co/nvidia/nemotron",
+        },
+    }
+    assert needs_follow_up(fetched_hf) is False
+
+    fetched_help = {
+        "key": "ref-053",
+        "status": "WARNING",
+        "source": "webpage",
+        "api_data": {"title": "Realtime API Help", "url": "https://www.alibabacloud.com/help/en/doc"},
+        "original_fields": {
+            "ID": "ref-053",
+            "ENTRYTYPE": "article",
+            "title": "Alibaba Realtime Docs",
+            "url": "https://www.alibabacloud.com/help/en/doc",
+        },
+    }
+    assert needs_follow_up(fetched_help) is False
+
+    # Normal paper without non-paper URL still requires follow-up
+    normal_paper = {
+        "key": "ref-099",
+        "status": "WARNING",
+        "source": "crossref",
+        "api_data": {"title": "Some Academic Paper"},
+        "original_fields": {"ID": "ref-099", "ENTRYTYPE": "article", "title": "Some Academic Paper"},
+    }
+    assert needs_follow_up(normal_paper) is True
+
+    # Non-paper URL that was NOT fetched (api_data is None) still allows follow-up retry
+    unfetched_hf = {**fetched_hf, "source": None, "api_data": None}
+    assert needs_follow_up(unfetched_hf) is True

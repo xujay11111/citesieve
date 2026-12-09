@@ -434,3 +434,83 @@ def test_cli_non_tty_prints_plain_progress_lines_every_10_entries(
     out = capsys.readouterr().out
     assert "[Pass 1] Verified 10/12 entries" in out
     assert "[Pass 1] Verified 12/12 entries" in out
+
+
+def test_cli_concurrent_followup_propagates_runtime_and_preserves_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CLI Pass 2 follow-up runs concurrently with Runtime context propagation and preserves order."""
+    bib_entries = [
+        f"@article{{f{i:02d}, title={{Unresolved Paper {i}}}, author={{Author {i}}}, year={{2024}}}}\n"
+        for i in range(1, 13)
+    ]
+    bib = tmp_path / "fu12.bib"
+    bib.write_text("".join(bib_entries), encoding="utf-8")
+
+    seen_runtimes: list[sources.Runtime | None] = []
+    seen_threads: set[int] = set()
+
+    def fake_verify(entry: dict, **_kw) -> dict:
+        return {
+            "key": entry["ID"],
+            "status": "WARNING",
+            "bib_title": entry["title"],
+            "bib_authors": entry["author"],
+            "bib_year": "2024",
+            "source": "crossref",
+            "match_score": 90,
+            "api_data": {"title": entry["title"], "authors": [entry["author"]], "year": "2023"},
+            "checks": {
+                "title": {"state": "matched", "input_value": entry["title"], "source_value": entry["title"]},
+                "authors": {"state": "matched", "input_value": entry["author"], "source_value": [entry["author"]]},
+                "year": {"state": "needs_review", "input_value": "2024", "source_value": "2023"},
+            },
+            "issues": ["Year differs"],
+            "issue_details": [{"code": "YEAR_DIFFERENCE", "field": "year", "severity": "warning", "message": "Year differs"}],
+            "source_trace": [],
+            "original_fields": entry,
+        }
+
+    import threading
+    import time
+
+    def fake_review(entry: dict, initial: dict, **_kw) -> dict:
+        seen_runtimes.append(sources.current_runtime())
+        seen_threads.add(threading.get_ident())
+        time.sleep(0.02)
+        return {
+            **initial,
+            "follow_up": {
+                "outcome": "SUPPORTED",
+                "explanation": f"Confirmed {entry['ID']}",
+                "completed": True,
+                "remaining_issue_codes": [],
+                "evidence": [],
+                "source_trace": [],
+            },
+        }
+
+    with (
+        patch("citeguard.workflow.pipeline.verify_reference", side_effect=fake_verify),
+        patch("citeguard.workflow.cli.review_reference", side_effect=fake_review),
+    ):
+        rc = cli_main(
+            [
+                "check",
+                str(bib),
+                "--lang",
+                "en",
+                "--no-cache",
+                "--workers",
+                "4",
+                "--fail-on",
+                "none",
+            ]
+        )
+    assert rc == 0
+    assert len(seen_runtimes) == 12
+    assert all(rt is not None for rt in seen_runtimes)
+    assert len(seen_threads) >= 2  # Ran concurrently across worker threads!
+    out = capsys.readouterr().out
+    assert "[Follow-up] Reviewed 10/12 unresolved entries" in out
+    assert "[Follow-up] Reviewed 12/12 unresolved entries" in out

@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ from citeguard.models import ENTRY_STATUSES, RISK_LEVELS
 from citeguard.project.bib_patch import build_bib_patch
 from citeguard.project.intake import preview_input
 from citeguard.project.latex import collect_latex_project
-from citeguard.workflow.followup import needs_follow_up, review_reference
+from citeguard.workflow.followup import needs_follow_up, review_reference, unverified_follow_up
 from citeguard.workflow.jobs import make_report, render_entries_bibtex
 from citeguard.workflow.mcp_server import run_mcp_server
 from citeguard.workflow.pipeline import verify_entries
@@ -314,12 +315,39 @@ def _cmd_check(args: argparse.Namespace) -> int:
                 targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
                 if targets:
                     total_fu = len(targets)
+                    fu_workers = max(1, min(args.workers, total_fu))
+
+                    def _run_fu_item(idx: int) -> tuple[int, dict[str, Any]]:
+                        res = results[idx]
+                        try:
+                            updated = review_reference(by_key[res["key"]], res, lang=lang)
+                        except Exception as exc:
+                            updated = unverified_follow_up(res, exc, lang=lang)
+                        return idx, updated
+
+                    def _execute_followup(on_done: Any) -> None:
+                        if fu_workers == 1:
+                            for idx in targets:
+                                slot, updated = _run_fu_item(idx)
+                                results[slot] = updated
+                                on_done()
+                            return
+                        with ThreadPoolExecutor(max_workers=fu_workers) as pool:
+                            futures = [
+                                sources.submit_in_context(pool, _run_fu_item, idx)
+                                for idx in targets
+                            ]
+                            for fut in as_completed(futures):
+                                slot, updated = fut.result()
+                                results[slot] = updated
+                                on_done()
+
                     if plain_progress:
-                        for fu_done, idx in enumerate(targets, 1):
-                            res = results[idx]
-                            results[idx] = review_reference(
-                                by_key[res["key"]], res, lang=lang
-                            )
+                        fu_done = 0
+
+                        def _on_plain_fu() -> None:
+                            nonlocal fu_done
+                            fu_done += 1
                             if fu_done % 10 == 0 or fu_done == total_fu:
                                 msg = (
                                     f"[Follow-up] Reviewed {fu_done}/{total_fu} unresolved entries"
@@ -327,6 +355,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
                                     else f"[二轮补查] 已复核 {fu_done}/{total_fu} 条"
                                 )
                                 print(msg, flush=True)
+
+                        _execute_followup(_on_plain_fu)
                     else:
                         with Progress(
                             SpinnerColumn(),
@@ -340,12 +370,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
                                 "Follow-up..." if lang == "en" else "二轮补查中...",
                                 total=total_fu,
                             )
-                            for idx in targets:
-                                res = results[idx]
-                                results[idx] = review_reference(
-                                    by_key[res["key"]], res, lang=lang
-                                )
-                                progress.advance(fu_task, 1)
+                            _execute_followup(lambda: progress.advance(fu_task, 1))
 
     report = make_report(
         entries,

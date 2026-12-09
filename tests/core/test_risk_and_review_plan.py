@@ -510,3 +510,90 @@ def test_pdf_glued_venue_suffix_stays_low_while_real_hallucinations_stay_high_me
         id_routed = compare_entry(bad_entry, api_data=bad_api, source="crossref", match_score=88, lang="en")
         id_routed["source_trace"] = _trace(("crossref", "found"))
         assert assess_risk(id_routed, lang="en")["level"] == "high"
+
+
+def test_reachable_non_paper_webpage_title_mismatch_is_low_not_medium() -> None:
+    # Hugging Face model card (ref-027/044) & docs page (ref-049/050) reachable via source="webpage"
+    for key, title, url, html_title in (
+        (
+            "ref027",
+            "Nemotron-3.5-ASR-Streaming-0.6B Model Card",
+            "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+            "nvidia/nemotron-3.5-asr-streaming-0.6b · Hugging Face",
+        ),
+        (
+            "ref049",
+            "Pipecat Real-Time Voice Framework Documentation",
+            "https://docs.pipecat.ai/guides/supported-services",
+            "Supported Services - Pipecat",
+        ),
+        (
+            "ref053_live",
+            "Alibaba Cloud Real-Time Speech Recognition Service",
+            "https://www.alibabacloud.com/help/en/isi/developer-reference/overview",
+            "Overview - Intelligent Speech Interaction - Alibaba Cloud Documentation Center",
+        ),
+    ):
+        entry = {"ID": key, "ENTRYTYPE": "misc", "title": title, "url": url}
+        api_data = {
+            "source": "webpage",
+            "title": html_title,
+            "authors": [],
+            "year": None,
+            "url": url,
+            "metadata_route": "html_title",
+        }
+        compared = compare_entry(entry, api_data=api_data, source="webpage", match_score=30, lang="en")
+        risk_en = assess_risk(compared, lang="en")
+        risk_zh = assess_risk(compared, lang="zh")
+        assert risk_en["level"] == "low"
+        assert risk_zh["level"] == "low"
+        assert any("html <title>" in r.lower() for r in risk_en["reasons"])
+        assert any("网页" in r and "标题" in r for r in risk_zh["reasons"])
+
+    # Non-resource webpage URL OR academic article with journal MUST NOT be weakened
+    for non_resource_entry in (
+        {
+            "ID": "plain_web",
+            "ENTRYTYPE": "misc",
+            "title": "Totally Fabricated Paper Title Here",
+            "url": "https://example.org/papers/123",
+        },
+        {
+            "ID": "journal_paper",
+            "ENTRYTYPE": "article",
+            "title": "Totally Fabricated Paper Title Here",
+            "journal": "Nature",
+            "url": "https://www.alibabacloud.com/help/en/some-page",
+        },
+    ):
+        api_data = {
+            "source": "webpage",
+            "title": "Unrelated Completely Different Subject Matter",
+            "authors": [],
+            "year": None,
+            "url": non_resource_entry["url"],
+            "metadata_route": "html_title",
+        }
+        compared = compare_entry(non_resource_entry, api_data=api_data, source="webpage", match_score=10, lang="en")
+        assert assess_risk(compared, lang="en")["level"] == "medium"
+
+
+def test_help_docs_path_not_found_is_unknown_not_high() -> None:
+    # ref-053: alibabacloud.com/help/... when unreachable/NOT_FOUND -> unknown (not high)
+    res = {
+        "key": "ref053",
+        "status": "NOT_FOUND",
+        "original_fields": {
+            "ENTRYTYPE": "misc",
+            "title": "Alibaba Cloud Speech Synthesis API Guide",
+            "url": "https://www.alibabacloud.com/help/en/isi/getting-started",
+        },
+        "source_trace": _trace(
+            ("crossref_title", "no_match"),
+            ("openalex_title", "no_match"),
+            ("arxiv_title", "no_match"),
+        ),
+    }
+    assert resource_reasons(res, lang="en")
+    assert assess_risk(res, lang="en")["level"] == "unknown"

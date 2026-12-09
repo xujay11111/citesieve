@@ -50,7 +50,15 @@ _NON_SCHOLARLY_TYPES: frozenset[str] = frozenset({"software", "online", "webpage
 def needs_follow_up(result: dict[str, Any]) -> bool:
     """Return True if an entry is unresolved and has not completed follow-up yet."""
     review = result.get("follow_up") or {}
-    return result.get("status") != "OK" and not bool(review.get("completed"))
+    if result.get("status") == "OK" or bool(review.get("completed")):
+        return False
+    # If Pass 1 already fetched a reachable webpage for a non-paper URL resource,
+    # Pass 2 has no additional academic registries to query.
+    if result.get("source") == "webpage" and result.get("api_data"):
+        entry_fields = result.get("resolved_fields") or result.get("original_fields") or {}
+        if isinstance(entry_fields, dict) and is_non_paper_url_entry(entry_fields):
+            return False
+    return True
 
 
 def _strip_version(arxiv_id: str) -> str:
