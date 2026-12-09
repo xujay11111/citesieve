@@ -206,6 +206,22 @@ def _parse_arxiv_atom_entry(
     if updated:
         pub_dates["updated"] = updated[:10]
 
+    abstract = clean_text(entry.findtext(f"{_ATOM_NS}summary", ""))
+    extra: dict[str, Any] = {
+        "metadata_url": final_url,
+        "requested_identifier": requested_identifier,
+        "returned_identifier": returned,
+        "requested_version": requested_identifier if explicit else None,
+        "returned_version": returned_version_match.group() if returned_version_match else None,
+        "date_basis": {
+            "year_field": "atom:published",
+            "published": published,
+            "updated": updated,
+        },
+    }
+    if abstract:
+        extra["abstract"] = abstract
+
     return SourceRecord(
         source="arxiv",
         title=title,
@@ -219,18 +235,7 @@ def _parse_arxiv_atom_entry(
         metadata_route="arxiv_atom",
         publication_dates=pub_dates,
         raw_id=returned,
-        extra={
-            "metadata_url": final_url,
-            "requested_identifier": requested_identifier,
-            "returned_identifier": returned,
-            "requested_version": requested_identifier if explicit else None,
-            "returned_version": returned_version_match.group() if returned_version_match else None,
-            "date_basis": {
-                "year_field": "atom:published",
-                "published": published,
-                "updated": updated,
-            },
-        },
+        extra=extra,
     ).to_dict()
 
 
@@ -764,6 +769,19 @@ def search_arxiv_candidates(
         if updated:
             pub_dates["updated"] = updated[:10]
 
+        abstract = clean_text(entry.findtext(f"{_ATOM_NS}summary", ""))
+        extra: dict[str, Any] = {
+            "query": query,
+            "returned_identifier": identifier,
+            "date_basis": {
+                "year_field": "atom:published",
+                "published": published,
+                "updated": updated,
+            },
+        }
+        if abstract:
+            extra["abstract"] = abstract
+
         results.append(
             SourceRecord(
                 source="arxiv_title",
@@ -778,15 +796,7 @@ def search_arxiv_candidates(
                 metadata_route="arxiv_atom_search",
                 publication_dates=pub_dates,
                 raw_id=identifier,
-                extra={
-                    "query": query,
-                    "returned_identifier": identifier,
-                    "date_basis": {
-                        "year_field": "atom:published",
-                        "published": published,
-                        "updated": updated,
-                    },
-                },
+                extra=extra,
             ).to_dict()
         )
     return results

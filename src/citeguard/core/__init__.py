@@ -21,7 +21,14 @@ from citeguard.core.compare.title import (
     title_spacing_variant,
     title_word_difference,
 )
-from citeguard.core.compare.venues import canonical_venue_match, normalize_venue
+from citeguard.core.compare.venues import (
+    canonical_venue_display,
+    canonical_venue_match,
+    is_known_academic_venue,
+    normalize_venue,
+)
+from citeguard.core.duplicates import find_duplicate_entries
+from citeguard.core.enrich import plan_enrichment_changes
 from citeguard.core.loader import (
     BibInput,
     inspect_bib,
@@ -65,15 +72,18 @@ __all__ = [
     "assess_risk",
     "author_checks",
     "build_review_plan",
+    "canonical_venue_display",
     "canonical_venue_match",
     "compare_entry",
     "east_asian_order_swap",
     "expand_latex_commands",
     "extract_arxiv_id",
     "extract_title_numbers",
+    "find_duplicate_entries",
     "github_repository",
     "given_name_variant",
     "inspect_bib",
+    "is_known_academic_venue",
     "is_pdf_glued_title",
     "is_title_with_glued_suffix",
     "load_bib",
@@ -84,6 +94,7 @@ __all__ = [
     "normalize_title",
     "normalize_venue",
     "parse_author",
+    "plan_enrichment_changes",
     "resolve_inheritance",
     "resource_reasons",
     "review_plan_csv",

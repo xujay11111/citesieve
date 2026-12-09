@@ -417,7 +417,155 @@ def canonical_venue_match(left: str, right: str) -> bool:
     return fuzz.token_sort_ratio(left_exp, right_exp) >= 72
 
 
+_CANONICAL_DISPLAY: dict[str, tuple[str, str]] = {
+    # ML / AI
+    "neurips": ("NeurIPS", "Advances in Neural Information Processing Systems"),
+    "iclr": ("ICLR", "International Conference on Learning Representations"),
+    "icml": ("ICML", "International Conference on Machine Learning"),
+    "aistats": ("AISTATS", "International Conference on Artificial Intelligence and Statistics"),
+    "uai": ("UAI", "Conference on Uncertainty in Artificial Intelligence"),
+    "colt": ("COLT", "Conference on Learning Theory"),
+    "aaai": ("AAAI", "AAAI Conference on Artificial Intelligence"),
+    "ijcai": ("IJCAI", "International Joint Conference on Artificial Intelligence"),
+    "ecai": ("ECAI", "European Conference on Artificial Intelligence"),
+    "jmlr": ("JMLR", "Journal of Machine Learning Research"),
+    "tmlr": ("TMLR", "Transactions on Machine Learning Research"),
+    "colm": ("COLM", "Conference on Language Modeling"),
+    # CV / Graphics / Multimedia
+    "cvpr": ("CVPR", "IEEE/CVF Conference on Computer Vision and Pattern Recognition"),
+    "iccv": ("ICCV", "IEEE/CVF International Conference on Computer Vision"),
+    "eccv": ("ECCV", "European Conference on Computer Vision"),
+    "wacv": ("WACV", "IEEE/CVF Winter Conference on Applications of Computer Vision"),
+    "bmvc": ("BMVC", "British Machine Vision Conference"),
+    "accv": ("ACCV", "Asian Conference on Computer Vision"),
+    "tpami": ("TPAMI", "IEEE Transactions on Pattern Analysis and Machine Intelligence"),
+    "ijcv": ("IJCV", "International Journal of Computer Vision"),
+    "tip": ("TIP", "IEEE Transactions on Image Processing"),
+    "siggraph": ("SIGGRAPH", "ACM Transactions on Graphics"),
+    "acmmm": ("ACM MM", "ACM International Conference on Multimedia"),
+    # NLP / Speech
+    "acl": ("ACL", "Annual Meeting of the Association for Computational Linguistics"),
+    "emnlp": ("EMNLP", "Conference on Empirical Methods in Natural Language Processing"),
+    "naacl": ("NAACL", "North American Chapter of the Association for Computational Linguistics"),
+    "eacl": ("EACL", "European Chapter of the Association for Computational Linguistics"),
+    "tacl": ("TACL", "Transactions of the Association for Computational Linguistics"),
+    "coling": ("COLING", "International Conference on Computational Linguistics"),
+    "lrec": ("LREC", "International Conference on Language Resources and Evaluation"),
+    "icassp": ("ICASSP", "IEEE International Conference on Acoustics, Speech and Signal Processing"),
+    "interspeech": ("INTERSPEECH", "INTERSPEECH"),
+    # Robotics
+    "rss": ("RSS", "Robotics: Science and Systems"),
+    "icra": ("ICRA", "IEEE International Conference on Robotics and Automation"),
+    "iros": ("IROS", "IEEE/RSJ International Conference on Intelligent Robots and Systems"),
+    "corl": ("CoRL", "Conference on Robot Learning"),
+    "ral": ("RA-L", "IEEE Robotics and Automation Letters"),
+    "tro": ("T-RO", "IEEE Transactions on Robotics"),
+    "ijrr": ("IJRR", "The International Journal of Robotics Research"),
+    # Data Mining / Web / IR / HCI / DB
+    "kdd": ("KDD", "ACM SIGKDD International Conference on Knowledge Discovery and Data Mining"),
+    "www": ("WWW", "ACM Web Conference"),
+    "sigir": ("SIGIR", "ACM SIGIR Conference on Research and Development in Information Retrieval"),
+    "wsdm": ("WSDM", "ACM International Conference on Web Search and Data Mining"),
+    "cikm": ("CIKM", "ACM International Conference on Information and Knowledge Management"),
+    "recsys": ("RecSys", "ACM Conference on Recommender Systems"),
+    "chi": ("CHI", "CHI Conference on Human Factors in Computing Systems"),
+    "uist": ("UIST", "ACM Symposium on User Interface Software and Technology"),
+    "cscw": ("CSCW", "ACM Conference on Computer-Supported Cooperative Work and Social Computing"),
+    "sigmod": ("SIGMOD", "ACM SIGMOD International Conference on Management of Data"),
+    "vldb": ("PVLDB", "Proceedings of the VLDB Endowment"),
+    "icde": ("ICDE", "IEEE International Conference on Data Engineering"),
+    # Systems / Architecture / Networking / Security / PL / SE / Theory
+    "osdi": ("OSDI", "USENIX Symposium on Operating Systems Design and Implementation"),
+    "sosp": ("SOSP", "ACM Symposium on Operating Systems Principles"),
+    "nsdi": ("NSDI", "USENIX Symposium on Networked Systems Design and Implementation"),
+    "eurosys": ("EuroSys", "European Conference on Computer Systems"),
+    "atc": ("USENIX ATC", "USENIX Annual Technical Conference"),
+    "asplos": ("ASPLOS", "Architectural Support for Programming Languages and Operating Systems"),
+    "isca": ("ISCA", "International Symposium on Computer Architecture"),
+    "micro": ("MICRO", "IEEE/ACM International Symposium on Microarchitecture"),
+    "ieee_micro": ("IEEE Micro", "IEEE Micro"),
+    "hpca": ("HPCA", "IEEE International Symposium on High-Performance Computer Architecture"),
+    "sigcomm": ("SIGCOMM", "ACM SIGCOMM Conference"),
+    "mobicom": ("MobiCom", "ACM International Conference on Mobile Computing and Networking"),
+    "ccs": ("CCS", "ACM Conference on Computer and Communications Security"),
+    "ieee_sp": ("IEEE S&P", "IEEE Symposium on Security and Privacy"),
+    "usenix_sec": ("USENIX Security", "USENIX Security Symposium"),
+    "ndss": ("NDSS", "Network and Distributed System Security Symposium"),
+    "popl": ("POPL", "ACM SIGPLAN Symposium on Principles of Programming Languages"),
+    "pldi": ("PLDI", "ACM SIGPLAN Conference on Programming Language Design and Implementation"),
+    "oopsla": ("OOPSLA", "Proceedings of the ACM on Programming Languages (OOPSLA)"),
+    "icse": ("ICSE", "International Conference on Software Engineering"),
+    "fse": ("FSE", "ACM International Conference on the Foundations of Software Engineering"),
+    "stoc": ("STOC", "ACM Symposium on Theory of Computing"),
+    "focs": ("FOCS", "IEEE Symposium on Foundations of Computer Science"),
+    "soda": ("SODA", "ACM-SIAM Symposium on Discrete Algorithms"),
+    # General Science / BioMed / Physics / Math / Preprints
+    "nature": ("Nature", "Nature"),
+    "nature_comm": ("Nat. Commun.", "Nature Communications"),
+    "nature_mi": ("Nat. Mach. Intell.", "Nature Machine Intelligence"),
+    "nature_med": ("Nat. Med.", "Nature Medicine"),
+    "nature_methods": ("Nat. Methods", "Nature Methods"),
+    "nature_biotech": ("Nat. Biotechnol.", "Nature Biotechnology"),
+    "nature_genet": ("Nat. Genet.", "Nature Genetics"),
+    "nature_neuro": ("Nat. Neurosci.", "Nature Neuroscience"),
+    "nature_phys": ("Nat. Phys.", "Nature Physics"),
+    "science": ("Science", "Science"),
+    "science_adv": ("Sci. Adv.", "Science Advances"),
+    "science_robotics": ("Sci. Robot.", "Science Robotics"),
+    "science_transl_med": ("Sci. Transl. Med.", "Science Translational Medicine"),
+    "cell": ("Cell", "Cell"),
+    "cell_reports": ("Cell Rep.", "Cell Reports"),
+    "cell_systems": ("Cell Syst.", "Cell Systems"),
+    "lancet": ("The Lancet", "The Lancet"),
+    "lancet_oncol": ("Lancet Oncol.", "The Lancet Oncology"),
+    "lancet_digital_health": ("Lancet Digit. Health", "The Lancet Digital Health"),
+    "nejm": ("NEJM", "The New England Journal of Medicine"),
+    "bmj": ("BMJ", "British Medical Journal"),
+    "jama": ("JAMA", "Journal of the American Medical Association"),
+    "jama_network_open": ("JAMA Netw. Open", "JAMA Network Open"),
+    "pnas": ("PNAS", "Proceedings of the National Academy of Sciences"),
+    "miccai": ("MICCAI", "Medical Image Computing and Computer Assisted Intervention"),
+    "bioinformatics": ("Bioinformatics", "Bioinformatics"),
+    "bmc_bioinformatics": ("BMC Bioinform.", "BMC Bioinformatics"),
+    "brief_bioinformatics": ("Brief. Bioinform.", "Briefings in Bioinformatics"),
+    "ismb": ("ISMB", "Intelligent Systems for Molecular Biology"),
+    "prl": ("PRL", "Physical Review Letters"),
+    "prd": ("PRD", "Physical Review D"),
+    "prb": ("PRB", "Physical Review B"),
+    "pra": ("PRA", "Physical Review A"),
+    "prx": ("PRX", "Physical Review X"),
+    "rmp": ("Rev. Mod. Phys.", "Reviews of Modern Physics"),
+    "jhep": ("JHEP", "Journal of High Energy Physics"),
+    "ann_math": ("Ann. Math.", "Annals of Mathematics"),
+    "invent_math": ("Invent. Math.", "Inventiones Mathematicae"),
+    "jams": ("JAMS", "Journal of the American Mathematical Society"),
+    "sicomp": ("SICOMP", "SIAM Journal on Computing"),
+    "arxiv": ("arXiv", "arXiv preprint"),
+    "biorxiv": ("bioRxiv", "bioRxiv"),
+    "medrxiv": ("medRxiv", "medRxiv"),
+}
+
+
+def canonical_venue_display(venue: str, *, style: str = "preserve") -> str:
+    """Format a venue string as canonical 'short' abbreviation, 'full' name, or 'preserve'."""
+    if not isinstance(venue, str) or not venue.strip():
+        return ""
+    resolved_style = (style or "preserve").strip().lower()
+    if resolved_style == "preserve":
+        return venue
+    canon = _resolve_canonical_venue(venue)
+    if canon is None or canon not in _CANONICAL_DISPLAY:
+        return venue
+    short_name, full_name = _CANONICAL_DISPLAY[canon]
+    if resolved_style == "short":
+        return short_name
+    if resolved_style == "full":
+        return full_name
+    return venue
+
+
 __all__ = [
+    "canonical_venue_display",
     "canonical_venue_match",
     "is_known_academic_venue",
     "normalize_venue",

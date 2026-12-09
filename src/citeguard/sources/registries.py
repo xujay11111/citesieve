@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import urllib.parse
@@ -62,6 +63,48 @@ _OPENALEX_TYPE_MAP: dict[str, str] = {
     "report": "techreport",
     "dataset": "misc",
 }
+
+
+_JATS_TITLE_RE = re.compile(r"<\s*(?:jats:)?title\b[^>]*>\s*abstract\s*</\s*(?:jats:)?title\s*>", re.I)
+_XML_TAG_RE = re.compile(r"<[^>]+>")
+_OPENALEX_SELECT = (
+    "id,title,authorships,publication_year,primary_location,doi,type,biblio,"
+    "is_retracted,abstract_inverted_index"
+)
+
+
+def strip_jats_xml(text: Any) -> str:
+    """Strip JATS/HTML markup from Crossref abstracts into clean plain text."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    without_heading = _JATS_TITLE_RE.sub(" ", text)
+    plain = _XML_TAG_RE.sub(" ", without_heading)
+    return clean_text(html.unescape(plain))
+
+
+def reconstruct_openalex_abstract(inverted_index: Any) -> str:
+    """Decode an OpenAlex ``abstract_inverted_index`` mapping back into plain text."""
+    if not isinstance(inverted_index, dict) or not inverted_index:
+        return ""
+    tokens: list[tuple[int, str]] = []
+    max_tokens = 10_000
+    for word, positions in inverted_index.items():
+        if not isinstance(word, str) or not isinstance(positions, list):
+            continue
+        cleaned_word = word.strip()
+        if not cleaned_word:
+            continue
+        for pos in positions:
+            if isinstance(pos, int) and not isinstance(pos, bool) and pos >= 0:
+                tokens.append((pos, cleaned_word))
+                if len(tokens) >= max_tokens:
+                    break
+        if len(tokens) >= max_tokens:
+            break
+    if not tokens:
+        return ""
+    tokens.sort(key=lambda item: item[0])
+    return clean_text(" ".join(word for _, word in tokens))
 
 
 def _extract_year_from_date_parts(value: Any) -> str:
@@ -213,6 +256,9 @@ def _extract_crossref_record(
         extra["publisher_url"] = publisher_url
     if raw_type:
         extra["crossref_type"] = raw_type
+    abstract = strip_jats_xml(msg.get("abstract"))
+    if abstract:
+        extra["abstract"] = abstract
 
     record = SourceRecord(
         source=source,
@@ -442,6 +488,9 @@ def _extract_openalex_record(paper: dict[str, Any]) -> dict[str, Any]:
         extra["publisher_url"] = landing_url
     if raw_type:
         extra["openalex_type"] = raw_type
+    abstract = reconstruct_openalex_abstract(paper.get("abstract_inverted_index"))
+    if abstract:
+        extra["abstract"] = abstract
 
     record = SourceRecord(
         source="openalex",
@@ -463,20 +512,8 @@ def _extract_openalex_record(paper: dict[str, Any]) -> dict[str, Any]:
     return record.to_dict()
 
 
-def search_openalex_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
-    """Search OpenAlex works by title, keeping ``api_key`` strictly out of disk cache keys."""
-    query = normalize_title(title)
-    if not query:
-        return []
-    count = max(1, min(int(rows), 25))
-    base_params: dict[str, Any] = {
-        "search": query,
-        "per-page": count,
-        "select": "id,title,authorships,publication_year,primary_location,doi,type,biblio,is_retracted",
-    }
-    cache_url = f"{OA_SEARCH_URL}?{urllib.parse.urlencode(base_params)}"
-
-    request_params = dict(base_params)
+def _openalex_auth_params() -> dict[str, str]:
+    params: dict[str, str] = {}
     rt = current_runtime()
     api_key = (
         rt.credential_for("api.openalex.org")
@@ -484,7 +521,7 @@ def search_openalex_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
         else os.environ.get("OPENALEX_API_KEY", "").strip()
     )
     if api_key:
-        request_params["api_key"] = api_key
+        params["api_key"] = api_key
     email = (
         rt.effective_email()
         if rt is not None
@@ -494,7 +531,41 @@ def search_openalex_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
         )
     )
     if email:
-        request_params["mailto"] = email
+        params["mailto"] = email
+    return params
+
+
+def fetch_openalex_doi(doi: str) -> dict[str, Any] | None:
+    """Fetch a single OpenAlex work by DOI (with abstract reconstruction), or ``None`` if 404."""
+    normalized = normalize_doi(doi)
+    if not normalized:
+        return None
+    doi_url = f"https://doi.org/{normalized}"
+    endpoint = f"{OA_SEARCH_URL}/{urllib.parse.quote(doi_url, safe=':/')}"
+    base_params: dict[str, Any] = {"select": _OPENALEX_SELECT}
+    cache_url = f"{endpoint}?{urllib.parse.urlencode(base_params)}"
+    request_params = {**base_params, **_openalex_auth_params()}
+    data = http_get(endpoint, params=request_params, cache_url=cache_url)
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ApiRequestError("OpenAlex returned malformed work metadata")
+    return _extract_openalex_record(data)
+
+
+def search_openalex_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
+    """Search OpenAlex works by title, keeping ``api_key`` strictly out of disk cache keys."""
+    query = normalize_title(title)
+    if not query:
+        return []
+    count = max(1, min(int(rows), 25))
+    base_params: dict[str, Any] = {
+        "search": query,
+        "per-page": count,
+        "select": _OPENALEX_SELECT,
+    }
+    cache_url = f"{OA_SEARCH_URL}?{urllib.parse.urlencode(base_params)}"
+    request_params = {**base_params, **_openalex_auth_params()}
 
     data = http_get(OA_SEARCH_URL, params=request_params, cache_url=cache_url)
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):

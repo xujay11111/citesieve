@@ -41,6 +41,8 @@ DISTINCTIVE_TITLE_WORDS: int = 4
 _NON_PAPER_TYPES = frozenset({"online", "software", "webpage", "manual"})
 _BOOK_TYPES = frozenset({"book", "inbook", "booklet"})
 _NON_PAPER_PATH_RE = re.compile(r"/(?:blog|docs|documentation|help)(?:[/?#]|$)", re.I)
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+DISTINCTIVE_CJK_CHARS: int = 8
 
 _MESSAGES: dict[str, dict[str, str]] = {
     "zh": {
@@ -740,8 +742,14 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
     ]
     review = result.get("follow_up") or {}
     raw_title = str(fields.get("title") or result.get("bib_title") or "")
-    title_words = len(normalize_title(raw_title).split())
-    distinctive = not title_words or title_words >= DISTINCTIVE_TITLE_WORDS
+    norm_title = normalize_title(raw_title)
+    title_words = len(norm_title.split())
+    cjk_chars = len(_CJK_CHAR_RE.findall(norm_title))
+    distinctive = (
+        not title_words
+        or title_words >= DISTINCTIVE_TITLE_WORDS
+        or cjk_chars >= DISTINCTIVE_CJK_CHARS
+    )
     secondary = result.get("arxiv_comparison") or {}
     secondary_codes = _issue_codes(secondary)
     is_retracted = bool(result.get("retracted")) or "RETRACTED" in codes

@@ -18,6 +18,7 @@ from citeguard import __version__, core, sources
 from citeguard.i18n import normalize_lang
 from citeguard.models import ENTRY_STATUSES, RISK_LEVELS, SCHEMA_VERSION
 from citeguard.project.bib_patch import build_bib_patch
+from citeguard.workflow.claims import check_claims as run_claim_checks
 from citeguard.workflow.followup import (
     follow_up_constraints,
     needs_follow_up,
@@ -106,6 +107,7 @@ def make_report(
     unused_entries: int = 0,
     used_keys: int | None = None,
     source_kind: str | None = None,
+    claim_checks: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Construct the canonical Report JSON schema defined in docs/architecture.md Section 6."""
     lang = normalize_lang(lang)
@@ -126,6 +128,8 @@ def make_report(
         else list(raw_failures or [])
     )
 
+    duplicates = core.find_duplicate_entries(entries, results, lang=lang)
+
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "lang": lang,
@@ -135,7 +139,7 @@ def make_report(
             "selected_input": filename,
             "input_files": list(input_files) if input_files is not None else [filename],
             "scope": "bibliography_metadata",
-            "claim_support_checked": False,
+            "claim_support_checked": bool(claim_checks and claim_checks.get("checked_count")),
             "completed": bool(complete),
             "cache_hits": int(cache_hits),
             "execution_status": execution_status,
@@ -152,6 +156,7 @@ def make_report(
         "summary": {
             "counts": counts,
             "risk_counts": risk_counts,
+            "duplicate_groups": len(duplicates),
             "needs_review": bool(
                 not input_complete
                 or any(r.get("status") != "OK" or r.get("retracted") for r in results)
@@ -159,8 +164,11 @@ def make_report(
         },
         "diagnostics": diagnostics,
         "source_failures": failure_items,
+        "duplicates": duplicates,
         "references": results,
     }
+    if claim_checks is not None:
+        report["claim_checks"] = copy.deepcopy(claim_checks)
     if source_kind:
         report["run"]["source_kind"] = source_kind
     if revision:
@@ -325,6 +333,7 @@ class AuditJobs:
             "patched_bib": job.get("patched_bib"),
             "latest_diff": job.get("latest_diff", ""),
             "follow_up_enabled": job["follow_up_enabled"],
+            "citation_contexts": job.get("citation_contexts") or {},
             "acknowledgements": job["acknowledgements"],
             "report": job["report"],
             "error": job.get("error"),
@@ -380,6 +389,7 @@ class AuditJobs:
                 follow_up_enabled=job["follow_up_enabled"],
                 revision=job.get("revision_context"),
                 source_kind=job.get("source_kind"),
+                claim_checks=job.get("claim_checks"),
             )
             self._apply_acknowledgements(job)
             job["published"] = time.monotonic()
@@ -449,6 +459,8 @@ class AuditJobs:
                 "latest_diff": "",
                 "follow_up_enabled": follow_up_enabled,
                 "revision_context": revision_context,
+                "citation_contexts": copy.deepcopy(payload.get("citation_contexts") or {}),
+                "claim_checks": None,
                 "settings": copy.deepcopy(settings) if isinstance(settings, dict) else {},
                 "acknowledgements": {},
                 "progress": {"checked": 0, "total": len(entries), "phase": "queued"},
@@ -679,8 +691,11 @@ class AuditJobs:
                 if report
                 else {}
             )
+            rev_ctx = job.get("revision_context") or {}
+            parent_job_id = str(rev_ctx.get("parent_id") or "") or None
             return {
                 "id": job["id"],
+                "parent_job_id": parent_job_id,
                 "status": job["status"],
                 "filename": job["filename"],
                 "created_at": job["created_at"],
@@ -804,8 +819,13 @@ class AuditJobs:
                 self._write_snapshot(job_id, write_payload[0], write_payload[1])
 
             if rerun:
+                with self._lock:
+                    parent_job = self.jobs[job_id]
+                    parent_contexts = copy.deepcopy(parent_job.get("citation_contexts") or {})
+                    parent_source_kind = parent_job.get("source_kind")
                 child_payload = {
                     "filename": filename,
+                    "source_kind": parent_source_kind,
                     "entries": revised_entries,
                     "diagnostics": [
                         copy.deepcopy(d)
@@ -813,6 +833,7 @@ class AuditJobs:
                         if d.get("code") != "RUN_INTERRUPTED"
                     ],
                     "raw_bib": bib_patch["patched_bib"],
+                    "citation_contexts": parent_contexts,
                     "settings": settings,
                     "lang": lang,
                     "revision_context": {
@@ -876,6 +897,222 @@ class AuditJobs:
             "acknowledged": acknowledged,
             "note": note,
             "acknowledgements": acks_copy,
+        }
+
+    def enrich(self, job_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Plan safe additive .bib enrichment and return surgical changes + bib_patch."""
+        req = payload if isinstance(payload, dict) else {}
+        venue_style = str(req.get("venue_style") or "preserve").strip().lower()
+        if venue_style not in {"preserve", "short", "full"}:
+            raise ValueError("venue_style must be 'preserve', 'short', or 'full'")
+        requested_keys = req.get("keys")
+        if requested_keys is not None and (
+            not isinstance(requested_keys, list)
+            or not all(isinstance(k, str) for k in requested_keys)
+        ):
+            raise ValueError("keys must be a list of strings")
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            entries = copy.deepcopy(job["entries"])
+            results = copy.deepcopy(job["report"].get("references") or [])
+            lang = normalize_lang(req.get("lang") or job["lang"])
+            filename = job["filename"]
+            raw_bib = job["raw_bib"] or render_entries_bibtex(entries)
+
+        if requested_keys is not None:
+            key_set = set(requested_keys)
+            target_entries = [e for e in entries if e.get("ID") in key_set]
+            target_results = [r for r in results if r.get("key") in key_set]
+        else:
+            target_entries = entries
+            target_results = results
+
+        changes = core.plan_enrichment_changes(
+            target_entries,
+            target_results,
+            venue_style=venue_style,
+            lang=lang,
+        )
+        bib_patch = build_bib_patch(raw_bib, changes, filename=filename)
+        return {
+            "id": job_id,
+            "venue_style": venue_style,
+            "changes": changes,
+            "bib_patch": bib_patch,
+        }
+
+    def check_claims(
+        self,
+        job_id: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        allow_private_provider: bool = False,
+    ) -> dict[str, Any]:
+        """Run optional Phase 2 citation-claim consistency checks on a job's references."""
+        req = payload if isinstance(payload, dict) else {}
+        requested_keys = req.get("keys")
+        if requested_keys is not None and (
+            not isinstance(requested_keys, list)
+            or not all(isinstance(k, str) for k in requested_keys)
+        ):
+            raise ValueError("keys must be a list of strings")
+        extra_contexts = req.get("contexts")
+        if extra_contexts is not None and not isinstance(extra_contexts, dict):
+            raise ValueError("contexts must be an object mapping citation keys to context lists")
+        provider = req.get("provider")
+        if provider is not None and not isinstance(provider, dict):
+            raise ValueError("provider must be a JSON object")
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            results = copy.deepcopy(job["report"].get("references") or [])
+            stored_contexts = copy.deepcopy(job.get("citation_contexts") or {})
+            lang = normalize_lang(req.get("lang") or job["lang"])
+            settings = copy.deepcopy(job.get("settings") or {})
+
+        merged_contexts: dict[str, list[dict[str, Any]]] = dict(stored_contexts)
+        if isinstance(extra_contexts, dict):
+            for k, v in extra_contexts.items():
+                if isinstance(v, list):
+                    merged_contexts[str(k)] = list(v)
+
+        rt, _, _ = _build_runtime(
+            settings,
+            cache_dir=self.cache_dir,
+            source_coordinator=self.source_coordinator,
+        )
+        with sources.use_runtime(rt):
+            outcome = run_claim_checks(
+                merged_contexts,
+                results,
+                provider=provider,
+                keys=requested_keys,
+                allow_private_provider=allow_private_provider,
+                lang=lang,
+            )
+
+        write_payload: tuple[int, str] | None = None
+        with self._lock:
+            job = self.jobs[job_id]
+            existing = job.get("claim_checks")
+            if (
+                requested_keys is not None
+                and isinstance(existing, dict)
+                and isinstance(existing.get("items"), list)
+            ):
+                replaced_set = set(requested_keys)
+                kept_items = [
+                    copy.deepcopy(it)
+                    for it in existing["items"]
+                    if isinstance(it, dict) and str(it.get("key") or "") not in replaced_set
+                ]
+                merged_items = kept_items + copy.deepcopy(outcome.get("items") or [])
+                merged_checks = {
+                    **copy.deepcopy(outcome),
+                    "checked_count": len(merged_items),
+                    "verdict_counts": dict(
+                        Counter(str(it.get("verdict") or "UNVERIFIED") for it in merged_items)
+                    ),
+                    "items": merged_items,
+                }
+            else:
+                merged_checks = copy.deepcopy(outcome)
+
+            job["claim_checks"] = merged_checks
+            if isinstance(job.get("report"), dict) and job["report"]:
+                job["report"]["claim_checks"] = copy.deepcopy(merged_checks)
+                job["report"].setdefault("run", {})["claim_support_checked"] = bool(
+                    merged_checks.get("checked_count")
+                )
+            job["updated_at"] = _utc_now()
+            if self.snapshots.state_dir is not None:
+                write_payload = self._serialize_snapshot_locked(job)
+        if write_payload is not None:
+            self._write_snapshot(job_id, write_payload[0], write_payload[1])
+        return outcome
+
+    def compare_jobs(self, parent_id: str, child_id: str) -> dict[str, Any]:
+        """Compare risk convergence between a parent audit job and a revised child audit job."""
+        with self._lock:
+            parent = self.jobs.get(parent_id)
+            if parent is None:
+                raise KeyError(parent_id)
+            child = self.jobs.get(child_id)
+            if child is None:
+                raise KeyError(child_id)
+            p_report = copy.deepcopy(parent["report"])
+            c_report = copy.deepcopy(child["report"])
+            lang = child["lang"]
+
+        p_refs = {str(r.get("key") or ""): r for r in (p_report.get("references") or [])}
+        c_refs = {str(r.get("key") or ""): r for r in (c_report.get("references") or [])}
+
+        def _lvl(ref: dict[str, Any] | None) -> str:
+            if not ref:
+                return "none"
+            if ref.get("retracted"):
+                return "high"
+            return str((ref.get("hallucination_risk") or {}).get("level") or "unknown")
+
+        before_counts = {lvl: 0 for lvl in RISK_LEVELS}
+        after_counts = {lvl: 0 for lvl in RISK_LEVELS}
+        for ref in p_refs.values():
+            lvl = _lvl(ref)
+            before_counts[lvl] = before_counts.get(lvl, 0) + 1
+        for ref in c_refs.values():
+            lvl = _lvl(ref)
+            after_counts[lvl] = after_counts.get(lvl, 0) + 1
+
+        delta_counts = {lvl: after_counts[lvl] - before_counts[lvl] for lvl in RISK_LEVELS}
+
+        risky = {"high", "medium", "unknown"}
+        severe = {"high", "medium"}
+        clean = {"none", "low"}
+
+        resolved_keys: list[str] = []
+        remaining_risk_keys: list[str] = []
+        new_risk_keys: list[str] = []
+
+        for key in sorted(set(p_refs) | set(c_refs)):
+            p_lvl = _lvl(p_refs.get(key)) if key in p_refs else None
+            c_lvl = _lvl(c_refs.get(key)) if key in c_refs else None
+            if p_lvl in risky and (c_lvl in clean or c_lvl is None):
+                resolved_keys.append(key)
+            if c_lvl in severe:
+                remaining_risk_keys.append(key)
+                if p_lvl not in severe:
+                    new_risk_keys.append(key)
+
+        if lang == "zh":
+            summary = (
+                f"较上一轮：高危 {before_counts['high']}→{after_counts['high']} · "
+                f"中危 {before_counts['medium']}→{after_counts['medium']} · "
+                f"已解决 {len(resolved_keys)} 条"
+            )
+        else:
+            summary = (
+                f"Delta vs parent: High {before_counts['high']}→{after_counts['high']} · "
+                f"Medium {before_counts['medium']}→{after_counts['medium']} · "
+                f"Resolved {len(resolved_keys)}"
+            )
+
+        return {
+            "parent_job_id": parent_id,
+            "child_job_id": child_id,
+            "before_total": len(p_refs),
+            "after_total": len(c_refs),
+            "before_risk_counts": before_counts,
+            "after_risk_counts": after_counts,
+            "delta_risk_counts": delta_counts,
+            "resolved_keys": resolved_keys,
+            "remaining_risk_keys": remaining_risk_keys,
+            "new_risk_keys": new_risk_keys,
+            "summary": summary,
         }
 
     def export(
@@ -988,6 +1225,8 @@ class AuditJobs:
                     "latest_diff": str(record.get("latest_diff") or ""),
                     "follow_up_enabled": bool(record.get("follow_up_enabled", True)),
                     "revision_context": copy.deepcopy(report.get("run", {}).get("revision")),
+                    "citation_contexts": copy.deepcopy(record.get("citation_contexts") or {}),
+                    "claim_checks": copy.deepcopy(report.get("claim_checks")),
                     "settings": {},
                     "acknowledgements": dict(record.get("acknowledgements") or {}),
                     "progress": dict(

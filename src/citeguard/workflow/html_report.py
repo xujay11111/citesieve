@@ -661,6 +661,69 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
     if not cards_html:
         cards_html.append(f"<p>{_esc(t('report.no_issues', lang=lang))}</p>")
 
+    dup_html = ""
+    duplicates = list(report.get("duplicates") or [])
+    if duplicates:
+        dup_heading = (
+            f"重复引用提示（{len(duplicates)} 组）"
+            if lang == "zh"
+            else f"Duplicate Citations ({len(duplicates)} group(s))"
+        )
+        dup_items = []
+        for grp in duplicates:
+            keys_html = ", ".join(f"<code>{_esc(k)}</code>" for k in (grp.get("keys") or []))
+            canon_esc = _esc(grp.get("canonical_key") or "")
+            basis_esc = _esc(grp.get("match_basis") or "")
+            reason_esc = _esc(grp.get("reason") or "")
+            canon_lbl = "建议保留" if lang == "zh" else "Canonical"
+            dup_items.append(
+                f"<li>{keys_html} <span class=\"badge badge-status\">{basis_esc}</span> "
+                f"({canon_lbl}: <code>{canon_esc}</code>) — {reason_esc}</li>"
+            )
+        dup_html = (
+            '<details class="ref-card" data-risk="low">'
+            f"<summary><span class=\"ref-title\">{_esc(dup_heading)}</span></summary>"
+            f'<div class="card-body"><ul>{"".join(dup_items)}</ul></div>'
+            "</details>"
+        )
+
+    claim_html = ""
+    claim_checks = report.get("claim_checks")
+    if isinstance(claim_checks, dict) and claim_checks.get("items"):
+        cc_items = claim_checks["items"]
+        cc_heading = (
+            f"正文论断一致性核查（{len(cc_items)} 处）"
+            if lang == "zh"
+            else f"Claim Consistency Checks ({len(cc_items)} item(s))"
+        )
+        cc_disc = _esc(claim_checks.get("disclaimer") or "")
+        cc_rows = []
+        for item in cc_items:
+            cc_rows.append(
+                "<tr>"
+                f"<td><code>{_esc(item.get('key', ''))}</code></td>"
+                f"<td><span class=\"badge badge-status\">{_esc(item.get('verdict', ''))}</span></td>"
+                f"<td>{_esc(item.get('claim_quote') or item.get('claim_sentence') or '')}</td>"
+                f"<td>{_esc(item.get('abstract_quote') or '')}</td>"
+                f"<td>{_esc(item.get('rationale') or '')}</td>"
+                "</tr>"
+            )
+        h_cols = (
+            ["引用键", "结论", "正文句", "摘要证据", "说明"]
+            if lang == "zh"
+            else ["Key", "Verdict", "Claim", "Abstract Evidence", "Rationale"]
+        )
+        th_cells = "".join(f"<th>{_esc(c)}</th>" for c in h_cols)
+        claim_html = (
+            '<details class="ref-card" data-risk="low" open>'
+            f"<summary><span class=\"ref-title\">{_esc(cc_heading)}</span></summary>"
+            '<div class="card-body">'
+            f'<div class="disclaimer">{cc_disc}</div>'
+            f'<table class="diff-table"><thead><tr>{th_cells}</tr></thead><tbody>{"".join(cc_rows)}</tbody></table>'
+            "</div>"
+            "</details>"
+        )
+
     diag_html = ""
     if diagnostics or source_failures:
         items = []
@@ -720,6 +783,8 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
         '<section id="cg-cards">\n'
         f"  {''.join(cards_html)}\n"
         "</section>\n"
+        f"{dup_html}\n"
+        f"{claim_html}\n"
         f"{diag_html}\n"
         "</main>\n"
         f"<script>{_SCRIPT}</script>\n"

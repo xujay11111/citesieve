@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +16,12 @@ from typing import Any
 
 from citeguard.i18n import normalize_lang
 from citeguard.sources.cs import inspect_acl_index
-from citeguard.sources.http import DEFAULT_USER_AGENT, build_opener, validate_http_url
+from citeguard.sources.http import (
+    DEFAULT_USER_AGENT,
+    ApiRequestError,
+    build_opener,
+    validate_http_url,
+)
 from citeguard.sources.runtime import Runtime, current_runtime, submit_in_context, use_runtime
 
 _HEALTH_PROBES: dict[str, dict[str, str]] = {
@@ -59,7 +67,104 @@ _HEALTH_PROBES: dict[str, dict[str, str]] = {
         "url": "https://api.github.com/rate_limit",
         "method": "GET",
     },
+    "europe_pmc": {
+        "host": "www.ebi.ac.uk",
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=TITLE:attention&format=json&pageSize=1",
+        "method": "GET",
+    },
+    "openlibrary": {
+        "host": "openlibrary.org",
+        "url": "https://openlibrary.org/search.json?title=negotiation&limit=1",
+        "method": "GET",
+    },
 }
+
+
+def _validate_grobid_url(url: str) -> str:
+    """Validate a configured GROBID base URL, blocking link-local/cloud metadata endpoints."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError as exc:
+        raise ApiRequestError(f"Invalid GROBID URL: {exc}") from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ApiRequestError("GROBID URL must use http or https with a valid hostname")
+    if parsed.username or parsed.password:
+        raise ApiRequestError("GROBID URL must not include embedded credentials")
+
+    host = parsed.hostname.strip("[]").rstrip(".").casefold()
+    zone_stripped = host.split("%", 1)[0]
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    try:
+        addresses = [ipaddress.ip_address(zone_stripped)]
+    except ValueError:
+        try:
+            for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP):
+                addresses.append(ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]))
+        except (OSError, UnicodeError, ValueError):
+            addresses = []
+
+    for addr in addresses:
+        candidate = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped else addr
+        if candidate.is_link_local or candidate.is_multicast or candidate.is_unspecified:
+            raise ApiRequestError(f"Blocked GROBID probe to link-local/non-routable address {host} ({candidate})")
+    return host
+
+
+def _probe_grobid(grobid_url: str, *, timeout: float) -> dict[str, Any]:
+    base = grobid_url.strip().rstrip("/")
+    alive_url = f"{base}/api/isalive"
+    started = time.monotonic()
+    try:
+        host = _validate_grobid_url(alive_url)
+        req = urllib.request.Request(alive_url, headers={"User-Agent": DEFAULT_USER_AGENT}, method="GET")
+        opener = build_opener(allow_private=True, host=host)
+        with opener.open(req, timeout=timeout) as resp:
+            final_url = getattr(resp, "geturl", lambda: alive_url)() or alive_url
+            _validate_grobid_url(final_url)
+            status_code = int(getattr(resp, "status", 200) or 200)
+            body = resp.read(256).decode("utf-8", errors="replace").strip().lower()
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        alive = status_code == 200 and body != "false"
+        return {
+            "host": host,
+            "url": alive_url,
+            "configured": True,
+            "paused": False,
+            "pause_reason": "",
+            "reachable": alive,
+            "http_status": status_code,
+            "latency_ms": elapsed_ms,
+            "status": "ok" if alive else "degraded",
+            "error": "" if alive else f"GROBID isalive returned {body!r}",
+        }
+    except urllib.error.HTTPError as exc:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "host": urllib.parse.urlsplit(alive_url).hostname or "",
+            "url": alive_url,
+            "configured": True,
+            "paused": False,
+            "pause_reason": "",
+            "reachable": False,
+            "http_status": exc.code,
+            "latency_ms": elapsed_ms,
+            "status": "degraded",
+            "error": f"HTTP {exc.code}",
+        }
+    except Exception as exc:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "host": urllib.parse.urlsplit(alive_url).hostname or "",
+            "url": alive_url,
+            "configured": True,
+            "paused": False,
+            "pause_reason": "",
+            "reachable": False,
+            "http_status": None,
+            "latency_ms": elapsed_ms,
+            "status": "unreachable",
+            "error": f"{type(exc).__name__}: {exc}"[:200],
+        }
 
 
 def _probe_url_once(
@@ -167,9 +272,12 @@ def check_sources_health(
     timeout: float = 5.0,
     runtime: Runtime | None = None,
     probe: bool = True,
+    grobid_url: str = "",
 ) -> dict[str, Any]:
     """Return per-source credential/index configuration status and optional reachability probes."""
     rt = runtime or current_runtime() or Runtime()
+    env_grobid_url = os.environ.get("CITEGUARD_GROBID_URL", "").strip()
+    effective_grobid_url = (grobid_url or "").strip() or env_grobid_url
     env_configured = {
         "openalex_api_key": bool(os.environ.get("OPENALEX_API_KEY", "").strip()),
         "semantic_scholar_api_key": bool(os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "").strip()),
@@ -178,6 +286,7 @@ def check_sources_health(
             os.environ.get("CITEGUARD_EMAIL", "").strip()
             or os.environ.get("CROSSREF_MAILTO", "").strip()
         ),
+        "grobid_url": bool(env_grobid_url),
     }
 
     openalex_configured = bool(rt.credential_for("api.openalex.org"))
@@ -187,10 +296,12 @@ def check_sources_health(
     with use_runtime(rt):
         acl_info = inspect_acl_index()
         probe_results: dict[str, dict[str, Any]] = {}
+        grobid_probe_result: dict[str, Any] | None = None
         run_probes = bool(probe and timeout > 0)
         if run_probes:
             bounded_timeout = min(float(timeout), 15.0)
-            with ThreadPoolExecutor(max_workers=len(_HEALTH_PROBES)) as pool:
+            max_workers = len(_HEALTH_PROBES) + (1 if effective_grobid_url else 0)
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
                 futures = {
                     name: submit_in_context(
                         pool,
@@ -202,11 +313,37 @@ def check_sources_health(
                     )
                     for name, spec in _HEALTH_PROBES.items()
                 }
+                grobid_future = (
+                    submit_in_context(
+                        pool,
+                        _probe_grobid,
+                        effective_grobid_url,
+                        timeout=bounded_timeout,
+                    )
+                    if effective_grobid_url
+                    else None
+                )
                 for name, future in futures.items():
                     try:
                         probe_results[name] = future.result(timeout=bounded_timeout + 1.0)
                     except Exception as exc:
                         probe_results[name] = {
+                            "reachable": False,
+                            "http_status": None,
+                            "latency_ms": None,
+                            "status": "unreachable",
+                            "error": f"{type(exc).__name__}: {exc}"[:200],
+                        }
+                if grobid_future is not None:
+                    try:
+                        grobid_probe_result = grobid_future.result(timeout=bounded_timeout + 1.0)
+                    except Exception as exc:
+                        grobid_probe_result = {
+                            "host": urllib.parse.urlsplit(effective_grobid_url).hostname or "",
+                            "url": f"{effective_grobid_url.rstrip('/')}/api/isalive",
+                            "configured": True,
+                            "paused": False,
+                            "pause_reason": "",
                             "reachable": False,
                             "http_status": None,
                             "latency_ms": None,
@@ -249,12 +386,38 @@ def check_sources_health(
         "error": "" if acl_info["ready"] else "Local SQLite FTS5 index not built; run 'citeguard index update'",
     }
 
+    if grobid_probe_result is not None:
+        sources_status["grobid"] = grobid_probe_result
+    elif effective_grobid_url:
+        sources_status["grobid"] = {
+            "host": urllib.parse.urlsplit(effective_grobid_url).hostname or "",
+            "url": f"{effective_grobid_url.rstrip('/')}/api/isalive",
+            "configured": True,
+            "paused": False,
+            "pause_reason": "",
+            "reachable": None,
+            "status": "not_probed",
+            "error": "",
+        }
+    else:
+        sources_status["grobid"] = {
+            "host": "",
+            "url": "",
+            "configured": False,
+            "paused": False,
+            "pause_reason": "",
+            "reachable": None,
+            "status": "not_configured",
+            "error": "",
+        }
+
     return {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "env_configured": env_configured,
         "openalex_key_configured": openalex_configured,
         "semantic_scholar_key_configured": s2_configured,
         "github_token_configured": github_configured,
+        "grobid_configured": bool(effective_grobid_url),
         "acl_index_ready": acl_info["ready"],
         "acl_index_path": acl_info["path"],
         "acl_index_count": acl_info["count"],

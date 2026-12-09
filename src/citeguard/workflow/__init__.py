@@ -1,7 +1,14 @@
-"""Workflow orchestration: pipeline, follow-up, revisions, jobs, reporters, server, CLI, MCP."""
+"""Workflow orchestration: pipeline, follow-up, revisions, claims, batch, jobs, reporters, server, CLI, MCP."""
 
 from __future__ import annotations
 
+from citeguard.workflow.batch import (
+    batch_summary_csv,
+    batch_summary_html,
+    batch_summary_markdown,
+    run_batch_audit,
+)
+from citeguard.workflow.claims import check_claims
 from citeguard.workflow.followup import needs_follow_up, review_reference
 from citeguard.workflow.jobs import AuditJobs, make_report
 from citeguard.workflow.pipeline import verify_entries, verify_reference
@@ -12,7 +19,11 @@ from citeguard.workflow.server import WorkbenchServer, create_server
 __all__ = [
     "AuditJobs",
     "WorkbenchServer",
+    "batch_summary_csv",
+    "batch_summary_html",
+    "batch_summary_markdown",
     "build_revision_changes",
+    "check_claims",
     "create_server",
     "make_report",
     "needs_follow_up",
@@ -20,6 +31,7 @@ __all__ = [
     "report_json",
     "report_markdown",
     "review_reference",
+    "run_batch_audit",
     "verify_entries",
     "verify_reference",
     "version_patch",

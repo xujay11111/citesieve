@@ -6,6 +6,7 @@ import base64
 import io
 import ipaddress
 import json
+import os
 import re
 import shutil
 import socket
@@ -1106,6 +1107,12 @@ def _preview_zip(
             entries.append(e)
 
         selected_rel = _rel(project["main_tex"]) if project["main_tex"] else chosen_main
+        from citeguard.project.claims import extract_citation_contexts
+
+        try:
+            citation_contexts = extract_citation_contexts(root, main=selected_rel)
+        except Exception:
+            citation_contexts = {}
         return {
             "filename": filename,
             "format": "zip",
@@ -1115,6 +1122,7 @@ def _preview_zip(
             "selected_main": selected_rel,
             "extraction_review_required": False,
             "raw_bib": project["raw_bib"] or None,
+            "citation_contexts": citation_contexts,
         }
 
 
@@ -1188,6 +1196,8 @@ def _preview_tex_text(text: str, filename: str) -> dict[str, Any]:
                 "error",
             )
         )
+    from citeguard.project.claims import extract_citation_contexts_from_tex
+
     return {
         "filename": filename,
         "format": "tex",
@@ -1197,22 +1207,37 @@ def _preview_tex_text(text: str, filename: str) -> dict[str, Any]:
         "selected_main": filename,
         "extraction_review_required": False,
         "raw_bib": None,
+        "citation_contexts": extract_citation_contexts_from_tex(text, file=filename),
     }
 
 
 def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
-    """Parse uploaded or pasted input (.zip, .bib, .bbl, .tex, .pdf, .txt, or arxiv_id) into preview entries.
+    """Parse uploaded or pasted input (.zip, .bib, .bbl, .tex, .pdf, .txt, arxiv_id, openreview_id, or pdf_url).
 
     Returns the locked preview schema defined in docs/architecture.md Section 5.
     """
     if not isinstance(payload, dict):
         raise ValueError("Preview payload must be a JSON object")
 
+    grobid_url = str(payload.get("grobid_url") or os.environ.get("CITEGUARD_GROBID_URL") or "").strip()
+
     arxiv_spec = payload.get("arxiv_id")
     if isinstance(arxiv_spec, str) and arxiv_spec.strip():
         from citeguard.project.arxiv_source import fetch_arxiv_paper
 
-        return fetch_arxiv_paper(arxiv_spec.strip())
+        return fetch_arxiv_paper(arxiv_spec.strip(), grobid_url=grobid_url)
+
+    openreview_spec = payload.get("openreview_id")
+    if isinstance(openreview_spec, str) and openreview_spec.strip():
+        from citeguard.project.remote_sources import fetch_openreview_paper
+
+        return fetch_openreview_paper(openreview_spec.strip(), grobid_url=grobid_url)
+
+    pdf_url_spec = payload.get("pdf_url")
+    if isinstance(pdf_url_spec, str) and pdf_url_spec.strip():
+        from citeguard.project.remote_sources import fetch_pdf_url_paper
+
+        return fetch_pdf_url_paper(pdf_url_spec.strip(), grobid_url=grobid_url)
 
     filename = Path(str(payload.get("filename") or "references.txt")).name
     fmt_hint = str(payload.get("format") or "").strip().lower()
@@ -1232,7 +1257,36 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
         if fmt_hint == "zip" or suffix == ".zip":
             return _preview_zip(raw_bytes, filename, main_tex)
         if fmt_hint == "pdf" or suffix == ".pdf":
+            grobid_fallback_note: dict[str, Any] | None = None
+            if grobid_url:
+                from citeguard.project.grobid import extract_references_grobid
+
+                try:
+                    grobid_entries = extract_references_grobid(
+                        raw_bytes, grobid_url, filename=filename
+                    )
+                    for entry in grobid_entries:
+                        entry["_source_file"] = filename
+                    return {
+                        "filename": filename,
+                        "format": "pdf",
+                        "source_format": "grobid",
+                        "entries": grobid_entries,
+                        "diagnostics": [],
+                        "tex_files": [],
+                        "selected_main": "",
+                        "extraction_review_required": False,
+                        "raw_bib": None,
+                    }
+                except RuntimeError as exc:
+                    grobid_fallback_note = _diag(
+                        "GROBID_FALLBACK",
+                        f"GROBID unavailable ({exc}); fell back to static PDF extraction",
+                        "warning",
+                    )
             text, pages, notes = _extract_pdf_references(raw_bytes)
+            if grobid_fallback_note is not None:
+                notes.insert(0, grobid_fallback_note)
             blocks = split_references(text) if text else []
             if provider and isinstance(provider, dict) and provider.get("enabled") and blocks:
                 entries, llm_notes = llm_extract_references(

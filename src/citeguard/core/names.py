@@ -58,6 +58,46 @@ _COLLECTIVE_KEYWORDS = re.compile(
     re.I,
 )
 
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_PURE_CJK_NAME_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff·•\s]+$")
+_CJK_COLLECTIVE_RE = re.compile(
+    r"(?:实验室|研究所|大学|学院|团队|课题组|委员会|中心|公司|集团|协会|联盟|合作组|工作组)"
+)
+_CJK_COMPOUND_SURNAMES: frozenset[str] = frozenset(
+    {
+        "欧阳",
+        "歐陽",
+        "司马",
+        "司馬",
+        "上官",
+        "诸葛",
+        "諸葛",
+        "东方",
+        "東方",
+        "南宫",
+        "南宮",
+        "慕容",
+        "夏侯",
+        "皇甫",
+        "尉迟",
+        "尉遲",
+        "令狐",
+        "公孙",
+        "公孫",
+        "长孙",
+        "長孫",
+        "宇文",
+        "独孤",
+        "獨孤",
+        "司徒",
+        "司空",
+        "端木",
+        "百里",
+        "呼延",
+    }
+)
+_AUTHOR_SPLIT_RE = re.compile(r"\s+and\s+|[、；;，]", re.I)
+
 _UMLAUT_MAP = str.maketrans(
     {"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"}
 )
@@ -147,15 +187,12 @@ def normalize_name(value: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", stripped).split())
 
 
-def split_authors(value: str) -> list[str]:
-    """Split BibTeX author list on top-level 'and', preserving brace-protected groups."""
-    if not isinstance(value, str) or not value.strip():
-        return []
+def _split_top_level(value: str, pattern: re.Pattern[str]) -> list[str]:
     parts: list[str] = []
     depth = 0
     start = 0
     scanned = 0
-    for match in re.finditer(r"\s+and\s+", value, re.I):
+    for match in pattern.finditer(value):
         for ch in value[scanned : match.start()]:
             depth += (ch == "{") - (ch == "}")
         if depth == 0:
@@ -168,6 +205,34 @@ def split_authors(value: str) -> list[str]:
     if tail:
         parts.append(tail)
     return parts
+
+
+def _is_pure_cjk_personal(text: str) -> bool:
+    compact = re.sub(r"\s+", "", text)
+    return bool(compact) and len(compact) >= 2 and bool(_PURE_CJK_NAME_RE.fullmatch(compact))
+
+
+def split_authors(value: str) -> list[str]:
+    """Split author list on top-level 'and', ';', and CJK delimiters ('、'/'，'/'；').
+
+    Preserves brace-protected institution groups and Western 'Last, First' comma syntax.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return []
+    raw_parts = _split_top_level(value, _AUTHOR_SPLIT_RE)
+    # Also support ASCII comma-separated pure CJK author lists (e.g. "周志华, 张三, 李四")
+    # without ever splitting Western "Last, First" or single-char "周, 志华".
+    expanded: list[str] = []
+    for part in raw_parts:
+        if "," in part and not _is_outer_braced(part):
+            comma_pieces = _split_top_level(part, re.compile(r","))
+            if len(comma_pieces) >= 2 and all(
+                _is_pure_cjk_personal(p) or p.strip() == "等" for p in comma_pieces
+            ):
+                expanded.extend(comma_pieces)
+                continue
+        expanded.append(part)
+    return expanded
 
 
 def _is_outer_braced(text: str) -> bool:
@@ -239,6 +304,40 @@ def _extract_suffix(value: str) -> tuple[str, str]:
     return value, ""
 
 
+def _parse_cjk_author(value: str, stripped: str) -> ParsedAuthor:
+    """Parse a pure CJK personal or institutional author name."""
+    compact = re.sub(r"\s+", "", stripped)
+    if "·" in compact or "•" in compact:
+        tokens = [t for t in re.split(r"[·•]", compact) if t]
+        if len(tokens) >= 2:
+            return ParsedAuthor(
+                raw=value,
+                family=tokens[-1],
+                given=tokens[:-1],
+                suffix="",
+                is_collective=False,
+            )
+    if _CJK_COLLECTIVE_RE.search(compact):
+        return ParsedAuthor(raw=value, family=compact, given=[], suffix="", is_collective=True)
+    if len(compact) >= 3 and compact[:2] in _CJK_COMPOUND_SURNAMES:
+        return ParsedAuthor(
+            raw=value,
+            family=compact[:2],
+            given=[compact[2:]],
+            suffix="",
+            is_collective=False,
+        )
+    if 2 <= len(compact) <= 4:
+        return ParsedAuthor(
+            raw=value,
+            family=compact[0],
+            given=[compact[1:]],
+            suffix="",
+            is_collective=False,
+        )
+    return ParsedAuthor(raw=value, family=compact, given=[], suffix="", is_collective=len(compact) > 4)
+
+
 def parse_author(value: str) -> ParsedAuthor:
     """Parse a single author string into family, given tokens, suffix, and collective flag."""
     if not isinstance(value, str):
@@ -255,6 +354,8 @@ def parse_author(value: str) -> ParsedAuthor:
             suffix="",
             is_collective=True,
         )
+    if "," not in stripped and _PURE_CJK_NAME_RE.fullmatch(stripped):
+        return _parse_cjk_author(value, stripped)
     if "," not in stripped and _COLLECTIVE_KEYWORDS.search(norm_full):
         return ParsedAuthor(
             raw=value,
@@ -341,7 +442,12 @@ def same_person(left: str, right: str) -> bool:
         return False
     for first, second in zip(left_given, right_given, strict=False):
         if first != second and not (
-            first and second and first[0] == second[0] and min(len(first), len(second)) == 1
+            first
+            and second
+            and first.isascii()
+            and second.isascii()
+            and first[0] == second[0]
+            and min(len(first), len(second)) == 1
         ):
             return False
     return True
@@ -388,6 +494,8 @@ def given_name_variant(left: str, right: str) -> bool:
     for first, second in zip(left_given, right_given, strict=False):
         if first == second:
             continue
+        if not (first.isascii() and second.isascii()):
+            return False
         if min(len(first), len(second)) >= 4 and (
             first.startswith(second) or second.startswith(first)
         ):
@@ -549,10 +657,19 @@ def author_checks(
     resolved_lang = normalize_lang(lang)
     valid_source = [a for a in (source_authors or []) if isinstance(a, str) and normalize_name(a)]
     raw_declared = split_authors(bib_authors)
-    abbreviated = any(normalize_name(name) in {"others", "et al"} for name in raw_declared)
-    declared = [
-        name for name in raw_declared if name and normalize_name(name) not in {"others", "et al"}
-    ]
+    abbreviated = any(normalize_name(name) in {"others", "et al", "等"} for name in raw_declared)
+    cleaned_declared: list[str] = []
+    for name in raw_declared:
+        norm = normalize_name(name)
+        if not name or norm in {"others", "et al", "等"}:
+            continue
+        compact = re.sub(r"\s+", "", name)
+        if len(compact) >= 3 and compact.endswith("等") and _PURE_CJK_NAME_RE.fullmatch(compact):
+            abbreviated = True
+            cleaned_declared.append(compact[:-1])
+        else:
+            cleaned_declared.append(name)
+    declared = cleaned_declared
 
     issues: list[dict[str, Any]] = []
 

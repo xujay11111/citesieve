@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -23,8 +24,22 @@ from citeguard.i18n import normalize_lang, risk_label, status_label
 from citeguard.models import ENTRY_STATUSES, RISK_LEVELS
 from citeguard.project.arxiv_source import fetch_arxiv_paper, parse_arxiv_spec
 from citeguard.project.bib_patch import build_bib_patch
+from citeguard.project.claims import extract_citation_contexts
 from citeguard.project.intake import preview_input
 from citeguard.project.latex import collect_latex_project
+from citeguard.project.remote_sources import (
+    fetch_openreview_paper,
+    fetch_pdf_url_paper,
+    is_pdf_url,
+    parse_openreview_spec,
+)
+from citeguard.workflow.batch import (
+    batch_summary_csv,
+    batch_summary_html,
+    batch_summary_markdown,
+    run_batch_audit,
+)
+from citeguard.workflow.claims import check_claims
 from citeguard.workflow.followup import needs_follow_up, review_reference, unverified_follow_up
 from citeguard.workflow.jobs import make_report, render_entries_bibtex
 from citeguard.workflow.mcp_server import run_mcp_server
@@ -115,13 +130,14 @@ def _load_cli_input(
     input_arg: str | Path,
     *,
     main: str = "",
+    grobid_url: str = "",
 ) -> dict[str, Any]:
-    """Load any supported input (arxiv:<id>, URL, .zip, .tex, dir, .bib, .bbl, .pdf, .txt)."""
+    """Load any supported input (arxiv:<id>, openreview:<id>, PDF URL, .zip, .tex, dir, .bib, .bbl, .pdf, .txt)."""
     raw_arg = str(input_arg).strip()
     input_path = Path(raw_arg)
 
     if not input_path.exists() and parse_arxiv_spec(raw_arg) is not None:
-        fetched = fetch_arxiv_paper(raw_arg)
+        fetched = fetch_arxiv_paper(raw_arg, grobid_url=grobid_url)
         return {
             "filename": fetched["filename"],
             "source_kind": fetched.get("source_kind", "arxiv_pdf"),
@@ -132,6 +148,37 @@ def _load_cli_input(
             "protected_inputs": [],
             "unused_entries": 0,
             "used_keys": None,
+            "citation_contexts": fetched.get("citation_contexts") or {},
+        }
+
+    if not input_path.exists() and parse_openreview_spec(raw_arg) is not None:
+        fetched = fetch_openreview_paper(raw_arg, grobid_url=grobid_url)
+        return {
+            "filename": fetched["filename"],
+            "source_kind": fetched.get("source_kind", "openreview_pdf"),
+            "entries": fetched["entries"],
+            "diagnostics": fetched["diagnostics"],
+            "raw_bib": fetched.get("raw_bib") or "",
+            "bib_paths": [],
+            "protected_inputs": [],
+            "unused_entries": 0,
+            "used_keys": None,
+            "citation_contexts": {},
+        }
+
+    if not input_path.exists() and is_pdf_url(raw_arg):
+        fetched = fetch_pdf_url_paper(raw_arg, grobid_url=grobid_url)
+        return {
+            "filename": fetched["filename"],
+            "source_kind": fetched.get("source_kind", "remote_pdf"),
+            "entries": fetched["entries"],
+            "diagnostics": fetched["diagnostics"],
+            "raw_bib": fetched.get("raw_bib") or "",
+            "bib_paths": [],
+            "protected_inputs": [],
+            "unused_entries": 0,
+            "used_keys": None,
+            "citation_contexts": {},
         }
 
     if not input_path.exists():
@@ -145,6 +192,15 @@ def _load_cli_input(
         ]
         if input_path.is_file() and input_path not in input_files:
             input_files.append(input_path)
+        contexts: dict[str, list[dict[str, Any]]] = {}
+        if proj.get("main_tex"):
+            try:
+                contexts = extract_citation_contexts(
+                    input_path if input_path.is_dir() else Path(proj["main_tex"]),
+                    main=main,
+                )
+            except Exception:
+                contexts = {}
         return {
             "filename": input_path.name,
             "source_kind": proj.get("source_format", "bib"),
@@ -155,14 +211,20 @@ def _load_cli_input(
             "protected_inputs": input_files,
             "unused_entries": len(proj["uncited_keys"]),
             "used_keys": len(proj["cited_keys"]) if proj["main_tex"] else None,
+            "citation_contexts": contexts,
         }
 
     suffix = input_path.suffix.lower()
     if suffix in {".zip", ".pdf"}:
         b64 = base64.b64encode(input_path.read_bytes()).decode("ascii")
-        prev = preview_input(
-            {"filename": input_path.name, "content_base64": b64, "main_tex": main}
-        )
+        prev_payload: dict[str, Any] = {
+            "filename": input_path.name,
+            "content_base64": b64,
+            "main_tex": main,
+        }
+        if grobid_url:
+            prev_payload["grobid_url"] = grobid_url
+        prev = preview_input(prev_payload)
     else:
         text = input_path.read_text(encoding="utf-8", errors="replace")
         prev = preview_input({"filename": input_path.name, "content": text})
@@ -177,6 +239,7 @@ def _load_cli_input(
         "protected_inputs": [input_path],
         "unused_entries": 0,
         "used_keys": None,
+        "citation_contexts": prev.get("citation_contexts") or {},
     }
 
 
@@ -227,32 +290,23 @@ def _cmd_check(args: argparse.Namespace) -> int:
         cache_dir=cache_dir,
     )
 
+    grobid_url = str(getattr(args, "grobid_url", "") or os.environ.get("CITEGUARD_GROBID_URL") or "").strip()
+
     try:
         with sources.use_runtime(rt):
-            loaded = _load_cli_input(args.path, main=args.main or "")
-    except (OSError, ValueError, sources.ApiRequestError, sources.SourceNotFound) as exc:
+            loaded = _load_cli_input(args.path, main=args.main or "", grobid_url=grobid_url)
+    except (OSError, ValueError, RuntimeError, sources.ApiRequestError, sources.SourceNotFound) as exc:
         err_console.print(f"[red]Error:[/red] {rich_escape(str(exc))}")
         return 2
 
     protected = loaded["protected_inputs"]
-    if args.output:
-        try:
-            _ensure_not_overwriting(Path(args.output), protected)
-        except ValueError as exc:
-            err_console.print(f"[red]Error:[/red] {rich_escape(str(exc))}")
-            return 2
-    if args.patch_out:
-        try:
-            _ensure_not_overwriting(Path(args.patch_out), protected)
-        except ValueError as exc:
-            err_console.print(f"[red]Error:[/red] {rich_escape(str(exc))}")
-            return 2
-    if args.bib_out:
-        try:
-            _ensure_not_overwriting(Path(args.bib_out), protected)
-        except ValueError as exc:
-            err_console.print(f"[red]Error:[/red] {rich_escape(str(exc))}")
-            return 2
+    for out_arg in (args.output, args.patch_out, args.bib_out, getattr(args, "enrich_bib", "")):
+        if out_arg:
+            try:
+                _ensure_not_overwriting(Path(out_arg), protected)
+            except ValueError as exc:
+                err_console.print(f"[red]Error:[/red] {rich_escape(str(exc))}")
+                return 2
 
     entries: list[dict[str, Any]] = loaded["entries"]
     diagnostics: list[dict[str, Any]] = loaded["diagnostics"]
@@ -396,6 +450,24 @@ def _cmd_check(args: argparse.Namespace) -> int:
                             )
                             _execute_followup(lambda: progress.advance(fu_task, 1))
 
+    claim_checks: dict[str, Any] | None = None
+    if getattr(args, "check_claims", False) and results:
+        provider: dict[str, Any] | None = None
+        if getattr(args, "llm_base_url", "") and getattr(args, "llm_model", ""):
+            provider = {
+                "base_url": args.llm_base_url,
+                "model": args.llm_model,
+                "api_key": getattr(args, "llm_api_key", "") or os.environ.get("OPENAI_API_KEY", ""),
+            }
+        with sources.use_runtime(rt):
+            claim_checks = check_claims(
+                loaded.get("citation_contexts") or {},
+                results,
+                provider=provider,
+                allow_private_provider=bool(getattr(args, "allow_private_provider", False)),
+                lang=lang,
+            )
+
     report = make_report(
         entries,
         results,
@@ -408,6 +480,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         unused_entries=loaded["unused_entries"],
         used_keys=loaded["used_keys"],
         source_kind=source_kind or None,
+        claim_checks=claim_checks,
     )
 
     # Render selected format
@@ -430,6 +503,22 @@ def _cmd_check(args: argparse.Namespace) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(rendered, encoding="utf-8")
         console.print(f"[green]Report written:[/green] {out_path}")
+
+    if getattr(args, "enrich_bib", ""):
+        raw_bib = loaded["raw_bib"] or render_entries_bibtex(entries)
+        enrich_changes = core.plan_enrichment_changes(
+            entries,
+            results,
+            venue_style=getattr(args, "venue_style", "preserve"),
+            lang=lang,
+        )
+        enrich_patch = build_bib_patch(raw_bib, enrich_changes, filename=loaded["filename"])
+        e_out = Path(args.enrich_bib)
+        e_out.parent.mkdir(parents=True, exist_ok=True)
+        e_out.write_text(enrich_patch["patched_bib"], encoding="utf-8")
+        console.print(
+            f"[green]Enriched .bib written:[/green] {e_out} ({len(enrich_changes)} changes)"
+        )
 
     if args.patch_out or args.bib_out:
         raw_bib = loaded["raw_bib"] or render_entries_bibtex(entries)
@@ -527,9 +616,115 @@ def _format_doctor_row(info: dict[str, Any]) -> tuple[str, str]:
     return st_text, " · ".join(parts)
 
 
+def _cmd_batch(args: argparse.Namespace) -> int:
+    lang = normalize_lang(args.lang)
+    console = Console()
+    grobid_url = str(args.grobid_url or os.environ.get("CITEGUARD_GROBID_URL") or "").strip()
+    batch_report = run_batch_audit(
+        list(args.paths),
+        workers=max(1, args.workers),
+        follow_up=not args.no_followup,
+        use_cache=not args.no_cache,
+        grobid_url=grobid_url,
+        lang=lang,
+    )
+    fmt = args.format.lower()
+    if fmt == "html":
+        rendered = batch_summary_html(batch_report, lang=lang)
+    elif fmt == "md":
+        rendered = batch_summary_markdown(batch_report, lang=lang)
+    elif fmt == "csv":
+        rendered = batch_summary_csv(batch_report)
+    elif fmt == "json":
+        rendered = json.dumps(batch_report, ensure_ascii=False, indent=2) + "\n"
+    else:
+        Console(stderr=True).print(f"[red]Unsupported batch format:[/red] {fmt}")
+        return 2
+
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+        console.print(f"[green]Batch leaderboard written:[/green] {out_path}")
+
+    table = Table(
+        title="CiteGuard Batch Leaderboard" if lang == "en" else "CiteGuard 批量核查排行榜",
+        show_header=True,
+    )
+    table.add_column("#", justify="right")
+    table.add_column("Paper" if lang == "en" else "论文 / 输入", style="bold")
+    table.add_column("Refs" if lang == "en" else "引用", justify="right")
+    table.add_column("Retracted" if lang == "en" else "撤稿", justify="right")
+    table.add_column("High" if lang == "en" else "高危", justify="right")
+    table.add_column("Medium" if lang == "en" else "中危", justify="right")
+    table.add_column("Dup" if lang == "en" else "重复", justify="right")
+    for rank, p in enumerate(batch_report["papers"], 1):
+        table.add_row(
+            str(rank),
+            rich_escape(str(p.get("label") or p.get("input") or "")),
+            str(p.get("total", 0)),
+            str(p.get("retracted_count", 0)),
+            str(p.get("high_count", 0)),
+            str(p.get("medium_count", 0)),
+            str(p.get("duplicate_groups", 0)),
+        )
+    console.print(table)
+    return 0
+
+
+def _cmd_enrich(args: argparse.Namespace) -> int:
+    lang = normalize_lang(args.lang)
+    console = Console()
+    err_console = Console(stderr=True)
+    bib_path = Path(args.bib_path)
+    out_path = Path(args.output)
+    if not bib_path.is_file():
+        err_console.print(f"[red]Error:[/red] Input file does not exist: {rich_escape(str(bib_path))}")
+        return 2
+    try:
+        _ensure_not_overwriting(out_path, [bib_path])
+        if args.patch_out:
+            _ensure_not_overwriting(Path(args.patch_out), [bib_path])
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {rich_escape(str(exc))}")
+        return 2
+
+    cache_dir = None if args.no_cache else _default_cache_dir()
+    rt = sources.Runtime(email=args.email or "", cache_dir=cache_dir)
+    loaded = _load_cli_input(bib_path)
+    entries = loaded["entries"]
+    raw_bib = loaded["raw_bib"] or render_entries_bibtex(entries)
+
+    with sources.use_runtime(rt):
+        results = verify_entries(entries, max_workers=max(1, args.workers), lang=lang)
+        core.annotate_results(results, lang=lang)
+        changes = core.plan_enrichment_changes(
+            entries,
+            results,
+            venue_style=args.venue_style,
+            lang=lang,
+        )
+
+    patch_res = build_bib_patch(raw_bib, changes, filename=bib_path.name)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(patch_res["patched_bib"], encoding="utf-8")
+    console.print(
+        f"[green]Enriched .bib written:[/green] {out_path} ({len(changes)} changes, venue_style={args.venue_style})"
+    )
+    if args.patch_out:
+        p_out = Path(args.patch_out)
+        p_out.parent.mkdir(parents=True, exist_ok=True)
+        p_out.write_text(patch_res["unified_diff"], encoding="utf-8")
+        console.print(f"[green]Patch written:[/green] {p_out}")
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     rt = sources.Runtime(cache_dir=_default_cache_dir())
-    health = sources.check_sources_health(timeout=float(args.timeout), runtime=rt)
+    grobid_url = str(getattr(args, "grobid_url", "") or os.environ.get("CITEGUARD_GROBID_URL") or "").strip()
+    health = sources.check_sources_health(
+        timeout=float(args.timeout), runtime=rt, grobid_url=grobid_url
+    )
     if args.json:
         sys.stdout.write(json.dumps(health, ensure_ascii=False, indent=2) + "\n")
         return 0
@@ -581,11 +776,11 @@ def build_parser() -> argparse.ArgumentParser:
     # check
     p_check = sub.add_parser(
         "check",
-        help="Audit citations in an arXiv ID/URL, .zip, .tex, dir, .bib, .bbl, .pdf, or .txt",
+        help="Audit citations in an arXiv/OpenReview ID, PDF URL, .zip, .tex, dir, .bib, .bbl, .pdf, or .txt",
     )
     p_check.add_argument(
         "path",
-        help="Path or arXiv ID/URL (e.g. arxiv:2612.13684, paper.zip, refs.bib, paper.bbl, paper.pdf)",
+        help="Path or remote paper spec (arxiv:<id>, openreview:<id>, https://.../paper.pdf, paper.zip, refs.bib, paper.bbl, paper.pdf)",
     )
     p_check.add_argument("--main", default="", help="Main .tex file for multi-file projects")
     p_check.add_argument("--lang", default="zh", choices=["zh", "en"], help="Report language (zh|en)")
@@ -598,6 +793,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("-o", "--output", default="", help="Write formatted report to file")
     p_check.add_argument("--patch-out", default="", help="Write unified .patch diff of safe fixes")
     p_check.add_argument("--bib-out", default="", help="Write surgically patched .bib file")
+    p_check.add_argument("--enrich-bib", default="", help="Write auto-enriched .bib file for verified entries")
+    p_check.add_argument(
+        "--venue-style",
+        default="preserve",
+        choices=["preserve", "short", "full"],
+        help="Venue normalization style for --enrich-bib (preserve|short|full)",
+    )
+    p_check.add_argument("--grobid-url", default="", help="Optional GROBID server URL for PDF reference parsing")
+    p_check.add_argument(
+        "--check-claims",
+        action="store_true",
+        help="Run optional Phase 2 claim-consistency checks against fetched abstracts",
+    )
+    p_check.add_argument("--llm-base-url", default="", help="Optional OpenAI-compatible base URL for claim checks")
+    p_check.add_argument("--llm-model", default="", help="Optional LLM model name for claim checks")
+    p_check.add_argument("--llm-api-key", default="", help="Optional LLM API key (defaults to OPENAI_API_KEY)")
+    p_check.add_argument(
+        "--allow-private-provider",
+        action="store_true",
+        help="Permit non-loopback private network LLM provider URLs",
+    )
     p_check.add_argument(
         "--changed-only",
         action="store_true",
@@ -635,9 +851,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp = sub.add_parser("mcp", help="Start stdio MCP server for coding agents")
     p_mcp.set_defaults(func=_cmd_mcp)
 
+    # batch
+    p_batch = sub.add_parser(
+        "batch",
+        help="Audit multiple papers/bibliographies and produce a risk-ranked leaderboard",
+    )
+    p_batch.add_argument("paths", nargs="+", help="One or more paths, arXiv IDs, OpenReview IDs, or PDF URLs")
+    p_batch.add_argument("-o", "--output", default="", help="Write leaderboard to file")
+    p_batch.add_argument(
+        "--format",
+        default="html",
+        choices=["html", "md", "csv", "json"],
+        help="Leaderboard output format (html|md|csv|json)",
+    )
+    p_batch.add_argument("--lang", default="zh", choices=["zh", "en"], help="Report language (zh|en)")
+    p_batch.add_argument("--workers", type=int, default=4, help="Concurrent workers per paper")
+    p_batch.add_argument("--no-cache", action="store_true", help="Disable metadata disk cache")
+    p_batch.add_argument("--no-followup", action="store_true", help="Skip second-pass follow-up")
+    p_batch.add_argument("--grobid-url", default="", help="Optional GROBID server URL for PDF parsing")
+    p_batch.set_defaults(func=_cmd_batch)
+
+    # enrich
+    p_enrich = sub.add_parser(
+        "enrich",
+        help="Verify and surgically auto-enrich missing BibTeX fields (DOI, pages, volume, venue)",
+    )
+    p_enrich.add_argument("bib_path", help="Input .bib file")
+    p_enrich.add_argument("-o", "--output", required=True, help="Output enriched .bib file")
+    p_enrich.add_argument("--patch-out", default="", help="Optional unified .patch output path")
+    p_enrich.add_argument(
+        "--venue-style",
+        default="preserve",
+        choices=["preserve", "short", "full"],
+        help="Venue display style (preserve|short|full)",
+    )
+    p_enrich.add_argument("--lang", default="zh", choices=["zh", "en"], help="Language (zh|en)")
+    p_enrich.add_argument("--workers", type=int, default=4, help="Concurrent verification workers")
+    p_enrich.add_argument("--no-cache", action="store_true", help="Disable metadata disk cache")
+    p_enrich.add_argument("--email", default="", help="Polite contact email for Crossref API")
+    p_enrich.set_defaults(func=_cmd_enrich)
+
     # doctor
     p_doc = sub.add_parser("doctor", help="Check external source health, credentials, and cache")
     p_doc.add_argument("--timeout", type=float, default=5.0, help="Probe timeout in seconds")
+    p_doc.add_argument("--grobid-url", default="", help="Optional GROBID server URL to probe")
     p_doc.add_argument("--json", action="store_true", help="Output health check as JSON")
     p_doc.set_defaults(func=_cmd_doctor)
 

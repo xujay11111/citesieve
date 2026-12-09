@@ -4,6 +4,41 @@ All notable changes to CiteGuard are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased / 0.2.0-dev]
+
+### Added
+- **Direct Remote Paper Intake & Native `.bbl` Parser**:
+  - Native multi-dialect `.bbl` parser (`biblatex`, `natbib`, `plain`/`unsrt`/`abbrv`/`IEEEtran`/`ACM`) with automatic `.bbl` fallback in LaTeX projects lacking `.bib` files.
+  - Direct `arxiv:<id>` / arXiv URL auto-fetching (`e-print` `.bib` → `.bbl` → `.tex` → PDF fallback) with streaming tar-bomb/tar-slip protection.
+  - Direct `openreview:<id>` / OpenReview URL and public PDF URL intake, plus optional self-hosted **GROBID** TEI-XML PDF reference parser (`--grobid-url` / `CITEGUARD_GROBID_URL`) with seamless fallback to static PDF extraction.
+- **Expanded Scholarly Sources & Abstract Aggregator**:
+  - **Europe PMC / PubMed** adapter (`search_europe_pmc`, `fetch_pmid`) with biomedical retraction detection and abstracts.
+  - **Open Library** books adapter (`search_openlibrary_books`) supporting ISBN and title/author book queries.
+  - Authoritative abstract preservation and aggregation across arXiv, OpenAlex (`abstract_inverted_index`), Crossref (JATS-stripped), and Europe PMC (`fetch_abstract_for_result`).
+- **CJK / Chinese Bibliography Support**:
+  - Added Chinese/CJK author list delimiters (`、`, `，`, `；`), CJK compound surname handling (`欧阳`, `司马`, `上官`, `诸葛`, etc.), and whitespace-free Hanzi title normalization.
+- **Duplicate Citation Detection & One-Click `.bib` Auto-Enrichment**:
+  - Automatic duplicate entry grouping by DOI, versionless arXiv ID, or high-similarity title + year/first-author (`find_duplicate_entries`), surfaced across Markdown/HTML reports and the Web Workbench.
+  - Safe additive `.bib` auto-enrichment (`citeguard enrich`, `POST /api/jobs/<id>/enrich`) backfilling missing DOI/arXiv/pages/volume/publisher and normalizing venue names (`preserve` / `short` / `full`) while preserving original comments and formatting.
+- **Optional Grounded Claim-Consistency Check (`--check-claims`)**:
+  - Extracts in-text `.tex` citation contexts (`extract_citation_contexts`) and compares claims against public abstracts via deterministic lexical/numeric overlap or optional quote-grounded HTTP LLM verification (downgrading ungrounded quotes to `UNVERIFIED` / `GROUNDING_FAILED`), without altering bibliography risk ratings.
+- **Batch Auditing, Revision Convergence & Ecosystem**:
+  - `citeguard batch` multi-paper leaderboard (sorted by retracted/high/medium counts; HTML/MD/CSV/JSON).
+  - Revision convergence delta API (`GET /api/jobs/<parent>/compare/<child>`) and Workbench convergence summary.
+  - Pre-commit hook configuration (`.pre-commit-hooks.yaml` — `citeguard-changed`).
+  - Transparent 100-case adversarial benchmark (`benchmarks/adversarial_hallucinations.jsonl`), multi-discipline live collection runner (`scripts/benchmark_runner.py`), upstream head-to-head script (`scripts/compare_upstream.py`), and [docs/benchmark-report.md](docs/benchmark-report.md).
+- **Web Workbench Wave 3 Upgrades**:
+  - Unified Step 1 quick-import bar (arXiv / OpenReview / PDF URL) + `.bbl` upload + Step 2 `source_kind` badges.
+  - Step 3 collapsible duplicate-citations pill, one-click **Enrich .bib** diff/download drawer, on-demand **Check Claim** side-by-side Claim vs. Abstract card, `v1 → v2` convergence summary, and Settings GROBID URL + Europe PMC / Open Library health checks.
+
+### Improved & Fixed
+- **5.4× Live Performance Speedup**: Single-request arXiv `id_list` batch pre-fetching (`fetch_arxiv_batch`), per-host `BoundedSemaphore` concurrency, parallelized CLI follow-up, non-paper URL fast path (skipping academic waterfalls), and immediate 429 fast-pause for unauthenticated key-gated hosts (`arXiv:2612.13684v1` 77-ref cold start reduced from `10m01s` to `1m52s`).
+- **Hallucination Recall (90.0% → 100.0%) & Real-Paper Precision (`FPR@high = 0.49%`)**:
+  - Scientific antonym & negation-prefix title mismatch detection (`un-`/`in-`/`non-`, `zero-shot`↔`few-shot`, `linear`↔`quadratic`).
+  - Calibrated middle-coauthor swap escalation (`wrong / declared >= 0.30`).
+  - Primary Registry Quorum Guard requiring Crossref or OpenAlex `no_match` before `UNVERIFIED` escalates to `high`.
+  - Unicode NFKC ligature normalization (`ﬁ`, `ﬂ`, `ﬃ`, `ﬄ`), HTTP `308` redirect handling, OpenReview health probe alignment, `github_citation` and PDF glued-venue suffix precision, and localized retraction rows in the Web Workbench 4-column Field Diff table.
+
 ## [0.1.0] - 2026-12-09
 
 Initial standalone open-source release of **CiteGuard**, re-architected from `bibtex-verifier` (`Altman-conquer/bibtex-verifier` commits `5b4961e` and `32df9cf`) into a zero-config, pure-Python, bilingual academic citation auditing suite.

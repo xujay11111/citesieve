@@ -793,6 +793,7 @@ def _verify_reference_impl(
             return False
 
         # Tier 1: Crossref + OpenAlex (when not paused) + arXiv + OpenReview (v2+v1)
+        # (+ Open Library for @book/@inbook/@booklet entries lacking DOI/arXiv)
         tier1: list[tuple[str, Callable[[], list[dict[str, Any]]], bool]] = [
             ("crossref_title", lambda: sources.search_crossref_title(title), False),
         ]
@@ -823,6 +824,24 @@ def _verify_reference_impl(
                 ("openreview_title", lambda: sources.search_openreview(title), True),
             ]
         )
+        entry_type_lower = str(entry.get("ENTRYTYPE") or "").strip().lower()
+        search_books_fn = getattr(sources, "search_openlibrary_books", None)
+        if (
+            callable(search_books_fn)
+            and entry_type_lower in {"book", "inbook", "booklet"}
+            and not doi
+            and not arxiv_id
+        ):
+            isbn_hint = str(entry.get("isbn") or "").strip()
+            tier1.append(
+                (
+                    "openlibrary_title",
+                    lambda fn=search_books_fn, t_q=title, a_q=author_hint, i_q=isbn_hint: fn(
+                        t_q, author=a_q, isbn=i_q
+                    ),
+                    True,
+                )
+            )
 
         ok_found = run_tier(tier1)
 
@@ -838,6 +857,15 @@ def _verify_reference_impl(
                     True,
                 ),
             ]
+            search_epmc_fn = getattr(sources, "search_europe_pmc", None)
+            if callable(search_epmc_fn):
+                tier2.append(
+                    (
+                        "europe_pmc_title",
+                        lambda fn=search_epmc_fn, t_q=title: fn(t_q),
+                        True,
+                    )
+                )
             run_tier(tier2)
 
     # ── Phase 3: Cross-check identifiers, historical match & final compare ───

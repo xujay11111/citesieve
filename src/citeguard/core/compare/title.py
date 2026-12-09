@@ -2,10 +2,29 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 import unicodedata
 
 from citeguard.core.names import expand_latex_commands
+
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_CJK_INTER_SPACE_RE = re.compile(
+    r"(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])\s+(?=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])"
+)
+_CJK_NEGATIONS = frozenset({"不", "非", "无", "未", "反"})
+_CJK_ANTONYM_PAIRS: tuple[tuple[str, str], ...] = (
+    ("无监督", "有监督"),
+    ("非线性", "线性"),
+    ("高", "低"),
+    ("大", "小"),
+    ("单", "多"),
+    ("静", "动"),
+    ("正", "负"),
+    ("离线", "在线"),
+    ("稀疏", "稠密"),
+    ("安全", "不安全"),
+)
 
 # A fuzzy score alone cannot see that "is not all you need" reverses a title.
 _NEGATIONS = frozenset({"not", "no", "non", "without", "never", "cannot", "nor"})
@@ -196,6 +215,8 @@ def normalize_title(title: str) -> str:
     # Strip thousands commas BEFORE punctuation replacement so "1,000" matches "1000".
     text = strip_thousands_commas(text)
     text = re.sub(r"[^\w\s]|_", " ", text)
+    # Collapse PDF/punctuation-induced spaces between adjacent CJK ideographs.
+    text = _CJK_INTER_SPACE_RE.sub("", text)
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
@@ -283,6 +304,45 @@ def _polarity_flip_words(left_only: list[str], right_only: list[str]) -> list[st
     return flagged
 
 
+def _cjk_title_difference(left_norm: str, right_norm: str) -> tuple[str, list[str]]:
+    """Compare titles containing CJK ideographs cleanly without whitespace assumptions."""
+    compact_left = _CJK_INTER_SPACE_RE.sub("", left_norm).strip()
+    compact_right = _CJK_INTER_SPACE_RE.sub("", right_norm).strip()
+    if compact_left == compact_right:
+        return "same", []
+    if extract_title_numbers(compact_left) != extract_title_numbers(compact_right):
+        nums = sorted(
+            set(extract_title_numbers(compact_left)) ^ set(extract_title_numbers(compact_right))
+        )
+        return "critical", nums or [compact_left, compact_right]
+
+    matcher = difflib.SequenceMatcher(a=compact_left, b=compact_right)
+    diffs: list[str] = []
+    critical: list[str] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        seg_l = compact_left[i1:i2].strip()
+        seg_r = compact_right[j1:j2].strip()
+        for seg in (seg_l, seg_r):
+            if seg and seg not in diffs:
+                diffs.append(seg)
+            if seg and (re.search(r"\d", seg) or seg in _CJK_NEGATIONS):
+                if seg not in critical:
+                    critical.append(seg)
+        if seg_l and seg_r:
+            if _is_scientific_antonym_pair(seg_l, seg_r) or any(
+                (a in seg_l and b in seg_r) or (b in seg_l and a in seg_r)
+                for a, b in _CJK_ANTONYM_PAIRS
+            ):
+                for seg in (seg_l, seg_r):
+                    if seg not in critical:
+                        critical.append(seg)
+    if critical:
+        return "critical", critical
+    return ("minor", diffs) if diffs else ("same", [])
+
+
 def title_word_difference(left: str, right: str) -> tuple[str, list[str]]:
     """Classify word-level differences between two normalized titles.
 
@@ -292,6 +352,8 @@ def title_word_difference(left: str, right: str) -> tuple[str, list[str]]:
     """
     left_norm = _normalize_structural_romans(unicodedata.normalize("NFKC", left))
     right_norm = _normalize_structural_romans(unicodedata.normalize("NFKC", right))
+    if _CJK_CHAR_RE.search(left_norm) or _CJK_CHAR_RE.search(right_norm):
+        return _cjk_title_difference(left_norm, right_norm)
     given = [w for w in left_norm.split() if w not in _TITLE_FILLER]
     actual = [w for w in right_norm.split() if w not in _TITLE_FILLER]
     if "".join(map(_title_token, given)) == "".join(map(_title_token, actual)):

@@ -85,6 +85,8 @@ _TRACE_SOURCE_TO_ADAPTER: dict[str, str] = {
     "acl_anthology_title": "acl_title",
     "dblp_title": "dblp_title",
     "semantic_scholar_title": "semantic_scholar_title",
+    "europe_pmc_title": "europe_pmc_title",
+    "openlibrary_title": "openlibrary_title",
     "github": "github",
     "webpage": "webpage",
 }
@@ -145,6 +147,10 @@ def _mock_sources_from_snapshot(case: dict[str, Any]) -> tuple[dict[str, Any], d
             values["acl_title"] = [rec]
         elif src == "semantic_scholar":
             values["semantic_scholar_title"] = [rec]
+        elif src == "europe_pmc":
+            values["europe_pmc_title"] = [rec]
+        elif src == "openlibrary":
+            values["openlibrary_title"] = [rec]
         elif src in {"github", "github_citation"}:
             values["github"] = [rec]
         elif src in {"webpage", "page_metadata"}:
@@ -232,6 +238,18 @@ def _run_offline_single(case: dict[str, Any]) -> dict[str, Any]:
         ),
         patch.object(
             sources, "webpage_metadata", **_adapter_patch_kwargs("webpage", mocks, errors, None)
+        ),
+        patch.object(
+            sources,
+            "search_europe_pmc",
+            create=True,
+            **_adapter_patch_kwargs("europe_pmc_title", mocks, errors, []),
+        ),
+        patch.object(
+            sources,
+            "search_openlibrary_books",
+            create=True,
+            **_adapter_patch_kwargs("openlibrary_title", mocks, errors, []),
         ),
     ):
         with sources.use_runtime(sources.Runtime(cache_dir=None)):

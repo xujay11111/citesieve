@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import mimetypes
+import os
 import re
 import secrets
 import urllib.error
@@ -422,6 +423,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 job_id = parts[2]
                 self._send(200, self.server.jobs.get(job_id))
                 return
+            # /api/jobs/<id>/compare/<other_id>
+            if len(parts) == 5 and parts[3] == "compare":
+                parent_id = parts[2]
+                child_id = parts[4]
+                self._send(200, self.server.jobs.compare_jobs(parent_id, child_id))
+                return
             # /api/jobs/<id>/export/<fmt>
             if len(parts) == 5 and parts[3] == "export":
                 job_id = parts[2]
@@ -440,6 +447,22 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 )
                 return
             self._send_error_json(404, "Endpoint not found", code="NOT_FOUND")
+            return
+
+        if path == "/api/sources/health":
+            if not self._check_token():
+                self._send_error_json(403, "Missing or invalid X-CiteGuard-Token", code="INVALID_TOKEN")
+                return
+            timeout = float((query.get("timeout") or ["5.0"])[0])
+            timeout = max(1.0, min(timeout, 30.0))
+            grobid_url = str(
+                (query.get("grobid_url") or [""])[0] or os.environ.get("CITEGUARD_GROBID_URL") or ""
+            ).strip()
+            rt = sources.Runtime(cache_dir=self.server.cache_dir)
+            self._send(
+                200,
+                sources.check_sources_health(timeout=timeout, runtime=rt, grobid_url=grobid_url),
+            )
             return
 
         static_map = {
@@ -487,12 +510,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/preview":
             payload = self._read_json_body(allow_empty=False)
             payload["allow_private_provider"] = self.server.allow_private_provider
-            if payload.get("arxiv_id"):
+            if payload.get("arxiv_id") or payload.get("openreview_id") or payload.get("pdf_url"):
                 rt = sources.Runtime(cache_dir=self.server.cache_dir)
                 try:
                     with sources.use_runtime(rt):
                         self._send(200, preview_input(payload))
-                except OSError as exc:
+                except (OSError, RuntimeError) as exc:
                     self._send_error_json(502, str(exc)[:400], code="BAD_GATEWAY")
             else:
                 self._send(200, preview_input(payload))
@@ -510,6 +533,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             timeout = float(payload.get("timeout", 5.0))
             timeout = max(1.0, min(timeout, 30.0))
             settings = payload.get("settings") or {}
+            grobid_url = str(
+                payload.get("grobid_url")
+                or settings.get("grobid_url")
+                or os.environ.get("CITEGUARD_GROBID_URL")
+                or ""
+            ).strip()
             rt = sources.Runtime(
                 openalex_key=str(settings.get("openalex_key") or ""),
                 semantic_scholar_key=str(settings.get("semantic_scholar_key") or ""),
@@ -517,7 +546,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 email=str(settings.get("email") or ""),
                 cache_dir=self.server.cache_dir,
             )
-            self._send(200, sources.check_sources_health(timeout=timeout, runtime=rt))
+            self._send(
+                200,
+                sources.check_sources_health(timeout=timeout, runtime=rt, grobid_url=grobid_url),
+            )
             return
 
         if path == "/api/assist/investigate":
@@ -551,6 +583,21 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                 if action == "ack":
                     payload = self._read_json_body(allow_empty=False)
                     self._send(200, self.server.jobs.acknowledge(job_id, payload))
+                    return
+                if action == "enrich":
+                    payload = self._read_json_body(allow_empty=True)
+                    self._send(200, self.server.jobs.enrich(job_id, payload))
+                    return
+                if action == "claims":
+                    payload = self._read_json_body(allow_empty=True)
+                    self._send(
+                        200,
+                        self.server.jobs.check_claims(
+                            job_id,
+                            payload,
+                            allow_private_provider=self.server.allow_private_provider,
+                        ),
+                    )
                     return
 
         self._send_error_json(404, "Endpoint not found", code="NOT_FOUND")

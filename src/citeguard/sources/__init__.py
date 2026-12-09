@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from citeguard.sources._text import strip_api_key_from_url
+from citeguard.sources.abstracts import fetch_abstract_for_result
 from citeguard.sources.arxiv import (
     arxiv_history_metadata,
     fetch_arxiv_batch,
     fetch_arxiv_metadata,
     search_arxiv_candidates,
 )
+from citeguard.sources.biomed import fetch_europe_pmc_doi, fetch_pmid, search_europe_pmc
+from citeguard.sources.books import search_openlibrary_books
 from citeguard.sources.cs import (
     SUPPLEMENTARY_SOURCES,
     acl_index_path,
@@ -31,9 +34,12 @@ from citeguard.sources.http import (
 from citeguard.sources.registries import (
     fetch_crossref_doi,
     fetch_datacite_doi,
+    fetch_openalex_doi,
+    reconstruct_openalex_abstract,
     search_crossref_title,
     search_datacite_title,
     search_openalex_title,
+    strip_jats_xml,
 )
 from citeguard.sources.runtime import (
     Runtime,
@@ -71,16 +77,21 @@ __all__ = [
     "check_sources_health",
     "current_runtime",
     "extract_page_records",
+    "fetch_abstract_for_result",
     "fetch_arxiv_batch",
     "fetch_arxiv_metadata",
     "fetch_bytes",
     "fetch_crossref_doi",
     "fetch_datacite_doi",
+    "fetch_europe_pmc_doi",
+    "fetch_openalex_doi",
     "fetch_pdf_front_matter",
+    "fetch_pmid",
     "fetch_text",
     "fetch_text_with_url",
     "http_get",
     "private_address_reason",
+    "reconstruct_openalex_abstract",
     "repository_records",
     "repository_records_with_trace",
     "run_in_context",
@@ -90,11 +101,14 @@ __all__ = [
     "search_crossref_title",
     "search_datacite_title",
     "search_dblp",
+    "search_europe_pmc",
     "search_openalex_title",
+    "search_openlibrary_books",
     "search_openreview",
     "search_semantic_scholar",
     "source_slot",
     "strip_api_key_from_url",
+    "strip_jats_xml",
     "submit_in_context",
     "summarize_source_failures",
     "update_acl_index",

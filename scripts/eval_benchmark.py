@@ -355,6 +355,18 @@ def _run_offline_case(case: BenchmarkCase) -> dict[str, Any]:
         ),
         patch.object(sources, "repository_records", return_value=mocks.get("github", [])),
         patch.object(sources, "webpage_metadata", return_value=mocks.get("webpage")),
+        patch.object(
+            sources,
+            "search_europe_pmc",
+            create=True,
+            return_value=mocks.get("europe_pmc_title", []),
+        ),
+        patch.object(
+            sources,
+            "search_openlibrary_books",
+            create=True,
+            return_value=mocks.get("openlibrary_title", []),
+        ),
     ):
         with sources.use_runtime(sources.Runtime(cache_dir=None)):
             return verify_reference(case.entry, lang="en")

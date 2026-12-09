@@ -279,16 +279,25 @@ describe("CiteGuard Web Workbench — Pure Logic", () => {
       sources: {
         crossref: { reachable: true, status: "ok", latency_ms: 118, error: "" },
         openalex: { reachable: false, status: "rate_limited", latency_ms: 240, error: "HTTP 429" },
+        europe_pmc: { reachable: true, status: "ok", latency_ms: 95, error: "" },
+        openlibrary: { reachable: true, status: "ok", latency_ms: 150, error: "" },
+        grobid: { reachable: true, status: "ok", latency_ms: 22, error: "" },
       },
     };
     const items = ui.normalizeHealthItems(health, "en");
-    const cr = items.find((i) => i.name === "crossref");
-    const oa = items.find((i) => i.name === "openalex");
+    const cr = items.find((i) => i.name === "Crossref");
+    const oa = items.find((i) => i.name === "OpenAlex");
+    const epmc = items.find((i) => i.name === "Europe PMC (BioMed)");
+    const ol = items.find((i) => i.name === "Open Library (Books)");
+    const grobid = items.find((i) => i.name === "GROBID PDF");
     const oaKey = items.find((i) => i.name === "OpenAlex Key");
     assert.equal(cr.ok, true);
     assert.ok(cr.detail.includes("118ms"));
     assert.equal(oa.ok, false);
     assert.ok(oa.detail.includes("HTTP 429"));
+    assert.equal(epmc.ok, true);
+    assert.equal(ol.ok, true);
+    assert.equal(grobid.ok, true);
     assert.equal(oaKey.ok, true);
     assert.equal(oaKey.detail, "Server env var ready");
   });
@@ -353,27 +362,143 @@ describe("CiteGuard Web Workbench — Pure Logic", () => {
     assert.equal(enTrue.sourceValue, "Retracted");
   });
 
-  it("maps preview source_kind (arxiv_bib, arxiv_bbl, arxiv_pdf) and bilingual arXiv quick-import labels cleanly", () => {
+  it("routes unified quick-fetch specs across arXiv, OpenReview, and direct PDF URLs", () => {
+    assert.deepEqual(ui.parseQuickFetchSpec("2612.13684"), {
+      kind: "arxiv",
+      field: "arxiv_id",
+      value: "2612.13684",
+    });
+    assert.deepEqual(ui.parseQuickFetchSpec("https://arxiv.org/abs/2612.13684v1"), {
+      kind: "arxiv",
+      field: "arxiv_id",
+      value: "https://arxiv.org/abs/2612.13684v1",
+    });
+    assert.deepEqual(ui.parseQuickFetchSpec("openreview:abc123_X"), {
+      kind: "openreview",
+      field: "openreview_id",
+      value: "openreview:abc123_X",
+    });
+    assert.deepEqual(ui.parseQuickFetchSpec("https://openreview.net/forum?id=xyz987"), {
+      kind: "openreview",
+      field: "openreview_id",
+      value: "https://openreview.net/forum?id=xyz987",
+    });
+    assert.deepEqual(ui.parseQuickFetchSpec("https://aclanthology.org/2024.acl-long.1.pdf"), {
+      kind: "pdf_url",
+      field: "pdf_url",
+      value: "https://aclanthology.org/2024.acl-long.1.pdf",
+    });
+    assert.equal(ui.parseQuickFetchSpec("   "), null);
+  });
+
+  it("maps preview source_kind (arxiv_bib, arxiv_bbl, arxiv_pdf, openreview_pdf, remote_pdf, grobid) cleanly", () => {
     const bibZh = ui.sourceKindInfo("arxiv_bib", "zh");
     assert.deepEqual(bibZh, { kind: "arxiv_bib", label: "arXiv 源码 .bib", tone: "source" });
     const bblZh = ui.sourceKindInfo("arxiv_bbl", "zh");
     assert.deepEqual(bblZh, { kind: "arxiv_bbl", label: "arXiv 源码 .bbl", tone: "source" });
     const pdfZh = ui.sourceKindInfo("arxiv_pdf", "zh");
     assert.deepEqual(pdfZh, { kind: "arxiv_pdf", label: "arXiv PDF 回退", tone: "fallback" });
-
-    const bibEn = ui.sourceKindInfo("arxiv_bib", "en");
-    assert.deepEqual(bibEn, { kind: "arxiv_bib", label: "arXiv Source .bib", tone: "source" });
-    const bblEn = ui.sourceKindInfo("arxiv_bbl", "en");
-    assert.deepEqual(bblEn, { kind: "arxiv_bbl", label: "arXiv Source .bbl", tone: "source" });
-    const pdfEn = ui.sourceKindInfo("arxiv_pdf", "en");
-    assert.deepEqual(pdfEn, { kind: "arxiv_pdf", label: "arXiv PDF Fallback", tone: "fallback" });
+    const orZh = ui.sourceKindInfo("openreview_pdf", "zh");
+    assert.deepEqual(orZh, { kind: "openreview_pdf", label: "OpenReview PDF", tone: "fallback" });
+    const remZh = ui.sourceKindInfo("remote_pdf", "zh");
+    assert.deepEqual(remZh, { kind: "remote_pdf", label: "远程 PDF", tone: "fallback" });
+    const remEn = ui.sourceKindInfo("remote_pdf", "en");
+    assert.deepEqual(remEn, { kind: "remote_pdf", label: "Remote PDF", tone: "fallback" });
+    const grobidEn = ui.sourceKindInfo("grobid", "en");
+    assert.deepEqual(grobidEn, { kind: "grobid", label: "GROBID Parsed", tone: "source" });
 
     assert.equal(ui.sourceKindInfo("", "zh"), null);
     assert.equal(ui.sourceKindInfo("unknown_kind", "en"), null);
-    assert.equal(ui.getText("arxiv.title", "zh"), "arXiv 论文直查");
-    assert.equal(ui.getText("arxiv.title", "en"), "Fetch by arXiv ID");
     assert.equal(ui.getText("arxiv.fetch", "zh"), "拉取并预览");
     assert.equal(ui.getText("arxiv.fetch", "en"), "Fetch & Preview");
+  });
+
+  it("formats duplicate citation groups, claim consistency checks, and v1->v2 convergence summaries cleanly", () => {
+    const dups = ui.formatDuplicateGroups(
+      [
+        { group_id: "d1", keys: ["vaswani2017", "attention2017"], canonical_key: "vaswani2017", match_basis: "arxiv", title: "Attention Is All You Need" },
+        { group_id: "ignored", keys: ["solo"], canonical_key: "solo", match_basis: "doi" },
+      ],
+      "zh"
+    );
+    assert.equal(dups.length, 1);
+    assert.equal(dups[0].basisLabel, "相同 arXiv");
+    assert.equal(dups[0].canonicalKey, "vaswani2017");
+
+    const claimItems = ui.normalizeClaimItems(
+      {
+        mode: "llm",
+        items: [
+          {
+            key: "he2016",
+            verdict: "SUPPORTED",
+            claim_quote: "ResNet uses skip connections to ease training.",
+            abstract_quote: "We present a residual learning framework to ease the training of networks.",
+            grounding_verified: true,
+            file: "main.tex",
+            line: 51,
+          },
+          {
+            key: "he2016",
+            verdict: "UNVERIFIED",
+            claim_quote: "Claims 99% accuracy on Mars.",
+            abstract_quote: "Fabricated quote.",
+            flags: ["GROUNDING_FAILED"],
+          },
+          {
+            key: "he2016",
+            verdict: "NO_CONTEXT",
+            claim_quote: "",
+            abstract_quote: "Abstract text present but no manuscript context.",
+            grounding_verified: false,
+          },
+        ],
+      },
+      "he2016",
+      "en"
+    );
+    assert.equal(claimItems.length, 3);
+    assert.equal(claimItems[0].verdictTone, "supported");
+    assert.equal(claimItems[0].grounded, true);
+    assert.equal(claimItems[1].groundingFailed, true);
+    assert.equal(claimItems[1].grounded, false);
+    assert.equal(claimItems[2].verdictLabel, "No In-Text Context");
+    assert.equal(claimItems[2].grounded, false);
+    assert.equal(claimItems[2].groundingFailed, false);
+
+    const jobPayload = ui.buildJobPayload({
+      filename: "arxiv:2612.13684v1",
+      entries: [{ ID: "he2016", title: "Deep Residual Learning" }],
+      diagnostics: [],
+      rawBib: "@article{he2016, title={Deep Residual Learning}}",
+      citationContexts: { he2016: [{ file: "main.tex", line: 42, sentence: "We follow ResNet." }] },
+      sourceKind: "arxiv_bbl",
+      settings: { lang: "zh" },
+    });
+    assert.deepEqual(jobPayload.citation_contexts, {
+      he2016: [{ file: "main.tex", line: 42, sentence: "We follow ResNet." }],
+    });
+    assert.equal(jobPayload.source_kind, "arxiv_bbl");
+
+    const convZh = ui.formatConvergenceSummary(
+      {
+        before_risk_counts: { high: 2, medium: 1 },
+        after_risk_counts: { high: 0, medium: 0 },
+        resolved_keys: ["k1", "k2", "k3"],
+      },
+      "zh"
+    );
+    assert.equal(convZh, "较上一轮：高危 2→0 · 中危 1→0 · 已解决 3 条");
+
+    const convEn = ui.formatConvergenceSummary(
+      {
+        before_risk_counts: { high: 2, medium: 1 },
+        after_risk_counts: { high: 0, medium: 0 },
+        resolved_keys: ["k1", "k2", "k3"],
+      },
+      "en"
+    );
+    assert.equal(convEn, "vs. previous: High 2→0 · Medium 1→0 · 3 resolved");
   });
 });
 
@@ -397,13 +522,25 @@ describe("CiteGuard Web Workbench — HTML & CSS Structural Audits", () => {
     assert.doesNotMatch(css, /intro-stamp/);
   });
 
-  it("includes ZIP · BIB · BBL · PDF · TXT · arXiv badge, arXiv quick import, .bbl accept, 5 triage cards, single disclaimer, exports, and health check", () => {
-    assert.ok(html.includes("ZIP · BIB · BBL · PDF · TXT · arXiv"), "Missing updated format badge");
+  it("includes updated format badge, unified quick import, duplicates pill, auto-enrich drawer, claim check, convergence badge, GROBID setting, and exports", () => {
+    assert.ok(html.includes("ZIP · BIB · BBL · PDF · arXiv · OpenReview"), "Missing updated format badge");
     assert.match(html, /id="file-input"[^>]*accept="[^"]*\.bbl/, "file-input must accept .bbl");
-    assert.ok(html.includes('id="arxiv-quick-form"'), "Missing arXiv quick import form");
-    assert.ok(html.includes('id="arxiv-id-input"'), "Missing arXiv ID input");
-    assert.ok(html.includes('id="arxiv-fetch-btn"'), "Missing arXiv fetch button");
+    assert.ok(html.includes('id="arxiv-quick-form"'), "Missing unified quick import form");
+    assert.ok(html.includes('id="arxiv-id-input"'), "Missing unified quick import input");
+    assert.ok(html.includes('id="arxiv-fetch-btn"'), "Missing unified quick fetch button");
     assert.ok(html.includes('id="preview-source-kind"'), "Missing Step 2 source_kind badge");
+    assert.ok(html.includes('id="duplicates-drawer"'), "Missing duplicates collapsible pill");
+    assert.ok(html.includes('id="toggle-enrich-btn"'), "Missing Enrich .bib toggle button");
+    assert.ok(html.includes('id="enrich-drawer"'), "Missing Enrich .bib drawer");
+    assert.ok(html.includes('id="enrich-venue-style"'), "Missing venue style select");
+    assert.ok(html.includes('id="run-enrich-btn"'), "Missing enrich preview button");
+    assert.ok(html.includes('id="download-enriched-bib-btn"'), "Missing download enriched .bib button");
+    assert.ok(html.includes('id="download-enriched-patch-btn"'), "Missing download enriched .patch button");
+    assert.ok(html.includes('id="run-convergence-badge"'), "Missing v1->v2 convergence badge");
+    assert.ok(html.includes('id="setting-grobid-url"'), "Missing GROBID URL setting input");
+    assert.ok(js.includes("/enrich"), "Missing /api/jobs/<id>/enrich endpoint wiring");
+    assert.ok(js.includes("/claims"), "Missing /api/jobs/<id>/claims endpoint wiring");
+    assert.ok(js.includes("/compare/"), "Missing /api/jobs/<id>/compare/<other> endpoint wiring");
     for (const risk of ["high", "medium", "low", "unknown", "none"]) {
       assert.ok(html.includes(`data-risk="${risk}"`), `Missing triage card for risk=${risk}`);
     }
@@ -454,6 +591,8 @@ describe("CiteGuard Web Workbench — HTML & CSS Structural Audits", () => {
     assert.match(mobileCss, /\.triage-grid\s*\{[^}]*grid-template-columns:\s*1fr/);
     assert.match(mobileCss, /\.toolbar-search-wrap\s*\{[^}]*flex:\s*0\s+0\s+auto/);
     assert.match(mobileCss, /\.arxiv-input\s*\{[^}]*flex:\s*0\s+0\s+auto/);
+    assert.match(mobileCss, /\.claim-compare-grid\s*\{[^}]*grid-template-columns:\s*1fr/);
+    assert.match(mobileCss, /\.dup-popover\s*\{[^}]*position:\s*static/);
     assert.match(css, /\.ref-title\s*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 });

@@ -223,19 +223,21 @@ def _pick_arxiv_main_tex(root: Path) -> str:
     return str(candidates[0].relative_to(root))
 
 
-def _preview_pdf_bytes(data: bytes, arxiv_id: str) -> dict[str, Any]:
+def _preview_pdf_bytes(data: bytes, arxiv_id: str, *, grobid_url: str = "") -> dict[str, Any]:
     b64 = base64.b64encode(data).decode("ascii")
-    prev = preview_input(
-        {
-            "filename": f"arxiv-{arxiv_id}.pdf",
-            "content_base64": b64,
-            "format": "pdf",
-        }
-    )
+    payload: dict[str, Any] = {
+        "filename": f"arxiv-{arxiv_id}.pdf",
+        "content_base64": b64,
+        "format": "pdf",
+    }
+    if grobid_url:
+        payload["grobid_url"] = grobid_url
+    prev = preview_input(payload)
     prev["filename"] = f"arxiv:{arxiv_id}"
     prev["source_kind"] = "arxiv_pdf"
     prev["arxiv_id"] = arxiv_id
-    prev["extraction_review_required"] = True
+    if prev.get("source_format") != "grobid":
+        prev["extraction_review_required"] = True
     return prev
 
 
@@ -245,10 +247,11 @@ def _extract_from_eprint_bytes(
     *,
     max_bytes: int,
     max_files: int,
+    grobid_url: str = "",
 ) -> dict[str, Any] | None:
     """Parse an arXiv e-print payload (PDF, tar/tar.gz, or single gzipped/plain .tex)."""
     if data.startswith(b"%PDF-"):
-        return _preview_pdf_bytes(data, arxiv_id)
+        return _preview_pdf_bytes(data, arxiv_id, grobid_url=grobid_url)
 
     if _is_tar_payload(data):
         with tempfile.TemporaryDirectory(prefix="citeguard-arxiv-") as tmp:
@@ -303,6 +306,14 @@ def _extract_from_eprint_bytes(
             src_fmt = str(project.get("source_format") or "bib")
             source_kind = "arxiv_bib" if src_fmt == "bib" else "arxiv_bbl"
             selected_rel = _rel(project["main_tex"]) if project.get("main_tex") else chosen_main
+            from citeguard.project.claims import extract_citation_contexts
+
+            try:
+                citation_contexts = (
+                    extract_citation_contexts(root, main=selected_rel) if selected_rel else {}
+                )
+            except Exception:
+                citation_contexts = {}
             return {
                 "filename": f"arxiv:{arxiv_id}",
                 "format": src_fmt,
@@ -314,6 +325,7 @@ def _extract_from_eprint_bytes(
                 "selected_main": selected_rel,
                 "extraction_review_required": False,
                 "raw_bib": project.get("raw_bib") or None,
+                "citation_contexts": citation_contexts,
             }
 
     # Single gzipped .tex (arXiv serves single-file submissions as gzip-compressed .tex)
@@ -332,6 +344,8 @@ def _extract_from_eprint_bytes(
                 for e in filtered:
                     e["_citation_locations"] = list(cited.get(e["ID"], []))[:20]
                 entries = filtered
+        from citeguard.project.claims import extract_citation_contexts_from_tex
+
         return {
             "filename": f"arxiv:{arxiv_id}",
             "format": "bbl",
@@ -343,6 +357,9 @@ def _extract_from_eprint_bytes(
             "selected_main": f"arxiv:{arxiv_id}.tex",
             "extraction_review_required": False,
             "raw_bib": None,
+            "citation_contexts": extract_citation_contexts_from_tex(
+                tex_text, file=f"arxiv:{arxiv_id}.tex"
+            ),
         }
     return None
 
@@ -353,6 +370,7 @@ def fetch_arxiv_paper(
     timeout: float = 45.0,
     max_bytes: int = MAX_PROJECT_BYTES,
     max_files: int = 500,
+    grobid_url: str = "",
 ) -> dict[str, Any]:
     """Fetch an arXiv submission's bibliography via e-print source (.bib -> .bbl) or PDF fallback."""
     arxiv_id = parse_arxiv_spec(spec)
@@ -377,7 +395,7 @@ def fetch_arxiv_paper(
         # Security / archive-bomb ValueErrors from _extract_project_tar / _bounded_gunzip
         # MUST propagate immediately instead of silently falling back to PDF!
         eprint_result = _extract_from_eprint_bytes(
-            raw_bytes, arxiv_id, max_bytes=max_bytes, max_files=max_files
+            raw_bytes, arxiv_id, max_bytes=max_bytes, max_files=max_files, grobid_url=grobid_url
         )
         if eprint_result is not None:
             return eprint_result
@@ -395,7 +413,7 @@ def fetch_arxiv_paper(
             ) from exc
         raise
 
-    return _preview_pdf_bytes(pdf_bytes, arxiv_id)
+    return _preview_pdf_bytes(pdf_bytes, arxiv_id, grobid_url=grobid_url)
 
 
 __all__ = ["fetch_arxiv_paper", "parse_arxiv_spec"]

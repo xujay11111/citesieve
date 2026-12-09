@@ -1367,6 +1367,108 @@ pre {
   white-space: nowrap;
 }
 
+/* Collapsible Duplicate Citations Pill */
+.dup-pill-drawer {
+  position: relative;
+}
+
+.dup-pill-summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--risk-medium-bg);
+  border: 1px solid var(--risk-medium-border);
+  color: var(--risk-medium);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dup-pill-summary::-webkit-details-marker {
+  display: none;
+}
+
+.dup-pill-summary::after {
+  content: " ▾";
+}
+
+.dup-pill-drawer[open] .dup-pill-summary::after {
+  content: " ▴";
+}
+
+.dup-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 35;
+  width: min(440px, 88vw);
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--risk-medium-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dup-group {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.dup-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.dup-basis-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--risk-medium-bg);
+  color: var(--risk-medium);
+  border: 1px solid var(--risk-medium-border);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.convergence-banner {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--pine-soft);
+  border: 1px solid var(--risk-none-border);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* One-Click Auto-Enrich Drawer */
+.enrich-drawer {
+  padding: 16px;
+  margin-bottom: 14px;
+  border-color: var(--pine);
+}
+
+.enrich-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 /* Single Collapsible Run Details & Diagnostics Drawer */
 .run-details-drawer {
   margin-bottom: 12px;
@@ -2061,6 +2163,120 @@ pre {
   margin-top: 8px;
 }
 
+/* On-Demand Claim vs Abstract Consistency Card */
+.claim-check-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  font-size: 13px;
+}
+
+.claim-item + .claim-item {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.claim-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.claim-verdict-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.claim-verdict-pill.is-supported {
+  background: var(--risk-none-bg);
+  color: var(--risk-none);
+  border-color: var(--risk-none-border);
+}
+
+.claim-verdict-pill.is-partial {
+  background: var(--risk-low-bg);
+  color: var(--risk-low);
+  border-color: var(--risk-low-border);
+}
+
+.claim-verdict-pill.is-contradicted {
+  background: var(--risk-high-bg);
+  color: var(--risk-high);
+  border-color: var(--risk-high-border);
+}
+
+.claim-verdict-pill.is-neutral {
+  background: var(--risk-unknown-bg);
+  color: var(--risk-unknown);
+  border-color: var(--risk-unknown-border);
+}
+
+.claim-grounding-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.claim-grounding-pill.is-grounded {
+  background: var(--pine-soft);
+  color: var(--pine);
+}
+
+.claim-grounding-pill.is-ungrounded {
+  background: var(--risk-high-bg);
+  color: var(--risk-high);
+}
+
+.claim-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.claim-col {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.claim-col blockquote {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.claim-rationale {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+
+.claim-disclaimer {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .empty-state {
   padding: 28px 20px;
   text-align: center;
@@ -2443,6 +2659,26 @@ pre {
   .toolbar-select,
   .toggle-chip {
     width: 100%;
+  }
+
+  .dup-pill-drawer {
+    width: 100%;
+  }
+
+  .dup-pill-summary {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .dup-popover {
+    position: static;
+    width: 100%;
+    margin-top: 6px;
+    box-shadow: none;
+  }
+
+  .claim-compare-grid {
+    grid-template-columns: 1fr;
   }
 
   .details-grid,

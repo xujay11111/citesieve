@@ -333,6 +333,52 @@ def report_markdown(report: dict[str, Any], *, lang: str = "zh") -> str:
             lines.append(f"| `{ref.get('key', '')}` | {title} | {year} | {src} | {score} |")
         lines.append("")
 
+    # Optional section: Duplicate citations
+    duplicates = list(report.get("duplicates") or [])
+    if duplicates:
+        dup_title = (
+            f"## 重复引用提示（共 {len(duplicates)} 组）"
+            if lang == "zh"
+            else f"## Duplicate Citations ({len(duplicates)} Group(s))"
+        )
+        lines.extend([dup_title, ""])
+        for grp in duplicates:
+            keys_str = ", ".join(f"`{k}`" for k in (grp.get("keys") or []))
+            canon = _clean_md_value(grp.get("canonical_key"), lang)
+            basis = _clean_md_value(grp.get("match_basis"), lang)
+            reason = _clean_md_value(grp.get("reason"), lang)
+            if lang == "zh":
+                lines.append(f"- {keys_str}（匹配依据：`{basis}`；建议保留：`{canon}`）— {reason}")
+            else:
+                lines.append(f"- {keys_str} (basis: `{basis}`; suggested canonical: `{canon}`) — {reason}")
+        lines.append("")
+
+    # Optional section: Phase 2 Claim-Consistency Checks
+    claim_checks = report.get("claim_checks")
+    if isinstance(claim_checks, dict) and claim_checks.get("items"):
+        cc_items = claim_checks["items"]
+        cc_title = (
+            f"## 正文论断一致性核查（共 {len(cc_items)} 处）"
+            if lang == "zh"
+            else f"## Claim Consistency Checks ({len(cc_items)} Item(s))"
+        )
+        lines.extend([cc_title, ""])
+        if claim_checks.get("disclaimer"):
+            lines.extend([f"> {_clean_md_value(claim_checks['disclaimer'], lang)}", ""])
+        if lang == "zh":
+            lines.extend(["| 引用键 | 结论 | 正文句 | 摘要证据 | 说明 |", "| --- | --- | --- | --- | --- |"])
+        else:
+            lines.extend(["| Key | Verdict | Claim Sentence | Abstract Evidence | Rationale |", "| --- | --- | --- | --- | --- |"])
+        for item in cc_items:
+            lines.append(
+                f"| `{_clean_md_value(item.get('key'), lang)}` "
+                f"| `{_clean_md_value(item.get('verdict'), lang)}` "
+                f"| {_clean_md_value(item.get('claim_quote') or item.get('claim_sentence'), lang)} "
+                f"| {_clean_md_value(item.get('abstract_quote'), lang)} "
+                f"| {_clean_md_value(item.get('rationale'), lang)} |"
+            )
+        lines.append("")
+
     # Appendix: Diagnostics & Trace
     app_title = (
         "## 附录：诊断与查询轨迹" if lang == "zh" else "## Appendix: Diagnostics & Trace"

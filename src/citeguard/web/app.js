@@ -61,16 +61,60 @@ const I18N = {
     "input.dropTitle": "拖拽论文压缩包或书目文件到此处，或点击选择",
     "input.dropHint":
       "优先推荐 Overleaf .zip（自动识别正文引用与 .bib/.bbl）或 .bib；也支持 .bbl、.tex、.pdf、.txt",
-    "arxiv.title": "arXiv 论文直查",
-    "arxiv.placeholder": "2612.13684 或 https://arxiv.org/abs/2612.13684",
+    "arxiv.title": "在线论文直查（arXiv / OpenReview / PDF 链接）",
+    "arxiv.placeholder": "2612.13684 · openreview:abc123 · https://.../paper.pdf",
     "arxiv.fetch": "拉取并预览",
     "arxiv.fetching": "拉取中…",
-    "arxiv.empty": "请输入 arXiv 编号或链接（如 2612.13684）。",
+    "arxiv.empty": "请输入 arXiv 编号、OpenReview 链接或 PDF 网址。",
     "sourceKind.arxiv_bib": "arXiv 源码 .bib",
     "sourceKind.arxiv_bbl": "arXiv 源码 .bbl",
     "sourceKind.arxiv_pdf": "arXiv PDF 回退",
+    "sourceKind.openreview_pdf": "OpenReview PDF",
+    "sourceKind.remote_pdf": "远程 PDF",
+    "sourceKind.grobid": "GROBID 解析",
     "sourceKind.bbl": "LaTeX .bbl",
     "sourceKind.bib": "BibTeX .bib",
+    "dup.summary": "发现 {count} 组重复引用",
+    "dup.canonical": "建议保留主条目",
+    "dup.basis.doi": "相同 DOI",
+    "dup.basis.arxiv": "相同 arXiv",
+    "dup.basis.title_author": "标题+作者高度重合",
+    "enrich.toggle": "补全 .bib",
+    "enrich.title": "一键补全 .bib 书目元数据",
+    "enrich.subtitle":
+      "仅为高置信度已核验条目补充缺失的 DOI、arXiv、页码、卷期与规范会刊名称，保留原有注释与排版。",
+    "enrich.venueStyleLabel": "会刊名称风格",
+    "enrich.stylePreserve": "保持原样",
+    "enrich.styleShort": "统一顶会缩写 (NeurIPS / CVPR)",
+    "enrich.styleFull": "统一完整官方全称",
+    "enrich.generate": "生成补全预览",
+    "enrich.generating": "生成中…",
+    "enrich.diffPreview": "补全补丁预览",
+    "enrich.summaryCount": "共生成 {count} 处安全补全",
+    "enrich.noChanges": "当前已核验条目均无需补全（或缺少原始 .bib 源码）。",
+    "enrich.downloadPatch": "下载 .patch",
+    "enrich.downloadBib": "下载补全后 .bib",
+    "claim.action": "核查正文论断",
+    "claim.checking": "核查中…",
+    "claim.manuscript": "正文句",
+    "claim.abstract": "摘要原句",
+    "claim.grounded": "已锚定摘要原句",
+    "claim.ungrounded": "锚定校验未通过",
+    "claim.deterministic": "确定性词面比对",
+    "claim.llm": "AI 辅助比对",
+    "claim.disclaimer": "提示：仅基于公开摘要，不构成全文判决；不改变原书目核验结论。",
+    "claim.noResult": "未能找到该条目的正文引用上下文或公开摘要。",
+    "claim.verdict.SUPPORTED": "摘要支持",
+    "claim.verdict.PARTIALLY_SUPPORTED": "部分支持",
+    "claim.verdict.NOT_IN_ABSTRACT": "摘要未提及",
+    "claim.verdict.CONTRADICTED": "疑似与摘要冲突",
+    "claim.verdict.UNVERIFIED": "无法确认",
+    "claim.verdict.NO_CONTEXT": "无正文引用上下文",
+    "claim.verdict.LEXICAL_MATCH": "关键词吻合",
+    "claim.verdict.LOW_OVERLAP": "重合度偏低",
+    "claim.verdict.NUMERIC_MISMATCH_HINT": "数值差异提示",
+    "compare.summary": "较上一轮：高危 {h0}→{h1} · 中危 {m0}→{m1} · 已解决 {resolved} 条",
+    "settings.grobidUrl": "GROBID 服务地址（可选，高精度 PDF 解析）",
     "input.pasteLabel": "直接粘贴 BibTeX 条目或参考文献纯文本",
     "input.formatLabel": "格式",
     "input.localNote": "所有核查在本机运行，不上传第三方中转服务器",
@@ -295,16 +339,60 @@ const I18N = {
     "input.dropTitle": "Drop a LaTeX archive or bibliography file here, or click to browse",
     "input.dropHint":
       "Overleaf .zip (auto-detects cited keys & .bib/.bbl) or .bib recommended; .bbl, .tex, .pdf, and .txt also supported",
-    "arxiv.title": "Fetch by arXiv ID",
-    "arxiv.placeholder": "2612.13684 or https://arxiv.org/abs/2612.13684",
+    "arxiv.title": "Fetch by arXiv / OpenReview / PDF URL",
+    "arxiv.placeholder": "2612.13684 · openreview:abc123 · https://.../paper.pdf",
     "arxiv.fetch": "Fetch & Preview",
     "arxiv.fetching": "Fetching…",
-    "arxiv.empty": "Enter an arXiv ID or URL (e.g. 2612.13684).",
+    "arxiv.empty": "Enter an arXiv ID, OpenReview URL, or direct PDF URL.",
     "sourceKind.arxiv_bib": "arXiv Source .bib",
     "sourceKind.arxiv_bbl": "arXiv Source .bbl",
     "sourceKind.arxiv_pdf": "arXiv PDF Fallback",
+    "sourceKind.openreview_pdf": "OpenReview PDF",
+    "sourceKind.remote_pdf": "Remote PDF",
+    "sourceKind.grobid": "GROBID Parsed",
     "sourceKind.bbl": "LaTeX .bbl",
     "sourceKind.bib": "BibTeX .bib",
+    "dup.summary": "{count} duplicate group(s)",
+    "dup.canonical": "Suggested canonical key",
+    "dup.basis.doi": "Same DOI",
+    "dup.basis.arxiv": "Same arXiv",
+    "dup.basis.title_author": "Title + Author Match",
+    "enrich.toggle": "Enrich .bib",
+    "enrich.title": "One-Click .bib Auto-Enrich",
+    "enrich.subtitle":
+      "Safely backfills missing DOI, arXiv, pages, volume, and canonical venue names for verified entries while preserving comments and formatting.",
+    "enrich.venueStyleLabel": "Venue Style",
+    "enrich.stylePreserve": "Preserve Original",
+    "enrich.styleShort": "Canonical Short (NeurIPS / CVPR)",
+    "enrich.styleFull": "Canonical Full Name",
+    "enrich.generate": "Preview Enrich Patch",
+    "enrich.generating": "Generating…",
+    "enrich.diffPreview": "Enrichment Patch Preview",
+    "enrich.summaryCount": "{count} safe enrichment change(s)",
+    "enrich.noChanges": "No enrichment changes needed (or no raw .bib source available).",
+    "enrich.downloadPatch": "Download .patch",
+    "enrich.downloadBib": "Download Enriched .bib",
+    "claim.action": "Check Claim",
+    "claim.checking": "Checking…",
+    "claim.manuscript": "Manuscript Claim",
+    "claim.abstract": "Abstract Evidence",
+    "claim.grounded": "Quote Grounded",
+    "claim.ungrounded": "Grounding Failed",
+    "claim.deterministic": "Deterministic Lexical Check",
+    "claim.llm": "AI-Assisted Check",
+    "claim.disclaimer": "Note: Based on public abstract only — not a full-text verdict; does not alter metadata risk triage.",
+    "claim.noResult": "No in-text citation context or public abstract available for this entry.",
+    "claim.verdict.SUPPORTED": "Supported",
+    "claim.verdict.PARTIALLY_SUPPORTED": "Partially Supported",
+    "claim.verdict.NOT_IN_ABSTRACT": "Not in Abstract",
+    "claim.verdict.CONTRADICTED": "Contradicted",
+    "claim.verdict.UNVERIFIED": "Unverified",
+    "claim.verdict.NO_CONTEXT": "No In-Text Context",
+    "claim.verdict.LEXICAL_MATCH": "Lexical Match",
+    "claim.verdict.LOW_OVERLAP": "Low Overlap",
+    "claim.verdict.NUMERIC_MISMATCH_HINT": "Numeric Mismatch Hint",
+    "compare.summary": "vs. previous: High {h0}→{h1} · Medium {m0}→{m1} · {resolved} resolved",
+    "settings.grobidUrl": "GROBID Server URL (Optional, High-Accuracy PDF Parsing)",
     "input.pasteLabel": "Paste BibTeX entries or plain-text references",
     "input.formatLabel": "Format",
     "input.localNote": "Runs locally in Python — no third-party relay server required",
@@ -1071,13 +1159,29 @@ function isReferenceAcknowledged(ref, acknowledgements = {}) {
   return Boolean(ref.acknowledged);
 }
 
+const SOURCE_DISPLAY_NAMES = Object.freeze({
+  crossref: "Crossref",
+  datacite: "DataCite",
+  openalex: "OpenAlex",
+  arxiv: "arXiv",
+  openreview: "OpenReview",
+  dblp: "DBLP",
+  semantic_scholar: "Semantic Scholar",
+  github: "GitHub",
+  europe_pmc: "Europe PMC (BioMed)",
+  openlibrary: "Open Library (Books)",
+  acl_anthology: "ACL Anthology FTS5",
+  grobid: "GROBID PDF",
+});
+
 function normalizeHealthItems(healthData, lang = "zh") {
   if (!healthData || typeof healthData !== "object") return [];
   const items = [];
+  const labelFor = (raw) => SOURCE_DISPLAY_NAMES[String(raw || "").toLowerCase()] || String(raw || "source");
   if (Array.isArray(healthData.sources)) {
     for (const s of healthData.sources) {
       items.push({
-        name: s.name || s.source || "source",
+        name: labelFor(s.name || s.source || "source"),
         ok: Boolean(s.ok ?? s.reachable ?? s.ready),
         detail: s.detail || s.message || s.error || s.status || "",
       });
@@ -1096,12 +1200,12 @@ function normalizeHealthItems(healthData, lang = "zh") {
         if (info.error) detailParts.push(info.error);
         if (info.pause_reason) detailParts.push(info.pause_reason);
         items.push({
-          name,
+          name: labelFor(name),
           ok,
           detail: detailParts.join(" · ") || (ok ? "OK" : "Unavailable"),
         });
       } else {
-        items.push({ name, ok: Boolean(info), detail: String(info) });
+        items.push({ name: labelFor(name), ok: Boolean(info), detail: String(info) });
       }
     }
   }
@@ -1129,6 +1233,27 @@ function normalizeHealthItems(healthData, lang = "zh") {
   return items;
 }
 
+function parseQuickFetchSpec(raw) {
+  const clean = String(raw || "").trim();
+  if (!clean) return null;
+  if (
+    /^openreview:[A-Za-z0-9_-]+$/i.test(clean) ||
+    /^https?:\/\/(?:www\.)?openreview\.net\/(?:forum|pdf)\?[^#]*\bid=[A-Za-z0-9_-]+/i.test(clean)
+  ) {
+    return { kind: "openreview", field: "openreview_id", value: clean };
+  }
+  if (
+    /^(?:arxiv:)?(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(?:v\d+)?$/i.test(clean) ||
+    /^https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|src|e-print)\//i.test(clean)
+  ) {
+    return { kind: "arxiv", field: "arxiv_id", value: clean };
+  }
+  if (/^https?:\/\//i.test(clean)) {
+    return { kind: "pdf_url", field: "pdf_url", value: clean };
+  }
+  return { kind: "arxiv", field: "arxiv_id", value: clean };
+}
+
 function sourceKindInfo(sourceKind, lang = "zh") {
   const clean = String(sourceKind || "").trim().toLowerCase();
   if (!clean) return null;
@@ -1136,6 +1261,9 @@ function sourceKindInfo(sourceKind, lang = "zh") {
     arxiv_bib: "source",
     arxiv_bbl: "source",
     arxiv_pdf: "fallback",
+    openreview_pdf: "fallback",
+    remote_pdf: "fallback",
+    grobid: "source",
     bbl: "source",
     bib: "source",
   };
@@ -1145,6 +1273,145 @@ function sourceKindInfo(sourceKind, lang = "zh") {
     label: getText(`sourceKind.${clean}`, lang),
     tone: known[clean],
   };
+}
+
+function formatDuplicateGroups(duplicates, lang = "zh") {
+  if (!Array.isArray(duplicates)) return [];
+  return duplicates
+    .filter((g) => g && typeof g === "object" && Array.isArray(g.keys) && g.keys.length >= 2)
+    .map((g, idx) => {
+      const basis = String(g.match_basis || "title_author");
+      const basisKey = `dup.basis.${basis}`;
+      const translatedBasis = getText(basisKey, lang);
+      return {
+        groupId: String(g.group_id || `dup-${idx + 1}`),
+        keys: g.keys.map((k) => String(k)),
+        canonicalKey: String(g.canonical_key || g.keys[0]),
+        basis,
+        basisLabel: translatedBasis !== basisKey ? translatedBasis : basis,
+        title: sanitizeDisplayText(g.title || ""),
+        reason: sanitizeDisplayText(g.reason || ""),
+      };
+    });
+}
+
+function normalizeClaimItems(payload, key = "", lang = "zh") {
+  if (!payload || typeof payload !== "object") return [];
+  let rawItems = [];
+  if (Array.isArray(payload)) {
+    rawItems = payload;
+  } else if (Array.isArray(payload.items)) {
+    rawItems = payload.items;
+  } else if (Array.isArray(payload.claims)) {
+    rawItems = payload.claims;
+  } else if (Array.isArray(payload.results)) {
+    rawItems = payload.results;
+  } else if (payload.results && typeof payload.results === "object") {
+    if (key && Array.isArray(payload.results[key])) {
+      rawItems = payload.results[key];
+    } else if (key && payload.results[key] && typeof payload.results[key] === "object") {
+      rawItems = [payload.results[key]];
+    } else {
+      for (const [k, v] of Object.entries(payload.results)) {
+        if (Array.isArray(v)) rawItems.push(...v.map((item) => ({ key: k, ...item })));
+        else if (v && typeof v === "object") rawItems.push({ key: k, ...v });
+      }
+    }
+  } else if (payload.verdict || payload.claim_quote || payload.sentence) {
+    rawItems = [payload];
+  }
+
+  const toneForVerdict = (verdict) => {
+    const v = String(verdict || "UNVERIFIED").toUpperCase();
+    if (v === "SUPPORTED" || v === "LEXICAL_MATCH") return "supported";
+    if (v === "PARTIALLY_SUPPORTED" || v === "LOW_OVERLAP") return "partial";
+    if (v === "CONTRADICTED" || v === "NUMERIC_MISMATCH_HINT") return "contradicted";
+    return "neutral";
+  };
+
+  return rawItems
+    .filter((item) => item && typeof item === "object" && (!key || !item.key || item.key === key))
+    .map((item) => {
+      const verdict = String(item.verdict || "UNVERIFIED").toUpperCase();
+      const verdictKey = `claim.verdict.${verdict}`;
+      const translatedVerdict = getText(verdictKey, lang);
+      const groundingFailed = Boolean(
+        item.grounding_failed ||
+          item.grounded === false ||
+          (Array.isArray(item.flags) && item.flags.includes("GROUNDING_FAILED"))
+      );
+      const grounded =
+        !groundingFailed &&
+        (item.grounding_verified !== undefined
+          ? Boolean(item.grounding_verified)
+          : item.grounded !== undefined
+            ? Boolean(item.grounded)
+            : Boolean(item.abstract_quote));
+      const mode = String(item.mode || payload.mode || "deterministic").toLowerCase();
+      return {
+        key: String(item.key || key || ""),
+        verdict,
+        verdictTone: toneForVerdict(verdict),
+        verdictLabel: translatedVerdict !== verdictKey ? translatedVerdict : verdict,
+        mode: mode === "llm" ? "llm" : "deterministic",
+        claimQuote: sanitizeDisplayText(item.claim_quote || item.sentence || item.context || ""),
+        abstractQuote: sanitizeDisplayText(item.abstract_quote || item.abstract_excerpt || item.abstract || ""),
+        rationale: sanitizeDisplayText(item.rationale || item.explanation || ""),
+        file: String(item.file || ""),
+        line: item.line ? Number(item.line) : 0,
+        section: String(item.section || ""),
+        groundingFailed,
+        grounded,
+        abstractSource: String(item.abstract_source || item.source || ""),
+        disclaimer: sanitizeDisplayText(item.disclaimer || getText("claim.disclaimer", lang)),
+      };
+    });
+}
+
+function formatConvergenceSummary(compareData, lang = "zh") {
+  if (!compareData || typeof compareData !== "object") return "";
+  const before = compareData.before_risk_counts || compareData.parent_risk_counts || compareData.before?.risk_counts || compareData.before || {};
+  const after = compareData.after_risk_counts || compareData.child_risk_counts || compareData.after?.risk_counts || compareData.after || {};
+  const h0 = before.high ?? compareData.risk_delta?.high?.before;
+  const h1 = after.high ?? compareData.risk_delta?.high?.after;
+  const m0 = before.medium ?? compareData.risk_delta?.medium?.before;
+  const m1 = after.medium ?? compareData.risk_delta?.medium?.after;
+  if (h0 === undefined && h1 === undefined && m0 === undefined && m1 === undefined) return "";
+  const resolved = Array.isArray(compareData.resolved_keys)
+    ? compareData.resolved_keys.length
+    : Number(compareData.resolved_count ?? 0);
+  return getText("compare.summary", lang, {
+    h0: h0 ?? 0,
+    h1: h1 ?? 0,
+    m0: m0 ?? 0,
+    m1: m1 ?? 0,
+    resolved,
+  });
+}
+
+function buildJobPayload({
+  filename = "references.bib",
+  entries = [],
+  diagnostics = [],
+  rawBib = null,
+  citationContexts = null,
+  sourceKind = "",
+  settings = {},
+} = {}) {
+  const payload = {
+    filename: filename || "references.bib",
+    entries: Array.isArray(entries) ? entries : [],
+    diagnostics: Array.isArray(diagnostics) ? diagnostics : [],
+    raw_bib: rawBib ?? null,
+    settings: settings || {},
+  };
+  if (citationContexts && typeof citationContexts === "object" && Object.keys(citationContexts).length > 0) {
+    payload.citation_contexts = citationContexts;
+  }
+  if (sourceKind && String(sourceKind).trim()) {
+    payload.source_kind = String(sourceKind).trim();
+  }
+  return payload;
 }
 
 function getTexLocation(ref) {
@@ -1189,8 +1456,9 @@ function initWorkbench() {
     inputMode: "file",
     file: null,
     filePayload: null,
-    activeArxivId: "",
+    activeQuickFetch: null,
     sourceKind: "",
+    citationContexts: {},
     preview: null,
     entries: [],
     diagnostics: [],
@@ -1209,6 +1477,11 @@ function initWorkbench() {
     collapsePreprintDrift: false,
     expandedKeys: new Set(),
     investigations: new Map(),
+    claimChecks: new Map(),
+    compareCache: new Map(),
+    enrichOpen: false,
+    lastEnrichedBib: "",
+    lastEnrichedDiff: "",
     revisionOpen: false,
     lastPatchBib: "",
     lastPatchDiff: "",
@@ -1265,6 +1538,7 @@ function initWorkbench() {
     try {
       const saved = JSON.parse(localStorage.getItem("citeguard-settings") || "{}");
       if (saved.email && !$("setting-email").value) $("setting-email").value = saved.email;
+      if (saved.grobidUrl && !$("setting-grobid-url").value) $("setting-grobid-url").value = saved.grobidUrl;
       if (saved.apiBase && !$("setting-api-base").value) $("setting-api-base").value = saved.apiBase;
       if (saved.apiModel && !$("setting-api-model").value) $("setting-api-model").value = saved.apiModel;
       if (typeof saved.cacheEnabled === "boolean") $("setting-cache-enabled").checked = saved.cacheEnabled;
@@ -1281,6 +1555,7 @@ function initWorkbench() {
         "citeguard-settings",
         JSON.stringify({
           email: $("setting-email").value.trim(),
+          grobidUrl: $("setting-grobid-url").value.trim(),
           apiBase: $("setting-api-base").value.trim(),
           apiModel: $("setting-api-model").value.trim(),
           cacheEnabled: $("setting-cache-enabled").checked,
@@ -1392,12 +1667,14 @@ function initWorkbench() {
       : { enabled: false };
 
     const cacheChecked = $("setting-cache-enabled").checked;
+    const grobidUrl = $("setting-grobid-url").value.trim();
     return {
       lang: state.lang,
       openalex_key: $("setting-openalex-key").value.trim(),
       semantic_scholar_key: $("setting-s2-key").value.trim(),
       github_token: $("setting-github-token").value.trim(),
       email: $("setting-email").value.trim(),
+      grobid_url: grobidUrl,
       cache: cacheChecked,
       cache_enabled: cacheChecked,
       provider,
@@ -1541,6 +1818,8 @@ function initWorkbench() {
     state.diagnostics = Array.isArray(data.diagnostics) ? data.diagnostics : [];
     state.rawBib = data.raw_bib ?? null;
     state.sourceKind = String(data.source_kind || "");
+    state.citationContexts =
+      data.citation_contexts && typeof data.citation_contexts === "object" ? data.citation_contexts : {};
     state.texFiles = Array.isArray(data.tex_files) ? data.tex_files : [];
     state.selectedMain = data.selected_main || "";
     state.extractionReviewRequired = Boolean(data.extraction_review_required);
@@ -1564,15 +1843,17 @@ function initWorkbench() {
 
   async function runArxivPreview(overrideMainTex = "") {
     clearError();
-    const rawArxiv = ($("arxiv-id-input").value || state.activeArxivId || "").trim();
-    if (!rawArxiv) {
+    const rawValue = ($("arxiv-id-input").value || state.activeQuickFetch?.value || "").trim();
+    const spec = parseQuickFetchSpec(rawValue);
+    if (!spec) {
       showError(t("arxiv.empty"), { showSettings: false });
       return;
     }
-    state.activeArxivId = rawArxiv;
-    const requestBody = { arxiv_id: rawArxiv };
+    state.activeQuickFetch = spec;
+    const requestBody = { [spec.field]: spec.value };
     if (overrideMainTex) requestBody.main_tex = overrideMainTex;
     const settings = currentSettingsPayload();
+    if (settings.grobid_url) requestBody.grobid_url = settings.grobid_url;
     if (settings.provider?.enabled) {
       requestBody.provider = settings.provider;
     }
@@ -1590,7 +1871,7 @@ function initWorkbench() {
         $("main-tex-picker").hidden = false;
       }
       showError(err.message, {
-        showSettings: /api|key|provider|http|429/i.test(err.message),
+        showSettings: /api|key|provider|grobid|http|429/i.test(err.message),
         retryFn: () => runArxivPreview(overrideMainTex),
       });
     } finally {
@@ -1600,12 +1881,12 @@ function initWorkbench() {
   }
 
   async function runPreview(overrideMainTex = "") {
-    if (overrideMainTex && state.activeArxivId && state.preview?.arxiv_id) {
+    if (overrideMainTex && state.activeQuickFetch && (state.preview?.arxiv_id || state.preview?.source_kind)) {
       await runArxivPreview(overrideMainTex);
       return;
     }
     clearError();
-    state.activeArxivId = "";
+    state.activeQuickFetch = null;
     let payload = null;
     if (state.inputMode === "file") {
       if (!state.file && !state.filePayload) {
@@ -1641,6 +1922,7 @@ function initWorkbench() {
     const requestBody = { ...payload };
     if (overrideMainTex) requestBody.main_tex = overrideMainTex;
     const settings = currentSettingsPayload();
+    if (settings.grobid_url) requestBody.grobid_url = settings.grobid_url;
     if (settings.provider?.enabled) {
       requestBody.provider = settings.provider;
     }
@@ -1826,13 +2108,15 @@ function initWorkbench() {
       return copy;
     });
 
-    const payload = {
+    const payload = buildJobPayload({
       filename: state.preview?.filename || "references.bib",
       entries,
       diagnostics: state.diagnostics,
-      raw_bib: state.rawBib,
+      rawBib: state.rawBib,
+      citationContexts: state.citationContexts,
+      sourceKind: state.sourceKind,
       settings: currentSettingsPayload(),
-    };
+    });
 
     try {
       const resp = await apiJson("/api/jobs", { method: "POST", body: payload });
@@ -1853,6 +2137,12 @@ function initWorkbench() {
       $("status-filter").value = "ALL";
       state.expandedKeys.clear();
       state.investigations.clear();
+      state.claimChecks.clear();
+      state.enrichOpen = false;
+      state.lastEnrichedBib = "";
+      state.lastEnrichedDiff = "";
+      $("enrich-drawer").hidden = true;
+      $("enrich-diff-box").hidden = true;
       state.revisionOpen = false;
       $("revision-drawer").hidden = true;
       $("patch-diff-box").hidden = true;
@@ -1922,6 +2212,12 @@ function initWorkbench() {
       $("status-filter").value = "ALL";
       state.expandedKeys.clear();
       state.investigations.clear();
+      state.claimChecks.clear();
+      state.enrichOpen = false;
+      state.lastEnrichedBib = "";
+      state.lastEnrichedDiff = "";
+      $("enrich-drawer").hidden = true;
+      $("enrich-diff-box").hidden = true;
       state.revisionOpen = false;
       $("revision-drawer").hidden = true;
       $("patch-diff-box").hidden = true;
@@ -1983,6 +2279,68 @@ function initWorkbench() {
     const ackedCount = refs.filter((r) => isReferenceAcknowledged(r, state.acknowledgements)).length;
     $("ack-progress").textContent = t("triage.ackProgress", { checked: ackedCount, total: totalRefs });
 
+    // Duplicate Citations Collapsible Pill (0px extra height when collapsed)
+    const dupGroups = formatDuplicateGroups(report.duplicates, state.lang);
+    const dupDrawer = $("duplicates-drawer");
+    if (dupGroups.length) {
+      $("duplicates-summary").textContent = t("dup.summary", { count: dupGroups.length });
+      const dupList = $("duplicates-list");
+      dupList.replaceChildren(
+        ...dupGroups.map((g) =>
+          el("div", { className: "dup-group" }, [
+            el("div", { className: "dup-group-head" }, [
+              el("span", { className: "dup-basis-badge", textContent: g.basisLabel }),
+              ...g.keys.map((k) => el("code", { className: "key-chip", textContent: k })),
+            ]),
+            g.title ? el("div", { textContent: g.title }) : null,
+            el("div", {
+              className: "meta-muted",
+              textContent: `${t("dup.canonical")}: ${g.canonicalKey}${g.reason ? ` · ${g.reason}` : ""}`,
+            }),
+          ])
+        )
+      );
+      dupDrawer.hidden = false;
+    } else {
+      dupDrawer.open = false;
+      dupDrawer.hidden = true;
+    }
+
+    // Revision Convergence Comparison (v1 -> v2) inside Run Details
+    const parentId = job.parent_job_id || job.parent_id || report.revision?.parent_id || "";
+    const convKey = parentId && job.id ? `${parentId}->${job.id}` : "";
+    const convBanner = $("run-convergence-badge");
+    let convShort = "";
+    if (convKey) {
+      const cachedComp = state.compareCache.get(convKey);
+      if (cachedComp) {
+        convShort = formatConvergenceSummary(cachedComp, state.lang);
+        if (convShort) {
+          convBanner.textContent = convShort;
+          convBanner.hidden = false;
+        } else {
+          convBanner.hidden = true;
+        }
+      } else {
+        convBanner.hidden = true;
+        if (job.status === "completed") {
+          fetchJobComparison(parentId, job.id);
+        }
+      }
+    } else {
+      convBanner.hidden = true;
+    }
+
+    // Hydrate any report-level claim_checks
+    if (report.claim_checks) {
+      for (const ref of refs) {
+        if (!state.claimChecks.has(ref.key)) {
+          const items = normalizeClaimItems(report.claim_checks, ref.key, state.lang);
+          if (items.length) state.claimChecks.set(ref.key, { raw: report.claim_checks, items });
+        }
+      }
+    }
+
     // Run details & diagnostics drawer (single collapsible summary)
     const pct = progress.total ? Math.min(100, Math.round(((progress.checked || 0) / progress.total) * 100)) : isRunning ? 10 : 100;
     $("run-phase-label").textContent = progress.phase || job.status || "";
@@ -1993,7 +2351,14 @@ function initWorkbench() {
     const sourceFailuresList = normalizeSourceFailures(report.source_failures);
     const diagCount = diagnosticsList.length;
     const failCount = sourceFailuresList.length;
-    $("run-details-meta").textContent = `${progress.checked ?? refs.length}/${progress.total ?? refs.length} · ${t("details.diagnostics")}: ${diagCount} · ${t("details.failures")}: ${failCount}`;
+    $("run-details-meta").textContent = [
+      `${progress.checked ?? refs.length}/${progress.total ?? refs.length}`,
+      `${t("details.diagnostics")}: ${diagCount}`,
+      `${t("details.failures")}: ${failCount}`,
+      convShort || "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
     const cov = report.coverage || {};
     const covList = $("run-coverage-list");
@@ -2209,6 +2574,14 @@ function initWorkbench() {
 
     const actionRow = el("div", { className: "ref-card-actions" }, [expandBtn, copyBibBtn]);
 
+    const claimBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-xs btn-claim-check",
+      textContent: t("claim.action"),
+      onClick: () => runClaimCheck(ref, claimBtn),
+    });
+    actionRow.append(claimBtn);
+
     if (level === "high" || level === "medium" || level === "unknown") {
       const invBtn = el("button", {
         type: "button",
@@ -2242,6 +2615,12 @@ function initWorkbench() {
 
     if (isExpanded) {
       card.append(buildEvidencePanel(ref));
+    }
+
+    const claimState = state.claimChecks.get(ref.key);
+    if (claimState) {
+      const claimItems = normalizeClaimItems(claimState.raw, ref.key, state.lang);
+      card.append(buildClaimCheckBox(claimItems));
     }
 
     const investigation = state.investigations.get(ref.key);
@@ -2408,6 +2787,148 @@ function initWorkbench() {
       if (linksRow.childNodes.length) box.append(linksRow);
     }
     return box;
+  }
+
+  function buildClaimCheckBox(items) {
+    const box = el("div", { className: "claim-check-box" });
+    if (!items.length) {
+      box.append(el("p", { className: "meta-muted", textContent: t("claim.noResult") }));
+      box.append(el("p", { className: "claim-disclaimer", textContent: t("claim.disclaimer") }));
+      return box;
+    }
+
+    for (const item of items) {
+      const locText = item.file ? (item.line ? `${item.file}:${item.line}` : item.file) : "";
+      const headChildren = [
+        el("span", {
+          className: `claim-verdict-pill is-${item.verdictTone}`,
+          textContent: item.verdictLabel,
+        }),
+        el("span", {
+          className: "status-chip",
+          textContent: item.mode === "llm" ? t("claim.llm") : t("claim.deterministic"),
+        }),
+      ];
+      if (item.groundingFailed) {
+        headChildren.push(
+          el("span", { className: "claim-grounding-pill is-ungrounded", textContent: t("claim.ungrounded") })
+        );
+      } else if (item.grounded) {
+        headChildren.push(
+          el("span", { className: "claim-grounding-pill is-grounded", textContent: t("claim.grounded") })
+        );
+      }
+      if (locText) headChildren.push(el("span", { className: "loc-chip", textContent: locText }));
+      if (item.section) headChildren.push(el("span", { className: "meta-muted", textContent: item.section }));
+
+      const entryNode = el("div", { className: "claim-item" }, [
+        el("div", { className: "claim-head" }, headChildren),
+        el("div", { className: "claim-compare-grid" }, [
+          el("div", { className: "claim-col" }, [
+            el("span", { className: "field-micro-label", textContent: t("claim.manuscript") }),
+            el("blockquote", { textContent: item.claimQuote || t("field.empty") }),
+          ]),
+          el("div", { className: "claim-col" }, [
+            el("span", {
+              className: "field-micro-label",
+              textContent: item.abstractSource ? `${t("claim.abstract")} (${item.abstractSource})` : t("claim.abstract"),
+            }),
+            el("blockquote", { textContent: item.abstractQuote || t("field.empty") }),
+          ]),
+        ]),
+        item.rationale ? el("p", { className: "claim-rationale", textContent: item.rationale }) : null,
+      ]);
+      box.append(entryNode);
+    }
+
+    box.append(el("p", { className: "claim-disclaimer", textContent: items[0]?.disclaimer || t("claim.disclaimer") }));
+    return box;
+  }
+
+  async function runClaimCheck(ref, button) {
+    if (!state.jobId) return;
+    button.disabled = true;
+    button.textContent = t("claim.checking");
+    try {
+      const settings = currentSettingsPayload();
+      const body = {
+        keys: [ref.key],
+        lang: state.lang,
+      };
+      if (settings.provider?.enabled) body.provider = settings.provider;
+      const resp = await apiJson(`/api/jobs/${encodeURIComponent(state.jobId)}/claims`, {
+        method: "POST",
+        body,
+      });
+      const items = normalizeClaimItems(resp, ref.key, state.lang);
+      state.claimChecks.set(ref.key, { raw: resp, items });
+      renderReferencesList(state.job?.report?.references || []);
+    } catch (err) {
+      showError(err.message, { showSettings: /api|key|provider/i.test(err.message) });
+    } finally {
+      button.disabled = false;
+      button.textContent = t("claim.action");
+    }
+  }
+
+  async function fetchJobComparison(parentId, childId) {
+    const convKey = `${parentId}->${childId}`;
+    if (state.compareCache.has(convKey)) return;
+    state.compareCache.set(convKey, {}); // prevent duplicate in-flight polls
+    try {
+      const data = await apiJson(
+        `/api/jobs/${encodeURIComponent(parentId)}/compare/${encodeURIComponent(childId)}`
+      );
+      state.compareCache.set(convKey, data);
+      if (state.jobId === childId) renderTriageStep();
+    } catch {
+      state.compareCache.delete(convKey);
+    }
+  }
+
+  function renderDiffLinesInto(codeEl, diffText, emptyMessage) {
+    codeEl.replaceChildren();
+    const lines = String(diffText || "").split("\n");
+    if (!diffText || !lines.filter(Boolean).length) {
+      codeEl.append(el("span", { className: "meta-muted", textContent: emptyMessage }));
+      return;
+    }
+    for (const line of lines) {
+      let cls = "diff-line";
+      if (line.startsWith("+") && !line.startsWith("+++")) cls += " is-add";
+      else if (line.startsWith("-") && !line.startsWith("---")) cls += " is-del";
+      else if (line.startsWith("@@")) cls += " is-hunk";
+      codeEl.append(el("span", { className: cls, textContent: line }));
+    }
+  }
+
+  async function runEnrich() {
+    if (!state.jobId) return;
+    clearError();
+    const btn = $("run-enrich-btn");
+    btn.disabled = true;
+    btn.textContent = t("enrich.generating");
+    try {
+      const venueStyle = $("enrich-venue-style").value || "preserve";
+      const resp = await apiJson(`/api/jobs/${encodeURIComponent(state.jobId)}/enrich`, {
+        method: "POST",
+        body: { venue_style: venueStyle, lang: state.lang },
+      });
+      const changes = Array.isArray(resp.changes) ? resp.changes : [];
+      const patch = resp.bib_patch || {};
+      state.lastEnrichedBib = patch.patched_bib || "";
+      state.lastEnrichedDiff = patch.unified_diff || "";
+      $("enrich-summary-text").textContent = changes.length
+        ? t("enrich.summaryCount", { count: changes.length })
+        : t("enrich.noChanges");
+      renderDiffLinesInto($("enrich-diff-code"), state.lastEnrichedDiff, t("enrich.noChanges"));
+      $("enrich-diff-box").hidden = false;
+    } catch (err) {
+      showError(err.message, { showSettings: false });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t("enrich.generate");
+    }
   }
 
   async function runInvestigate(ref, button) {
@@ -2594,20 +3115,7 @@ function initWorkbench() {
   }
 
   function renderUnifiedDiff(diffText, skipped = []) {
-    const code = $("patch-diff-code");
-    code.replaceChildren();
-    const lines = String(diffText || "").split("\n");
-    if (!diffText || !lines.filter(Boolean).length) {
-      code.append(el("span", { className: "meta-muted", textContent: t("revision.noDiff") }));
-    } else {
-      for (const line of lines) {
-        let cls = "diff-line";
-        if (line.startsWith("+") && !line.startsWith("+++")) cls += " is-add";
-        else if (line.startsWith("-") && !line.startsWith("---")) cls += " is-del";
-        else if (line.startsWith("@@")) cls += " is-hunk";
-        code.append(el("span", { className: cls, textContent: line }));
-      }
-    }
+    renderDiffLinesInto($("patch-diff-code"), diffText, t("revision.noDiff"));
 
     const skipBox = $("patch-skipped");
     if (Array.isArray(skipped) && skipped.length) {
@@ -2645,8 +3153,17 @@ function initWorkbench() {
       }
       if (resp.child_job_id) {
         state.jobId = resp.child_job_id;
+        state.expandedKeys.clear();
+        state.investigations.clear();
+        state.claimChecks.clear();
+        state.enrichOpen = false;
+        state.lastEnrichedBib = "";
+        state.lastEnrichedDiff = "";
+        $("enrich-drawer").hidden = true;
+        $("enrich-diff-box").hidden = true;
         state.revisionOpen = false;
         $("revision-drawer").hidden = true;
+        $("patch-diff-box").hidden = true;
         pollJob(state.jobId);
       }
     } catch (err) {
@@ -2805,9 +3322,12 @@ function initWorkbench() {
     $("health-dot").className = "health-dot is-checking";
     $("health-pill-text").textContent = t("health.checking");
     try {
+      const settings = currentSettingsPayload();
+      const body = { timeout: 5.0, settings };
+      if (settings.grobid_url) body.grobid_url = settings.grobid_url;
       const data = await apiJson("/api/sources/health", {
         method: "POST",
-        body: { timeout: 5.0, settings: currentSettingsPayload() },
+        body,
       });
       state.lastHealth = data;
       renderSourceHealthGrid(data);
@@ -2826,6 +3346,7 @@ function initWorkbench() {
     "setting-email",
     "setting-s2-key",
     "setting-github-token",
+    "setting-grobid-url",
     "setting-cache-enabled",
     "setting-assist-enabled",
     "setting-api-base",
@@ -3058,10 +3579,52 @@ function initWorkbench() {
     goToStep(2);
   });
 
+  $("toggle-enrich-btn").addEventListener("click", () => {
+    state.enrichOpen = !state.enrichOpen;
+    $("enrich-drawer").hidden = !state.enrichOpen;
+    if (state.enrichOpen) {
+      state.revisionOpen = false;
+      $("revision-drawer").hidden = true;
+    }
+  });
+
+  $("close-enrich-btn").addEventListener("click", () => {
+    state.enrichOpen = false;
+    $("enrich-drawer").hidden = true;
+  });
+
+  $("run-enrich-btn").addEventListener("click", runEnrich);
+
+  $("copy-enriched-diff-btn").addEventListener("click", async () => {
+    if (!state.lastEnrichedDiff) return;
+    try {
+      await navigator.clipboard.writeText(state.lastEnrichedDiff);
+      toast(t("toast.copied"));
+    } catch {
+      /* ignore */
+    }
+  });
+
+  $("download-enriched-patch-btn").addEventListener("click", () => {
+    if (!state.lastEnrichedDiff) return;
+    downloadTextBlob(state.lastEnrichedDiff, "references.enriched.patch", "text/plain;charset=utf-8");
+    toast(t("toast.exported"));
+  });
+
+  $("download-enriched-bib-btn").addEventListener("click", () => {
+    if (!state.lastEnrichedBib) return;
+    downloadTextBlob(state.lastEnrichedBib, "references.enriched.bib", "text/plain;charset=utf-8");
+    toast(t("toast.exported"));
+  });
+
   $("toggle-revision-btn").addEventListener("click", () => {
     state.revisionOpen = !state.revisionOpen;
     $("revision-drawer").hidden = !state.revisionOpen;
-    if (state.revisionOpen) renderRevisionControls();
+    if (state.revisionOpen) {
+      state.enrichOpen = false;
+      $("enrich-drawer").hidden = true;
+      renderRevisionControls();
+    }
   });
 
   $("close-revision-btn").addEventListener("click", () => {
@@ -3099,14 +3662,14 @@ function initWorkbench() {
 
   // Close open dropdowns on outside click or Escape
   document.addEventListener("click", (ev) => {
-    for (const id of ["export-menu", "rerun-menu"]) {
+    for (const id of ["export-menu", "rerun-menu", "duplicates-drawer"]) {
       const menu = $(id);
       if (menu && menu.open && !menu.contains(ev.target)) menu.open = false;
     }
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape") return;
-    for (const id of ["export-menu", "rerun-menu"]) {
+    for (const id of ["export-menu", "rerun-menu", "duplicates-drawer"]) {
       const menu = $(id);
       if (menu && menu.open) menu.open = false;
     }
@@ -3171,7 +3734,12 @@ const CiteGuardUI = {
   formatBibtexEntry,
   isReferenceAcknowledged,
   normalizeHealthItems,
+  parseQuickFetchSpec,
   sourceKindInfo,
+  formatDuplicateGroups,
+  normalizeClaimItems,
+  formatConvergenceSummary,
+  buildJobPayload,
   getTexLocation,
 };
 

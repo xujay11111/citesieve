@@ -1,0 +1,236 @@
+"""Safe, evidence-backed BibTeX auto-enrichment planner compatible with bib_patch."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from citeguard.core.compare.identifiers import extract_arxiv_id, normalize_doi
+from citeguard.core.compare.venues import canonical_venue_display
+from citeguard.core.risk import assess_risk
+from citeguard.i18n import normalize_lang
+
+_CONFERENCE_ENTRY_TYPES = frozenset({"inproceedings", "conference", "incollection", "proceedings"})
+_CONFERENCE_API_TYPES = frozenset({"proceedings-article", "conference-paper", "inproceedings", "conference"})
+_CONFERENCE_VENUE_RE = re.compile(
+    r"\b(?:proceedings|proc\.?|conference|conf\.?|symposium|workshop|"
+    r"neurips|nips|iclr|icml|cvpr|iccv|eccv|wacv|bmvc|accv|"
+    r"acl|emnlp|naacl|eacl|coling|lrec|aaai|ijcai|aistats|uai|colt|colm|"
+    r"rss|icra|iros|corl|kdd|www|sigir|wsdm|cikm|recsys|chi|uist|cscw|"
+    r"sigmod|icde|osdi|sosp|nsdi|eurosys|atc|asplos|isca|micro|hpca|"
+    r"sigcomm|mobicom|ccs|usenix|ndss|popl|pldi|oopsla|icse|fse|stoc|focs|soda|miccai|ismb)\b",
+    re.I,
+)
+_ADDITIVE_FIELDS: tuple[str, ...] = ("pages", "volume", "number", "publisher")
+_VALID_VENUE_STYLES = frozenset({"preserve", "short", "full"})
+
+_MESSAGES: dict[str, dict[str, str]] = {
+    "zh": {
+        "add_field": "从已验证来源（{source}）补全缺失字段 `{field}`",
+        "venue_style": "按 `{style}` 风格规范发表场所 `{field}`",
+    },
+    "en": {
+        "add_field": "Add missing `{field}` from verified source ({source})",
+        "venue_style": "Normalize `{field}` to canonical `{style}` venue style",
+    },
+}
+
+
+def _msg(key: str, lang: str, **kwargs: Any) -> str:
+    resolved = normalize_lang(lang)
+    template = _MESSAGES.get(resolved, _MESSAGES["zh"]).get(key, key)
+    return template.format(**kwargs) if kwargs else template
+
+
+def _is_eligible(entry: dict[str, Any], result: dict[str, Any] | None, lang: str) -> bool:
+    if not isinstance(result, dict):
+        return False
+    if str(entry.get("ENTRYTYPE") or "").casefold() == "xdata":
+        return False
+    if str(result.get("status") or "") not in {"OK", "WARNING"}:
+        return False
+    if bool(result.get("retracted")):
+        return False
+    codes = {
+        str(item.get("code"))
+        for item in (result.get("issue_details") or [])
+        if isinstance(item, dict) and item.get("code")
+    }
+    if "RETRACTED" in codes:
+        return False
+    risk = result.get("hallucination_risk") or assess_risk(result, lang=lang)
+    if str(risk.get("level") or "") not in {"none", "low"}:
+        return False
+    if (result.get("checks") or {}).get("title", {}).get("state") != "matched":
+        return False
+    api_data = result.get("api_data")
+    return isinstance(api_data, dict) and bool(api_data)
+
+
+def _source_urls(api_data: dict[str, Any], api_doi: str) -> list[str]:
+    urls: list[str] = []
+    raw_url = str(api_data.get("url") or "").strip()
+    if raw_url.startswith(("http://", "https://")):
+        urls.append(raw_url)
+    if api_doi:
+        doi_url = f"https://doi.org/{api_doi}"
+        if doi_url not in urls:
+            urls.append(doi_url)
+    return urls
+
+
+def _target_venue_field(entry: dict[str, Any], api_data: dict[str, Any], venue_text: str) -> str:
+    if str(entry.get("booktitle") or "").strip():
+        return "booktitle"
+    if str(entry.get("journal") or "").strip():
+        return "journal"
+    entry_type = str(entry.get("ENTRYTYPE") or "").casefold()
+    api_type = str(api_data.get("entry_type") or "").casefold()
+    if (
+        entry_type in _CONFERENCE_ENTRY_TYPES
+        or api_type in _CONFERENCE_API_TYPES
+        or bool(_CONFERENCE_VENUE_RE.search(venue_text))
+    ):
+        return "booktitle"
+    return "journal"
+
+
+def _make_change(
+    *,
+    key: str,
+    field: str,
+    old_value: str,
+    new_value: str,
+    reason: str,
+    evidence_ids: list[str],
+    source_urls: list[str],
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "field": field,
+        "from": old_value,
+        "to": new_value,
+        "fields": {field: new_value},
+        "reason": reason,
+        "evidence_ids": list(evidence_ids),
+        "source_urls": list(source_urls),
+    }
+
+
+def _plan_entry_changes(
+    entry: dict[str, Any],
+    result: dict[str, Any],
+    *,
+    venue_style: str,
+    lang: str,
+) -> list[dict[str, Any]]:
+    key = str(entry.get("ID") or result.get("key") or "").strip()
+    if not key:
+        return []
+    api_data = result["api_data"]
+    source_name = str(result.get("source") or api_data.get("source") or "verified")
+    api_doi = normalize_doi(str(api_data.get("doi") or ""))
+    evidence_ids = [str(result["evidence_id"])] if result.get("evidence_id") else []
+    urls = _source_urls(api_data, api_doi)
+    changes: list[dict[str, Any]] = []
+
+    def add_missing(field: str, value: str) -> None:
+        changes.append(
+            _make_change(
+                key=key,
+                field=field,
+                old_value="",
+                new_value=value,
+                reason=_msg("add_field", lang, source=source_name, field=field),
+                evidence_ids=evidence_ids,
+                source_urls=urls,
+            )
+        )
+
+    # 1. Missing DOI
+    if not str(entry.get("doi") or "").strip() and api_doi:
+        add_missing("doi", api_doi)
+
+    # 2. Missing arXiv eprint (+ archiveprefix)
+    api_arxiv = extract_arxiv_id(api_data)
+    if not str(entry.get("eprint") or "").strip() and api_arxiv:
+        add_missing("eprint", api_arxiv)
+        if not str(entry.get("archiveprefix") or entry.get("archivePrefix") or "").strip():
+            add_missing("archiveprefix", "arXiv")
+
+    # 3. Missing bibliographic edition fields (pages, volume, number, publisher)
+    for field in _ADDITIVE_FIELDS:
+        if not str(entry.get(field) or "").strip():
+            raw_val = str(api_data.get(field) or "").strip()
+            if raw_val:
+                add_missing(field, raw_val)
+
+    # 4. Venue backfill or style normalization (preserve / short / full)
+    existing_booktitle = str(entry.get("booktitle") or "").strip()
+    existing_journal = str(entry.get("journal") or "").strip()
+    existing_venue = existing_booktitle or existing_journal
+    api_venue = str(api_data.get("venue") or "").strip()
+    if api_venue.casefold() == "web page":
+        api_venue = ""
+
+    if not existing_venue and api_venue:
+        target_field = _target_venue_field(entry, api_data, api_venue)
+        formatted = canonical_venue_display(api_venue, style=venue_style)
+        if formatted:
+            add_missing(target_field, formatted)
+    elif existing_venue and venue_style in {"short", "full"}:
+        target_field = "booktitle" if existing_booktitle else "journal"
+        formatted = canonical_venue_display(existing_venue, style=venue_style)
+        if formatted and formatted != existing_venue:
+            changes.append(
+                _make_change(
+                    key=key,
+                    field=target_field,
+                    old_value=existing_venue,
+                    new_value=formatted,
+                    reason=_msg("venue_style", lang, style=venue_style, field=target_field),
+                    evidence_ids=evidence_ids,
+                    source_urls=urls,
+                )
+            )
+    return changes
+
+
+def plan_enrichment_changes(
+    entries: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    *,
+    venue_style: str = "preserve",
+    lang: str = "zh",
+) -> list[dict[str, Any]]:
+    """Plan safe, additive BibTeX enrichment changes for high-confidence verified entries.
+
+    Returns per-field change dicts directly compatible with `project.bib_patch.build_bib_patch`
+    (each carrying `key`, `field`, `from`, `to`, `fields`, `reason`, `evidence_ids`, `source_urls`).
+    """
+    resolved_lang = normalize_lang(lang)
+    style = (venue_style or "preserve").strip().lower()
+    if style not in _VALID_VENUE_STYLES:
+        raise ValueError(f"Unsupported venue_style: {venue_style!r}; expected preserve|short|full")
+
+    result_by_key = {
+        str(r.get("key") or ""): r
+        for r in (results or [])
+        if isinstance(r, dict) and r.get("key")
+    }
+    planned: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        key = str(entry.get("ID") or "").strip()
+        if not key:
+            continue
+        res = result_by_key.get(key)
+        if not _is_eligible(entry, res, resolved_lang):
+            continue
+        assert res is not None
+        planned.extend(_plan_entry_changes(entry, res, venue_style=style, lang=resolved_lang))
+    return planned
+
+
+__all__ = ["plan_enrichment_changes"]

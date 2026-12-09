@@ -78,7 +78,7 @@
           </p>
         </div>
         <div class="format-callout">
-          <span class="format-badge" id="format-badge">ZIP · BIB · BBL · PDF · TXT · arXiv</span>
+          <span class="format-badge" id="format-badge">ZIP · BIB · BBL · PDF · arXiv · OpenReview</span>
           <span class="format-tip" data-i18n="hero.recommend">推荐优先导入 Overleaf .zip 或 .bib</span>
         </div>
       </div>
@@ -90,9 +90,9 @@
 
       <div class="card input-card">
         <form class="arxiv-quick-bar" id="arxiv-quick-form" novalidate>
-          <label for="arxiv-id-input" class="field-micro-label arxiv-quick-label" data-i18n="arxiv.title">arXiv 论文直查</label>
+          <label for="arxiv-id-input" class="field-micro-label arxiv-quick-label" data-i18n="arxiv.title">在线论文直查（arXiv / OpenReview / PDF 链接）</label>
           <div class="arxiv-quick-row">
-            <input type="text" id="arxiv-id-input" class="arxiv-input" placeholder="2612.13684 或 https://arxiv.org/abs/2612.13684" aria-label="arXiv ID 或链接" autocomplete="off">
+            <input type="text" id="arxiv-id-input" class="arxiv-input" placeholder="2612.13684 · openreview:abc123 · https://.../paper.pdf" aria-label="arXiv、OpenReview 编号或 PDF 链接" autocomplete="off">
             <button type="submit" class="btn btn-secondary" id="arxiv-fetch-btn" data-i18n="arxiv.fetch">拉取并预览</button>
           </div>
         </form>
@@ -251,6 +251,8 @@
             </div>
           </details>
 
+          <button type="button" class="btn btn-ghost btn-sm" id="toggle-enrich-btn" data-i18n="enrich.toggle">补全 .bib</button>
+
           <button type="button" class="btn btn-ghost btn-sm" id="toggle-revision-btn">
             <span data-i18n="revision.toggle">修订与补丁</span>
             <span class="count-chip" id="revision-count-chip" hidden>0</span>
@@ -323,6 +325,11 @@
             <span data-i18n="toolbar.collapsePreprint">折叠无害预印本 ±1 年差异</span>
           </label>
 
+          <details class="dup-pill-drawer" id="duplicates-drawer" hidden>
+            <summary class="dup-pill-summary" id="duplicates-summary"></summary>
+            <div class="dup-popover" id="duplicates-list"></div>
+          </details>
+
           <span class="ack-counter" id="ack-progress">已人工确认 0 / 0</span>
         </div>
       </div>
@@ -334,6 +341,7 @@
           <span class="run-details-meta" id="run-details-meta"></span>
         </summary>
         <div class="run-details-body">
+          <div class="convergence-banner" id="run-convergence-badge" hidden></div>
           <div class="progress-wrap" id="run-progress-wrap">
             <div class="progress-meta">
               <span id="run-phase-label"></span>
@@ -362,6 +370,41 @@
           </div>
         </div>
       </details>
+
+      <!-- ONE-CLICK .BIB AUTO-ENRICH DRAWER -->
+      <section class="card enrich-drawer" id="enrich-drawer" aria-labelledby="enrich-drawer-title" hidden>
+        <div class="revision-drawer-head">
+          <div>
+            <h3 id="enrich-drawer-title" data-i18n="enrich.title">一键补全 .bib 书目元数据</h3>
+            <p class="meta-muted" data-i18n="enrich.subtitle">仅为高置信度已核验条目补充缺失的 DOI、arXiv、页码、卷期与规范会刊名称，保留原有注释与排版。</p>
+          </div>
+          <button type="button" class="btn-icon-close" id="close-enrich-btn" aria-label="收起补全面板">×</button>
+        </div>
+
+        <div class="enrich-controls">
+          <label class="inline-select">
+            <span class="field-micro-label" data-i18n="enrich.venueStyleLabel">会刊名称风格</span>
+            <select id="enrich-venue-style" aria-label="会刊名称风格">
+              <option value="preserve" data-i18n="enrich.stylePreserve">保持原样</option>
+              <option value="short" data-i18n="enrich.styleShort">统一顶会缩写 (NeurIPS / CVPR)</option>
+              <option value="full" data-i18n="enrich.styleFull">统一完整官方全称</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" id="run-enrich-btn" data-i18n="enrich.generate">生成补全预览</button>
+        </div>
+
+        <div class="patch-diff-box" id="enrich-diff-box" hidden>
+          <div class="patch-diff-head">
+            <strong id="enrich-summary-text" data-i18n="enrich.diffPreview">补全补丁预览</strong>
+            <div class="patch-diff-tools">
+              <button type="button" class="btn btn-xs btn-ghost" id="copy-enriched-diff-btn" data-i18n="action.copyDiff">复制 Diff</button>
+              <button type="button" class="btn btn-xs btn-secondary" id="download-enriched-patch-btn" data-i18n="enrich.downloadPatch">下载 .patch</button>
+              <button type="button" class="btn btn-xs btn-primary" id="download-enriched-bib-btn" data-i18n="enrich.downloadBib">下载补全后 .bib</button>
+            </div>
+          </div>
+          <pre class="diff-viewer" id="enrich-diff-code"></pre>
+        </div>
+      </section>
 
       <!-- REVISION & PATCH DRAWER -->
       <section class="card revision-drawer" id="revision-drawer" aria-labelledby="revision-drawer-title" hidden>
@@ -442,6 +485,10 @@
             <label class="form-field">
               <span class="field-micro-label">GitHub Token</span>
               <input type="password" id="setting-github-token" autocomplete="off" placeholder="留空则自动读取 GITHUB_TOKEN">
+            </label>
+            <label class="form-field form-field-full">
+              <span class="field-micro-label" data-i18n="settings.grobidUrl">GROBID 服务地址（可选，高精度 PDF 解析）</span>
+              <input type="url" id="setting-grobid-url" placeholder="http://127.0.0.1:8070">
             </label>
           </div>
 
