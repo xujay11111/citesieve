@@ -68,7 +68,35 @@ End-to-end audit of a real 77-reference arXiv paper with **zero API keys** and *
 
 ---
 
-## 5. Reproducing These Benchmarks
+## 5. Head-to-Head Comparison vs Upstream `bibtex-verifier` (`scripts/compare_upstream.py`)
+
+Evaluated offline on the exact same 100 high-difficulty adversarial cases (`benchmarks/adversarial_hallucinations.jsonl`) using `scripts/compare_upstream.py`:
+
+| Category | Cases | CiteGuard (`high`/`medium`) | Upstream `bibtex-verifier` (`ERROR`/`NOT_FOUND`) |
+| --- | ---: | ---: | ---: |
+| `realistic_fabrication` | 18 | **100.0%** (18/18) | 100.0% (18/18) |
+| `real_author_fake_sequel` | 18 | **100.0%** (18/18) | 100.0% (18/18) |
+| `partial_coauthor_swap` | 16 | **100.0%** (16/16) | 100.0% (16/16) |
+| `fake_or_hijacked_identifier` | 16 | **100.0%** (16/16) | 100.0% (16/16) |
+| `retracted_paper` | 16 | **100.0%** (16/16) | **0.0%** (0/16) |
+| `subtle_title_corruption` | 16 | **100.0%** (16/16) | **6.2%** (1/16) |
+| **Overall** | **100** | **100.0%** (100/100) | **69.0%** (69/100) |
+
+---
+
+## 6. Live Field Validation (`v0.2.0-rc1`)
+
+Real-world CLI end-to-end validation across new Wave 1–3 workflows (including v2 field-polish verification):
+
+| Workflow | Real Target | Verified Outcome |
+| --- | --- | --- |
+| `citeguard check --check-claims` | `arxiv:2612.13673v1` (51 refs, 81 in-text citation contexts) | **0 `high` / 0 `medium` / 0 `ERROR`**; live abstract coverage doubled (`22.2%` → **`40.7%`**) across `arxiv_title`, `openreview_title`, `arxiv`, and `crossref` with per-key cached abstract lookup. |
+| `citeguard enrich` | `arxiv:2612.13614v1/refs.bib` (16 entries) | `refs.enriched_v2.patch`: **21 surgical changes**, **16/16 valid `.bib`** entries, **0 bogus `@misc` `journal` fields**, **0 false version-duplicate merges**, and **0 format corruption**. |
+| `citeguard batch` | 3 multi-discipline papers (69 total refs) | **0 `high`** across all 3 papers; fail-fast Open Library timeouts and clean risk-ranked HTML, Markdown, and CSV leaderboards. |
+
+---
+
+## 7. Reproducing These Benchmarks
 
 ```bash
 # 1. Fast (<2s) offline 100-case adversarial benchmark with strict exit gate
@@ -77,14 +105,17 @@ PYTHONPATH=src python scripts/benchmark_runner.py \
   --dataset benchmarks/adversarial_hallucinations.jsonl \
   --strict
 
-# 2. Combined offline replay (100 adversarial + collected real-paper snapshot)
+# 2. Head-to-head offline comparison vs upstream bibtex-verifier
+PYTHONPATH=src python scripts/compare_upstream.py
+
+# 3. Combined offline replay (100 adversarial + collected real-paper snapshot)
 PYTHONPATH=src python scripts/benchmark_runner.py \
   --mode offline \
   --dataset benchmarks/adversarial_hallucinations.jsonl \
   --real-snapshot /path/to/real_snapshot.jsonl \
   --strict
 
-# 3. Collect a fresh cross-discipline real-paper snapshot (no OK pre-filtering)
+# 4. Collect a fresh cross-discipline real-paper snapshot (no OK pre-filtering)
 PYTHONPATH=src python scripts/benchmark_runner.py \
   --mode collect \
   --papers-spec papers.json \
@@ -92,6 +123,6 @@ PYTHONPATH=src python scripts/benchmark_runner.py \
   --workers 4 \
   --out-dir tmp/bench-collect
 
-# 4. Live single-paper audit directly by arXiv ID
+# 5. Live single-paper audit directly by arXiv ID
 citeguard check arxiv:2612.13684v1 --no-cache
 ```

@@ -144,7 +144,30 @@ def test_claim_checks_deterministic_and_llm_grounding_enforcement() -> None:
         sources,
         "fetch_abstract_for_result",
         return_value={"abstract": abstract_text, "source": "arxiv", "url": "https://arxiv.org/abs/2309.06180", "available": True},
-    ):
+    ) as mocked_fetch_abs:
+        # 0. Multi-context key (cited 5 times) + duplicate keys list fetches abstract ONCE!
+        multi_ctx = {
+            "kwon2023": [
+                {
+                    "key": "kwon2023",
+                    "file": "main.tex",
+                    "line": 10 + i,
+                    "section": "Related Work",
+                    "sentence": f"PagedAttention manages KV cache memory with paging and boosts throughput by 2.4x (mention {i}).",
+                    "context": "PagedAttention manages KV cache memory with paging and boosts throughput by 2.4x.",
+                }
+                for i in range(5)
+            ]
+        }
+        out_multi = check_claims(
+            multi_ctx,
+            results,
+            keys=["kwon2023", "kwon2023"],
+            lang="zh",
+        )
+        assert out_multi["checked_count"] == 3  # capped at 3 contexts per key
+        assert mocked_fetch_abs.call_count == 1
+
         # 1. Deterministic lexical match
         out_ok = check_claims(contexts_match, results, lang="zh")
         assert out_ok["mode"] == "lexical"

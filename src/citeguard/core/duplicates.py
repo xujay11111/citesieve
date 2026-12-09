@@ -8,11 +8,15 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from citeguard.core.compare.identifiers import extract_arxiv_id, normalize_doi
-from citeguard.core.compare.title import normalize_title
+from citeguard.core.compare.title import extract_title_numbers, normalize_title
 from citeguard.core.names import parse_author, same_person, split_authors
 from citeguard.i18n import normalize_lang
 
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_VERSION_TOKEN_RE = re.compile(
+    r"(?:^|[\s_\-/(\[{])(v\d+(?:\.\d+)*(?:[-.]?(?:alpha|beta|rc|preview|dev)\d*|[a-z])?)(?=$|[\s_\-/.,:;)\]}])",
+    re.I,
+)
 _TITLE_STOPWORDS = frozenset(
     {"a", "an", "the", "of", "in", "on", "to", "for", "and", "or", "with", "by", "from", "at", "via"}
 )
@@ -75,6 +79,14 @@ def _is_meaningful_title(norm_title: str) -> bool:
     return len(meaningful_words) >= 4
 
 
+def _extract_version_tokens(title: str) -> list[str]:
+    """Extract explicit version tokens (e.g. 'v1', 'v3', 'v2.1', 'v1a') in lowercase."""
+    if not isinstance(title, str) or not title:
+        return []
+    cleaned = title.replace("{", "").replace("}", "")
+    return [match.group(1).lower() for match in _VERSION_TOKEN_RE.finditer(cleaned)]
+
+
 def _entry_signals(
     entry: dict[str, Any],
     result: dict[str, Any] | None,
@@ -89,7 +101,10 @@ def _entry_signals(
     arxiv = entry_arxiv or api_arxiv
 
     raw_title = str(entry.get("title") or api_data.get("title") or "").strip()
+    unbraced_title = raw_title.replace("{", "").replace("}", "")
     norm_title = normalize_title(raw_title)
+    title_numbers = extract_title_numbers(unbraced_title)
+    title_versions = _extract_version_tokens(unbraced_title)
     year = (
         _valid_year(entry.get("year"))
         or _valid_year(entry.get("date"))
@@ -111,6 +126,8 @@ def _entry_signals(
         "arxiv": arxiv,
         "raw_title": raw_title,
         "norm_title": norm_title,
+        "title_numbers": title_numbers,
+        "title_versions": title_versions,
         "meaningful": _is_meaningful_title(norm_title),
         "year": year,
         "first_author": first_author,
@@ -188,6 +205,14 @@ def _authors_or_year_overlap(sig_a: dict[str, Any], sig_b: dict[str, Any]) -> bo
     return False
 
 
+def _has_number_or_version_conflict(sig_a: dict[str, Any], sig_b: dict[str, Any]) -> bool:
+    """Prevent distinct numbered/versioned releases from clustering by title similarity."""
+    return (
+        sig_a["title_numbers"] != sig_b["title_numbers"]
+        or sig_a["title_versions"] != sig_b["title_versions"]
+    )
+
+
 def find_duplicate_entries(
     entries: list[dict[str, Any]],
     results: list[dict[str, Any]] | None = None,
@@ -245,6 +270,8 @@ def find_duplicate_entries(
             if not signals[j]["meaningful"] or uf.find(i) == uf.find(j):
                 continue
             if not _authors_or_year_overlap(signals[i], signals[j]):
+                continue
+            if _has_number_or_version_conflict(signals[i], signals[j]):
                 continue
             if fuzz.token_sort_ratio(signals[i]["norm_title"], signals[j]["norm_title"]) >= 94:
                 uf.union(i, j, "title_author", "")

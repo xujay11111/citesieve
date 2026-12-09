@@ -12,6 +12,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from rapidfuzz import fuzz
@@ -320,11 +321,41 @@ def check_claims(
 
     result_by_key = {str(r.get("key") or ""): r for r in results if isinstance(r, dict)}
     if keys is not None:
-        target_keys = [k for k in keys if k in result_by_key]
+        target_keys = list(dict.fromkeys(k for k in keys if k in result_by_key))
     else:
-        target_keys = [k for k in result_by_key if contexts.get(k)]
+        target_keys = list(dict.fromkeys(k for k in result_by_key if contexts.get(k)))
 
     fetch_abs = getattr(sources, "fetch_abstract_for_result", None)
+
+    def _resolve_abstract(res: dict[str, Any]) -> dict[str, Any]:
+        if callable(fetch_abs):
+            try:
+                return fetch_abs(res) or {}
+            except Exception:
+                return {"abstract": "", "source": "", "url": "", "available": False}
+        api = res.get("api_data") or {}
+        raw_abs = str(api.get("abstract") or (api.get("extra") or {}).get("abstract") or "").strip()
+        return {
+            "abstract": raw_abs,
+            "source": str(res.get("source") or ""),
+            "url": str(api.get("url") or ""),
+            "available": bool(raw_abs),
+        }
+
+    # Cache abstract lookups strictly once per unique citation key (and pre-fetch concurrently for >1 keys)
+    abstract_cache: dict[str, dict[str, Any]] = {}
+    if len(target_keys) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(target_keys))) as pool:
+            futs = {
+                k: sources.submit_in_context(pool, _resolve_abstract, result_by_key[k])
+                for k in target_keys
+            }
+            for k in target_keys:
+                abstract_cache[k] = futs[k].result()
+    elif len(target_keys) == 1:
+        only_key = target_keys[0]
+        abstract_cache[only_key] = _resolve_abstract(result_by_key[only_key])
+
     items: list[dict[str, Any]] = []
 
     for key in target_keys:
@@ -335,21 +366,7 @@ def check_claims(
             or (res.get("original_fields") or {}).get("title")
             or ""
         )
-        abs_info: dict[str, Any]
-        if callable(fetch_abs):
-            try:
-                abs_info = fetch_abs(res) or {}
-            except Exception:
-                abs_info = {"abstract": "", "source": "", "url": "", "available": False}
-        else:
-            api = res.get("api_data") or {}
-            raw_abs = str(api.get("abstract") or (api.get("extra") or {}).get("abstract") or "").strip()
-            abs_info = {
-                "abstract": raw_abs,
-                "source": str(res.get("source") or ""),
-                "url": str(api.get("url") or ""),
-                "available": bool(raw_abs),
-            }
+        abs_info = abstract_cache.get(key) or _resolve_abstract(res)
 
         abstract = str(abs_info.get("abstract") or "").strip()
         abs_source = str(abs_info.get("source") or "")

@@ -768,7 +768,7 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
         f"    <span>{_esc(t('report.selected_input', lang=lang))}: <strong>{_esc(run.get('selected_input', 'references'))}</strong></span>\n"
         f"    <span>{_esc(t('report.checked_at', lang=lang))}: {_esc(run.get('checked_at', ''))}</span>\n"
         f"    <span>{_esc(t('report.coverage', lang=lang))}: {checked_n} / {total_n}</span>\n"
-        f"    <span>{_esc(t('report.tool_version', lang=lang))}: {_esc(run.get('tool_version', '0.1.0'))}</span>\n"
+        f"    <span>{_esc(t('report.tool_version', lang=lang))}: {_esc(run.get('tool_version', '0.2.0'))}</span>\n"
         "  </div>\n"
         f'  <div class="disclaimer">{_esc(t("report.disclaimer", lang=lang))}</div>\n'
         "</header>\n"

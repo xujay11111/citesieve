@@ -243,6 +243,319 @@ def test_plan_enrichment_changes_safe_additive_and_bib_patch_compatible() -> Non
     assert "pages = {770--778}" in patch["patched_bib"]
 
 
+def test_find_duplicate_entries_does_not_cluster_distinct_versions_or_numbers() -> None:
+    entries = [
+        # Distinct model/dataset versions with >94% token_sort_ratio (real arXiv 2612.13614v1 case)
+        {
+            "ID": "bardsai_base",
+            "ENTRYTYPE": "misc",
+            "title": "eu-pii-anonimization-multilang",
+            "author": "BardsAI",
+            "year": "2025",
+        },
+        {
+            "ID": "bardsai_v1",
+            "ENTRYTYPE": "misc",
+            "title": "eu-pii-anonimization-multilang-v1",
+            "author": "BardsAI",
+            "year": "2025",
+        },
+        {
+            "ID": "bardsai_v3",
+            "ENTRYTYPE": "misc",
+            "title": "eu-pii-anonimization-multilang-v3",
+            "author": "BardsAI",
+            "year": "2025",
+        },
+        # Explicit version token differences (v1 vs v2, v1a vs v1b)
+        {
+            "ID": "ds_v1",
+            "ENTRYTYPE": "misc",
+            "title": "Open Multilingual Entity Dataset v1",
+            "author": "Jane Doe",
+            "year": "2024",
+        },
+        {
+            "ID": "ds_v2",
+            "ENTRYTYPE": "misc",
+            "title": "Open Multilingual Entity Dataset v2",
+            "author": "Jane Doe",
+            "year": "2024",
+        },
+        {
+            "ID": "ds_v1a",
+            "ENTRYTYPE": "misc",
+            "title": "Open Multilingual Entity Dataset v1a",
+            "author": "Jane Doe",
+            "year": "2024",
+        },
+        {
+            "ID": "ds_v1b",
+            "ENTRYTYPE": "misc",
+            "title": "Open Multilingual Entity Dataset v1b",
+            "author": "Jane Doe",
+            "year": "2024",
+        },
+        # Distinct numbered parts (Arabic and Roman)
+        {
+            "ID": "part_1",
+            "ENTRYTYPE": "article",
+            "title": "Advances in Neural Information Retrieval Systems: Part 1",
+            "author": "Alice Smith",
+            "year": "2023",
+        },
+        {
+            "ID": "part_2",
+            "ENTRYTYPE": "article",
+            "title": "Advances in Neural Information Retrieval Systems: Part 2",
+            "author": "Alice Smith",
+            "year": "2023",
+        },
+        {
+            "ID": "roman_1",
+            "ENTRYTYPE": "article",
+            "title": "Foundations of Probabilistic Graphical Models: Part I",
+            "author": "Bob Jones",
+            "year": "2022",
+        },
+        {
+            "ID": "roman_2",
+            "ENTRYTYPE": "article",
+            "title": "Foundations of Probabilistic Graphical Models: Part II",
+            "author": "Bob Jones",
+            "year": "2022",
+        },
+    ]
+    assert find_duplicate_entries(entries, lang="en") == []
+
+
+def test_find_duplicate_entries_still_clusters_equivalent_numbers_and_versions() -> None:
+    entries = [
+        # Structural Roman <-> Arabic equivalence ("Part I" == "Part 1")
+        {
+            "ID": "part_roman",
+            "ENTRYTYPE": "article",
+            "title": "Scalable Distributed Optimization Methods: Part I",
+            "author": "Alice Smith",
+            "year": "2024",
+        },
+        {
+            "ID": "part_arabic",
+            "ENTRYTYPE": "article",
+            "title": "Scalable Distributed Optimization Methods: Part 1",
+            "author": "Alice Smith",
+            "journal": "JMLR",
+            "year": "2024",
+        },
+        # Thousands-comma equivalence ("1,000" == "1000")
+        {
+            "ID": "k_comma",
+            "ENTRYTYPE": "inproceedings",
+            "title": "Training 1,000 Sparse Mixture Experts in Parallel",
+            "author": "Wei Li",
+            "year": "2025",
+        },
+        {
+            "ID": "k_plain",
+            "ENTRYTYPE": "inproceedings",
+            "title": "Training 1000 Sparse Mixture Experts in Parallel",
+            "author": "Wei Li",
+            "booktitle": "ICML",
+            "year": "2025",
+        },
+        # Case/separator equivalence on same explicit version ("-v3" == " V3")
+        {
+            "ID": "hf_v3_a",
+            "ENTRYTYPE": "misc",
+            "title": "eu-pii-anonimization-multilang-v3",
+            "author": "BardsAI",
+            "year": "2025",
+        },
+        {
+            "ID": "hf_v3_b",
+            "ENTRYTYPE": "misc",
+            "title": "eu-pii-anonimization-multilang V3",
+            "author": "BardsAI",
+            "url": "https://huggingface.co/bardsai/eu-pii-anonimization-multilang-v3",
+            "year": "2025",
+        },
+    ]
+    groups = find_duplicate_entries(entries, lang="en")
+    clustered = {frozenset(g["keys"]) for g in groups}
+    assert clustered == {
+        frozenset({"part_roman", "part_arabic"}),
+        frozenset({"k_comma", "k_plain"}),
+        frozenset({"hf_v3_a", "hf_v3_b"}),
+    }
+
+
+@pytest.mark.parametrize(
+    ("entry_type", "api_venue"),
+    [
+        ("misc", "arXiv"),
+        ("misc", "arXiv (Cornell University)"),
+        ("misc", "arXiv preprint arXiv:2507.18546"),
+        ("misc", "CoRR"),
+        ("misc", "Hugging Face"),
+        ("software", "GitHub"),
+        ("software", "Zenodo"),
+        ("online", "OSF"),
+        ("online", "OSF Preprints"),
+        ("webpage", "bioRxiv"),
+        ("misc", "medRxiv"),
+    ],
+)
+def test_plan_enrichment_skips_journal_for_preprint_and_hosting_platforms(
+    entry_type: str,
+    api_venue: str,
+) -> None:
+    entries = [
+        {
+            "ID": "item1",
+            "ENTRYTYPE": entry_type,
+            "title": "Example Preprint or Hosted Model Artifact",
+            "author": "Jane Doe",
+            "year": "2025",
+        }
+    ]
+    results = [
+        {
+            "key": "item1",
+            "status": "OK",
+            "retracted": False,
+            "source": "datacite",
+            "evidence_id": "ev-1",
+            "hallucination_risk": {"level": "none", "label": "Clean", "reasons": []},
+            "checks": {"title": {"state": "matched"}},
+            "api_data": {
+                "source": "datacite",
+                "title": "Example Preprint or Hosted Model Artifact",
+                "authors": ["Jane Doe"],
+                "year": "2025",
+                "doi": "10.57967/hf/9999",
+                "publisher": api_venue,
+                "venue": api_venue,
+            },
+        }
+    ]
+    for style in ("preserve", "short", "full"):
+        changes = plan_enrichment_changes(entries, results, venue_style=style, lang="en")
+        added_fields = {c["field"]: c["to"] for c in changes}
+        assert "journal" not in added_fields
+        assert "booktitle" not in added_fields
+        assert added_fields["doi"] == "10.57967/hf/9999"
+        assert added_fields["publisher"] == api_venue
+
+
+def test_plan_enrichment_arxiv_misc_normalizes_eprint_and_keeps_real_venue_backfill() -> None:
+    entries = [
+        # Real arXiv 2612.13614v1 case: @misc arXiv preprint gets clean versionless eprint + archiveprefix, NOT journal
+        {
+            "ID": "zaratiana2025gliner2",
+            "ENTRYTYPE": "misc",
+            "title": "GLiNER2: Unified Schema-Driven Information Extraction",
+            "author": "Urchade Zaratiana",
+            "year": "2025",
+        },
+        # Real arXiv 2612.13614v1 case: @misc Hugging Face model gets doi + publisher, NOT journal
+        {
+            "ID": "bardsaiv1",
+            "ENTRYTYPE": "misc",
+            "title": "eu-pii-anonimization-multilang",
+            "author": "BardsAI",
+            "year": "2025",
+        },
+        # Control: @misc matched to a genuine peer-reviewed journal STILL receives journal
+        {
+            "ID": "published_misc",
+            "ENTRYTYPE": "misc",
+            "title": "Deep Learning",
+            "author": "Yann LeCun and Yoshua Bengio and Geoffrey Hinton",
+            "year": "2015",
+        },
+    ]
+    results = [
+        {
+            "key": "zaratiana2025gliner2",
+            "status": "OK",
+            "retracted": False,
+            "source": "arxiv",
+            "evidence_id": "ev-gliner2",
+            "hallucination_risk": {"level": "none", "label": "Clean", "reasons": []},
+            "checks": {"title": {"state": "matched"}},
+            "api_data": {
+                "source": "arxiv",
+                "title": "GLiNER2: Unified Schema-Driven Information Extraction",
+                "authors": ["Urchade Zaratiana"],
+                "year": "2025",
+                "arxiv_id": "2507.18546v2",
+                "doi": "10.48550/arXiv.2507.18546",
+                "venue": "arXiv",
+                "url": "https://arxiv.org/abs/2507.18546v2",
+            },
+        },
+        {
+            "key": "bardsaiv1",
+            "status": "OK",
+            "retracted": False,
+            "source": "datacite",
+            "evidence_id": "ev-bards",
+            "hallucination_risk": {"level": "none", "label": "Clean", "reasons": []},
+            "checks": {"title": {"state": "matched"}},
+            "api_data": {
+                "source": "datacite",
+                "title": "eu-pii-anonimization-multilang",
+                "authors": ["BardsAI"],
+                "year": "2025",
+                "doi": "10.57967/hf/4321",
+                "publisher": "Hugging Face",
+                "venue": "Hugging Face",
+                "url": "https://huggingface.co/bardsai/eu-pii-anonimization-multilang",
+            },
+        },
+        {
+            "key": "published_misc",
+            "status": "OK",
+            "retracted": False,
+            "source": "crossref",
+            "evidence_id": "ev-lecun",
+            "hallucination_risk": {"level": "none", "label": "Clean", "reasons": []},
+            "checks": {"title": {"state": "matched"}},
+            "api_data": {
+                "source": "crossref",
+                "title": "Deep learning",
+                "authors": ["Yann LeCun", "Yoshua Bengio", "Geoffrey Hinton"],
+                "year": "2015",
+                "doi": "10.1038/nature14539",
+                "venue": "Nature",
+                "pages": "436--444",
+                "volume": "521",
+            },
+        },
+    ]
+
+    changes = plan_enrichment_changes(entries, results, venue_style="preserve", lang="en")
+    by_key: dict[str, dict[str, str]] = {}
+    for item in changes:
+        by_key.setdefault(item["key"], {})[item["field"]] = item["to"]
+
+    assert by_key["zaratiana2025gliner2"] == {
+        "doi": "10.48550/arXiv.2507.18546",
+        "eprint": "2507.18546",
+        "archiveprefix": "arXiv",
+    }
+    assert "journal" not in by_key["zaratiana2025gliner2"]
+
+    assert by_key["bardsaiv1"] == {
+        "doi": "10.57967/hf/4321",
+        "publisher": "Hugging Face",
+    }
+    assert "journal" not in by_key["bardsaiv1"]
+
+    assert by_key["published_misc"]["journal"] == "Nature"
+    assert by_key["published_misc"]["doi"] == "10.1038/nature14539"
+
+
 def test_core_reexports_new_sprint_symbols() -> None:
     assert hasattr(core, "find_duplicate_entries")
     assert hasattr(core, "plan_enrichment_changes")

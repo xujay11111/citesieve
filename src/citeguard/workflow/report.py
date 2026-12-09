@@ -229,7 +229,7 @@ def report_markdown(report: dict[str, Any], *, lang: str = "zh") -> str:
     total_n = coverage.get("bibliography_entries", len(references))
     selected_input = _clean_md_value(run.get("selected_input") or "references", lang)
     checked_at = _clean_md_value(run.get("checked_at") or "", lang)
-    tool_version = _clean_md_value(run.get("tool_version") or "0.1.0", lang)
+    tool_version = _clean_md_value(run.get("tool_version") or "0.2.0", lang)
 
     # Lines 1-28: Single H1 + Metadata + Executive Risk & Status Summary Table
     lines: list[str] = [

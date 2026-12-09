@@ -174,6 +174,16 @@ def _openreview_record(note: dict[str, Any], *, api_version: str = "v2") -> dict
         else f"openreview_{api_version}"
     )
     entry_type = "inproceedings" if (cleaned_venue and not submission_only) else "misc"
+    raw_abstract = value("abstract")
+    abstract = clean_text(raw_abstract) if isinstance(raw_abstract, str) else ""
+
+    extra: dict[str, Any] = {
+        "openreview_venue": raw_venue,
+        "submission_only": submission_only,
+        "openreview_api": api_version,
+    }
+    if abstract:
+        extra["abstract"] = abstract
 
     return SourceRecord(
         source="openreview_title",
@@ -186,11 +196,7 @@ def _openreview_record(note: dict[str, Any], *, api_version: str = "v2") -> dict
         entry_type=entry_type,
         metadata_route=route,
         raw_id=forum_id,
-        extra={
-            "openreview_venue": raw_venue,
-            "submission_only": submission_only,
-            "openreview_api": api_version,
-        },
+        extra=extra,
     ).to_dict()
 
 

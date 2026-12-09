@@ -27,7 +27,7 @@ from citeguard.models import (
 
 
 def test_version_and_constants() -> None:
-    assert citeguard.__version__ == "0.1.0"
+    assert citeguard.__version__ == "0.2.0"
     assert SCHEMA_VERSION == 2
     assert ENTRY_STATUSES == ("OK", "WARNING", "ERROR", "NOT_FOUND", "UNVERIFIED")
     assert RISK_LEVELS == ("high", "medium", "low", "unknown", "none")

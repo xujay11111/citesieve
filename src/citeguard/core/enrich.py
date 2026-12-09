@@ -11,7 +11,27 @@ from citeguard.core.risk import assess_risk
 from citeguard.i18n import normalize_lang
 
 _CONFERENCE_ENTRY_TYPES = frozenset({"inproceedings", "conference", "incollection", "proceedings"})
+_NON_JOURNAL_ENTRY_TYPES = frozenset(
+    {"misc", "software", "online", "webpage", "electronic", "dataset", "unpublished"}
+)
 _CONFERENCE_API_TYPES = frozenset({"proceedings-article", "conference-paper", "inproceedings", "conference"})
+_ARXIV_VERSION_SUFFIX_RE = re.compile(r"v[1-9]\d*$", re.I)
+_PREPRINT_OR_HOSTING_RE = re.compile(
+    r"^(?:"
+    r"arxiv(?:\.org)?(?:\s*:\s*\S+|\s+preprint(?:\s+arxiv\s*:\s*\S+)?)?"
+    r"|corr(?:\s+abs/\S+)?"
+    r"|hugging\s*face(?:\s+(?:hub|models?|datasets?|spaces?))?"
+    r"|github(?:\.com)?(?:\s+(?:repository|repo|pages|releases?))?"
+    r"|gitlab(?:\.com)?(?:\s+(?:repository|repo))?"
+    r"|zenodo(?:\.org)?"
+    r"|osf(?:\.io)?(?:\s+(?:preprints?|registries|home))?"
+    r"|open\s+science\s+framework"
+    r"|biorxiv|medrxiv|chemrxiv|psyarxiv|socarxiv|techrxiv|eartharxiv|engrxiv"
+    r"|ssrn(?:\s+electronic\s+journal)?"
+    r"|research\s+square|preprints(?:\.org)?|figshare|dryad|kaggle"
+    r")$",
+    re.I,
+)
 _CONFERENCE_VENUE_RE = re.compile(
     r"\b(?:proceedings|proc\.?|conference|conf\.?|symposium|workshop|"
     r"neurips|nips|iclr|icml|cvpr|iccv|eccv|wacv|bmvc|accv|"
@@ -77,6 +97,24 @@ def _source_urls(api_data: dict[str, Any], api_doi: str) -> list[str]:
         if doi_url not in urls:
             urls.append(doi_url)
     return urls
+
+
+def _clean_arxiv_eprint(raw_id: str) -> str:
+    """Strip trailing arXiv version suffixes (e.g. '2507.18546v1' -> '2507.18546')."""
+    cleaned = (raw_id or "").strip()
+    return _ARXIV_VERSION_SUFFIX_RE.sub("", cleaned) if cleaned else ""
+
+
+def _is_preprint_or_hosting_venue(venue: str) -> bool:
+    """Return True when `venue` is a preprint server or code/dataset hosting platform."""
+    cleaned = re.sub(r"\s+", " ", (venue or "").strip())
+    if not cleaned:
+        return False
+    without_paren = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+    return bool(
+        _PREPRINT_OR_HOSTING_RE.fullmatch(cleaned)
+        or (without_paren and _PREPRINT_OR_HOSTING_RE.fullmatch(without_paren))
+    )
 
 
 def _target_venue_field(entry: dict[str, Any], api_data: dict[str, Any], venue_text: str) -> str:
@@ -151,11 +189,18 @@ def _plan_entry_changes(
     if not str(entry.get("doi") or "").strip() and api_doi:
         add_missing("doi", api_doi)
 
-    # 2. Missing arXiv eprint (+ archiveprefix)
-    api_arxiv = extract_arxiv_id(api_data)
-    if not str(entry.get("eprint") or "").strip() and api_arxiv:
+    # 2. Missing arXiv eprint (+ archiveprefix), normalized without version suffix
+    api_arxiv = _clean_arxiv_eprint(extract_arxiv_id(api_data))
+    existing_eprint = str(entry.get("eprint") or "").strip()
+    existing_archive_prefix = str(
+        entry.get("archiveprefix") or entry.get("archivePrefix") or ""
+    ).strip()
+    if not existing_eprint and api_arxiv:
         add_missing("eprint", api_arxiv)
-        if not str(entry.get("archiveprefix") or entry.get("archivePrefix") or "").strip():
+        if not existing_archive_prefix:
+            add_missing("archiveprefix", "arXiv")
+    elif existing_eprint and not existing_archive_prefix and api_arxiv:
+        if _clean_arxiv_eprint(extract_arxiv_id(existing_eprint)) == api_arxiv:
             add_missing("archiveprefix", "arXiv")
 
     # 3. Missing bibliographic edition fields (pages, volume, number, publisher)
@@ -166,11 +211,14 @@ def _plan_entry_changes(
                 add_missing(field, raw_val)
 
     # 4. Venue backfill or style normalization (preserve / short / full)
+    entry_type = str(entry.get("ENTRYTYPE") or "").casefold()
     existing_booktitle = str(entry.get("booktitle") or "").strip()
     existing_journal = str(entry.get("journal") or "").strip()
     existing_venue = existing_booktitle or existing_journal
     api_venue = str(api_data.get("venue") or "").strip()
-    if api_venue.casefold() == "web page":
+    if api_venue.casefold() == "web page" or (
+        entry_type in _NON_JOURNAL_ENTRY_TYPES and _is_preprint_or_hosting_venue(api_venue)
+    ):
         api_venue = ""
 
     if not existing_venue and api_venue:

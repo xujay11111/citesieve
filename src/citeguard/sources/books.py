@@ -98,7 +98,7 @@ def search_openlibrary_books(
     else:
         return []
 
-    data = http_get(OPENLIBRARY_SEARCH_URL, params=params, timeout=12.0)
+    data = http_get(OPENLIBRARY_SEARCH_URL, params=params, timeout=6.0, retries=1)
     if data is None:
         return []
     if not isinstance(data, dict) or not isinstance(data.get("docs"), list):

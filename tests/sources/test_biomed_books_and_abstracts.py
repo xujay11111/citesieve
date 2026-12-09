@@ -13,12 +13,14 @@ from citeguard.sources import abstracts as abstracts_mod
 from citeguard.sources import arxiv as arxiv_mod
 from citeguard.sources import biomed as biomed_mod
 from citeguard.sources import books as books_mod
+from citeguard.sources import cs as cs_mod
 from citeguard.sources import health as health_mod
 from citeguard.sources import registries as registries_mod
 from citeguard.sources.abstracts import fetch_abstract_for_result
 from citeguard.sources.arxiv import fetch_arxiv_metadata, search_arxiv_candidates
 from citeguard.sources.biomed import fetch_europe_pmc_doi, fetch_pmid, search_europe_pmc
 from citeguard.sources.books import search_openlibrary_books
+from citeguard.sources.cs import search_openreview
 from citeguard.sources.health import check_sources_health
 from citeguard.sources.http import ApiRequestError
 from citeguard.sources.registries import (
@@ -134,11 +136,13 @@ def test_europe_pmc_search_retraction_and_fetch_pmid(
 
 def test_openlibrary_books_isbn_and_title_search(monkeypatch: pytest.MonkeyPatch) -> None:
     seen_params: list[dict[str, Any]] = []
+    seen_kwargs: list[dict[str, Any]] = []
 
     def fake_http_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
         assert url == "https://openlibrary.org/search.json"
         p = dict(params or {})
         seen_params.append(p)
+        seen_kwargs.append(dict(kwargs))
         return {
             "docs": [
                 {
@@ -157,6 +161,8 @@ def test_openlibrary_books_isbn_and_title_search(monkeypatch: pytest.MonkeyPatch
     isbn_hits = search_openlibrary_books("", isbn="978-0-674-04812-6", limit=3)
     assert len(isbn_hits) == 1
     assert seen_params[-1]["isbn"] == "9780674048126"
+    assert seen_kwargs[-1]["timeout"] == 6.0
+    assert seen_kwargs[-1]["retries"] == 1
     assert "title" not in seen_params[-1]
     assert isbn_hits[0]["source"] == "openlibrary"
     assert isbn_hits[0]["entry_type"] == "book"
@@ -281,6 +287,7 @@ def test_fetch_abstract_for_result_cascade(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(abstracts_mod, "fetch_crossref_doi", forbid)
     monkeypatch.setattr(abstracts_mod, "search_europe_pmc", forbid)
     monkeypatch.setattr(abstracts_mod, "search_openalex_title", forbid)
+    monkeypatch.setattr(abstracts_mod, "search_arxiv_candidates", forbid)
 
     direct = fetch_abstract_for_result(
         {
@@ -365,8 +372,94 @@ def test_fetch_abstract_for_result_cascade(monkeypatch: pytest.MonkeyPatch) -> N
         "search_openalex_title",
         lambda title, rows=3: [],
     )
+    monkeypatch.setattr(
+        abstracts_mod,
+        "search_arxiv_candidates",
+        lambda title, max_results=3: [
+            {
+                "source": "arxiv_title",
+                "title": "Exact Target Transformer Architecture With Completely Different Subtitle",
+                "abstract": "Low similarity title should be rejected.",
+                "url": "https://arxiv.org/abs/2401.00001",
+            }
+        ],
+    )
     missing = fetch_abstract_for_result({"bib_title": "Exact Target Transformer Architecture"})
     assert missing == {"abstract": "", "source": "", "url": "", "available": False}
+
+    # 5. arXiv title fallback succeeds when normalized similarity >= 92 (even if OpenAlex 429s)
+    monkeypatch.setattr(
+        abstracts_mod,
+        "search_openalex_title",
+        lambda title, rows=3: (_ for _ in ()).throw(ApiRequestError("HTTP 429")),
+    )
+    monkeypatch.setattr(
+        abstracts_mod,
+        "search_arxiv_candidates",
+        lambda title, max_results=3: [
+            {
+                "source": "arxiv_title",
+                "title": "Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena",
+                "abstract": "Evaluating large language model based chat assistants is challenging.",
+                "url": "https://arxiv.org/abs/2306.05685v4",
+            }
+        ],
+    )
+    from_arxiv_title = fetch_abstract_for_result(
+        {"bib_title": "Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena"}
+    )
+    assert from_arxiv_title == {
+        "abstract": "Evaluating large language model based chat assistants is challenging.",
+        "source": "arxiv_title",
+        "url": "https://arxiv.org/abs/2306.05685v4",
+        "available": True,
+    }
+
+
+def test_openreview_v2_and_v1_preserve_abstract(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_http_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        if "api2.openreview.net" in url:
+            if "Direct Preference" in (params or {}).get("term", ""):
+                return {
+                    "notes": [
+                        {
+                            "id": "dpo2023",
+                            "forum": "dpo2023",
+                            "content": {
+                                "title": {"value": "Direct Preference Optimization"},
+                                "authors": {"value": ["Rafael Rafailov"]},
+                                "venue": {"value": "NeurIPS 2023"},
+                                "abstract": {"value": "  We derive a closed-form\n  preference loss. "},
+                            },
+                        }
+                    ]
+                }
+            return {"notes": []}
+        return {
+            "notes": [
+                {
+                    "id": "vit2021",
+                    "forum": "vit2021",
+                    "content": {
+                        "title": "An Image is Worth 16x16 Words",
+                        "authors": ["Alexey Dosovitskiy"],
+                        "venue": "ICLR 2021",
+                        "abstract": "A pure transformer applied directly to sequences of image patches.",
+                    },
+                }
+            ]
+        }
+
+    monkeypatch.setattr(cs_mod, "http_get", fake_http_get)
+
+    v2_hits = search_openreview("Direct Preference Optimization")
+    assert len(v2_hits) == 1
+    assert v2_hits[0]["abstract"] == "We derive a closed-form preference loss."
+
+    v1_hits = search_openreview("An Image is Worth 16x16 Words")
+    assert len(v1_hits) == 1
+    assert v1_hits[0]["openreview_api"] == "v1"
+    assert v1_hits[0]["abstract"] == "A pure transformer applied directly to sequences of image patches."
 
 
 # ── Extended health & coordinator concurrency tests ──────────────────────────

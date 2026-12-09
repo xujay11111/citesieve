@@ -7,7 +7,7 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from citeguard.sources._text import clean_text, extract_arxiv_id, normalize_doi, normalize_title
-from citeguard.sources.arxiv import fetch_arxiv_metadata
+from citeguard.sources.arxiv import fetch_arxiv_metadata, search_arxiv_candidates
 from citeguard.sources.biomed import fetch_europe_pmc_doi, fetch_pmid, search_europe_pmc
 from citeguard.sources.http import ApiRequestError
 from citeguard.sources.registries import (
@@ -17,6 +17,7 @@ from citeguard.sources.registries import (
 )
 
 _TITLE_MATCH_MIN_SCORE = 88.0
+_ARXIV_TITLE_MATCH_MIN_SCORE = 92.0
 
 
 def _read_embedded_abstract(record: dict[str, Any] | None) -> str:
@@ -36,6 +37,8 @@ def _read_embedded_abstract(record: dict[str, Any] | None) -> str:
 def _best_title_abstract(
     target_title: str,
     candidates: list[dict[str, Any]],
+    *,
+    min_score: float = _TITLE_MATCH_MIN_SCORE,
 ) -> tuple[str, dict[str, Any]] | None:
     norm_target = normalize_title(target_title)
     if not norm_target:
@@ -52,7 +55,7 @@ def _best_title_abstract(
         if not cand_title:
             continue
         score = float(fuzz.token_sort_ratio(norm_target, normalize_title(cand_title)))
-        if score >= _TITLE_MATCH_MIN_SCORE and score > best_score:
+        if score >= min_score and score > best_score:
             best_score = score
             best_pair = (abstract, cand)
     return best_pair
@@ -146,15 +149,16 @@ def fetch_abstract_for_result(result: dict[str, Any]) -> dict[str, Any]:
         or clean_text(orig.get("title"))
     )
     if title:
-        for search_fn in (
-            lambda q: search_europe_pmc(q, limit=3),
-            lambda q: search_openalex_title(q, rows=3),
+        for search_fn, min_score in (
+            (lambda q: search_europe_pmc(q, limit=3), _TITLE_MATCH_MIN_SCORE),
+            (lambda q: search_openalex_title(q, rows=3), _TITLE_MATCH_MIN_SCORE),
+            (lambda q: search_arxiv_candidates(q, max_results=3), _ARXIV_TITLE_MATCH_MIN_SCORE),
         ):
             try:
                 candidates = search_fn(title)
             except ApiRequestError:
                 continue
-            matched = _best_title_abstract(title, candidates)
+            matched = _best_title_abstract(title, candidates, min_score=min_score)
             if matched is not None:
                 abstract, rec = matched
                 return {
