@@ -164,9 +164,79 @@ class _ArxivAbstractParser(HTMLParser):
             self.history_parts.append(data)
 
 
+def _parse_arxiv_atom_entry(
+    entry: ET.Element,
+    *,
+    requested_identifier: str,
+    final_url: str,
+) -> dict[str, Any]:
+    """Parse one Atom ``<entry>`` into a normalized arXiv ``SourceRecord`` dict."""
+    base = _arxiv_base(requested_identifier)
+    url = clean_text(entry.findtext(f"{_ATOM_NS}id", ""))
+    if "arxiv.org/api/errors" in url:
+        summary = clean_text(entry.findtext(f"{_ATOM_NS}summary", ""))[:200]
+        raise SourceNotFound(f"arXiv API error: {summary}")
+
+    returned = extract_arxiv_id(url)
+    if not returned or _arxiv_base(returned) != base:
+        raise ApiRequestError("arXiv Atom API returned a different identifier")
+    explicit = bool(_VERSION_SUFFIX_RE.search(requested_identifier))
+    if explicit and returned != requested_identifier:
+        raise ApiRequestError("arXiv Atom API returned a different requested version")
+
+    title = clean_text(entry.findtext(f"{_ATOM_NS}title", ""))
+    if not title or title.casefold() == "error":
+        raise SourceNotFound(f"arXiv returned no valid title for {requested_identifier}")
+
+    published = clean_text(entry.findtext(f"{_ATOM_NS}published", ""))
+    updated = clean_text(entry.findtext(f"{_ATOM_NS}updated", ""))
+    year = published[:4] if re.match(r"\d{4}", published) else ""
+    authors = [
+        name
+        for node in entry.findall(f"{_ATOM_NS}author")
+        for name in [clean_text(node.findtext(f"{_ATOM_NS}name", ""))]
+        if name
+    ]
+    doi = normalize_doi(clean_text(entry.findtext(f"{_ARXIV_NS}doi", "")))
+    returned_version_match = _VERSION_SUFFIX_RE.search(returned)
+
+    pub_dates: dict[str, str] = {}
+    if published:
+        pub_dates["published"] = published[:10]
+    if updated:
+        pub_dates["updated"] = updated[:10]
+
+    return SourceRecord(
+        source="arxiv",
+        title=title,
+        authors=authors,
+        year=year,
+        doi=doi,
+        arxiv_id=returned,
+        venue="arXiv",
+        url=url,
+        entry_type="misc",
+        metadata_route="arxiv_atom",
+        publication_dates=pub_dates,
+        raw_id=returned,
+        extra={
+            "metadata_url": final_url,
+            "requested_identifier": requested_identifier,
+            "returned_identifier": returned,
+            "requested_version": requested_identifier if explicit else None,
+            "returned_version": returned_version_match.group() if returned_version_match else None,
+            "date_basis": {
+                "year_field": "atom:published",
+                "published": published,
+                "updated": updated,
+            },
+        },
+    ).to_dict()
+
+
 def _fetch_arxiv_atom(identifier: str) -> dict[str, Any]:
     """Fetch a single arXiv record from the official Atom API."""
-    base = _arxiv_base(identifier)
+    _arxiv_base(identifier)
     cache_id = f"arxiv-atom-v1:{identifier}"
     cached, cached_record = cache_get(cache_id)
     if (
@@ -191,64 +261,151 @@ def _fetch_arxiv_atom(identifier: str) -> dict[str, Any]:
     if entry is None:
         raise SourceNotFound(f"arXiv returned no entry for {identifier}")
 
-    url = clean_text(entry.findtext(f"{_ATOM_NS}id", ""))
-    if "arxiv.org/api/errors" in url:
-        summary = clean_text(entry.findtext(f"{_ATOM_NS}summary", ""))[:200]
-        raise SourceNotFound(f"arXiv API error: {summary}")
-
-    returned = extract_arxiv_id(url)
-    if not returned or _arxiv_base(returned) != base:
-        raise ApiRequestError("arXiv Atom API returned a different identifier")
-    explicit = bool(_VERSION_SUFFIX_RE.search(identifier))
-    if explicit and returned != identifier:
-        raise ApiRequestError("arXiv Atom API returned a different requested version")
-
-    published = clean_text(entry.findtext(f"{_ATOM_NS}published", ""))
-    updated = clean_text(entry.findtext(f"{_ATOM_NS}updated", ""))
-    year = published[:4] if re.match(r"\d{4}", published) else ""
-    authors = [
-        name
-        for node in entry.findall(f"{_ATOM_NS}author")
-        for name in [clean_text(node.findtext(f"{_ATOM_NS}name", ""))]
-        if name
-    ]
-    doi = normalize_doi(clean_text(entry.findtext(f"{_ARXIV_NS}doi", "")))
-    returned_version_match = _VERSION_SUFFIX_RE.search(returned)
-
-    pub_dates: dict[str, str] = {}
-    if published:
-        pub_dates["published"] = published[:10]
-    if updated:
-        pub_dates["updated"] = updated[:10]
-
-    record = SourceRecord(
-        source="arxiv",
-        title=clean_text(entry.findtext(f"{_ATOM_NS}title", "")),
-        authors=authors,
-        year=year,
-        doi=doi,
-        arxiv_id=returned,
-        venue="arXiv",
-        url=url,
-        entry_type="misc",
-        metadata_route="arxiv_atom",
-        publication_dates=pub_dates,
-        raw_id=returned,
-        extra={
-            "metadata_url": final_url,
-            "requested_identifier": identifier,
-            "returned_identifier": returned,
-            "requested_version": identifier if explicit else None,
-            "returned_version": returned_version_match.group() if returned_version_match else None,
-            "date_basis": {
-                "year_field": "atom:published",
-                "published": published,
-                "updated": updated,
-            },
-        },
-    ).to_dict()
+    record = _parse_arxiv_atom_entry(
+        entry,
+        requested_identifier=identifier,
+        final_url=final_url,
+    )
     cache_set(cache_id, record)
     return record
+
+
+def fetch_arxiv_batch(
+    arxiv_ids: list[str],
+    *,
+    batch_size: int = 40,
+) -> dict[str, dict[str, Any]]:
+    """Batch pre-fetch arXiv Atom metadata via ``id_list`` chunks, reusing disk cache first.
+
+    Returns a mapping keyed by both requested canonical IDs and versionless base IDs
+    (plus exact returned version IDs), never inventing records for missing or errored IDs.
+    """
+    if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    if not arxiv_ids:
+        return {}
+
+    chunk_limit = min(batch_size, 100)
+    canonical_ids: list[str] = []
+    seen_canonical: set[str] = set()
+    for raw_id in arxiv_ids:
+        extracted = extract_arxiv_id(raw_id)
+        if not extracted or extracted in seen_canonical:
+            continue
+        try:
+            _arxiv_base(extracted)
+        except ApiRequestError:
+            continue
+        seen_canonical.add(extracted)
+        canonical_ids.append(extracted)
+
+    if not canonical_ids:
+        return {}
+
+    results: dict[str, dict[str, Any]] = {}
+    uncached: list[str] = []
+
+    for identifier in canonical_ids:
+        base = _arxiv_base(identifier)
+        cached, cached_record = cache_get(f"arxiv-atom-v1:{identifier}")
+        if (
+            cached
+            and isinstance(cached_record, dict)
+            and cached_record.get("requested_identifier") == identifier
+        ):
+            results[identifier] = cached_record
+            if not _VERSION_SUFFIX_RE.search(identifier):
+                results[base] = cached_record
+            else:
+                results.setdefault(base, cached_record)
+            returned = _record_arxiv_id(cached_record)
+            if returned:
+                results.setdefault(returned, cached_record)
+        else:
+            uncached.append(identifier)
+
+    if not uncached:
+        return results
+
+    chunks = [
+        uncached[idx : idx + chunk_limit]
+        for idx in range(0, len(uncached), chunk_limit)
+    ]
+    succeeded_chunks = 0
+    first_error: ApiRequestError | None = None
+
+    for chunk in chunks:
+        query_url = (
+            f"{ARXIV_API_URL}?"
+            f"{urllib.parse.urlencode({'id_list': ','.join(chunk), 'max_results': len(chunk)})}"
+        )
+        try:
+            text, final_url = fetch_text_with_url(
+                query_url,
+                timeout=20.0,
+                max_bytes=4 * 1024 * 1024,
+            )
+            final_host = (urllib.parse.urlsplit(final_url).hostname or "").casefold()
+            if final_host not in _ARXIV_HOSTS:
+                raise ApiRequestError("arXiv API redirected to an unexpected host")
+            try:
+                root = ET.fromstring(text)
+            except ET.ParseError as exc:
+                raise ApiRequestError("Invalid XML from arXiv Atom API") from exc
+        except ApiRequestError as exc:
+            if first_error is None:
+                first_error = exc
+            continue
+
+        succeeded_chunks += 1
+        explicit_requested = {item for item in chunk if _VERSION_SUFFIX_RE.search(item)}
+        unversioned_bases = {_arxiv_base(item) for item in chunk if not _VERSION_SUFFIX_RE.search(item)}
+
+        for entry in root.findall(f"{_ATOM_NS}entry"):
+            entry_url = clean_text(entry.findtext(f"{_ATOM_NS}id", ""))
+            entry_title = clean_text(entry.findtext(f"{_ATOM_NS}title", ""))
+            if not entry_url or "arxiv.org/api/errors" in entry_url or entry_title.casefold() == "error":
+                continue
+            returned = extract_arxiv_id(entry_url)
+            if not returned:
+                continue
+            try:
+                ret_base = _arxiv_base(returned)
+            except ApiRequestError:
+                continue
+
+            if returned in explicit_requested:
+                try:
+                    rec_explicit = _parse_arxiv_atom_entry(
+                        entry,
+                        requested_identifier=returned,
+                        final_url=final_url,
+                    )
+                except ApiRequestError:
+                    rec_explicit = None
+                if rec_explicit is not None:
+                    cache_set(f"arxiv-atom-v1:{returned}", rec_explicit)
+                    results[returned] = rec_explicit
+                    if ret_base not in unversioned_bases:
+                        results.setdefault(ret_base, rec_explicit)
+
+            if ret_base in unversioned_bases:
+                try:
+                    rec_base = _parse_arxiv_atom_entry(
+                        entry,
+                        requested_identifier=ret_base,
+                        final_url=final_url,
+                    )
+                except ApiRequestError:
+                    rec_base = None
+                if rec_base is not None:
+                    cache_set(f"arxiv-atom-v1:{ret_base}", rec_base)
+                    results[ret_base] = rec_base
+                    results.setdefault(returned, rec_base)
+
+    if succeeded_chunks == 0 and first_error is not None:
+        raise first_error
+    return results
 
 
 def _fetch_arxiv_abstract_html(identifier: str) -> dict[str, Any]:

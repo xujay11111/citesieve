@@ -78,7 +78,7 @@
           </p>
         </div>
         <div class="format-callout">
-          <span class="format-badge" id="format-badge">ZIP · BIB · PDF · TXT</span>
+          <span class="format-badge" id="format-badge">ZIP · BIB · BBL · PDF · TXT · arXiv</span>
           <span class="format-tip" data-i18n="hero.recommend">推荐优先导入 Overleaf .zip 或 .bib</span>
         </div>
       </div>
@@ -89,6 +89,14 @@
       </div>
 
       <div class="card input-card">
+        <form class="arxiv-quick-bar" id="arxiv-quick-form" novalidate>
+          <label for="arxiv-id-input" class="field-micro-label arxiv-quick-label" data-i18n="arxiv.title">arXiv 论文直查</label>
+          <div class="arxiv-quick-row">
+            <input type="text" id="arxiv-id-input" class="arxiv-input" placeholder="2612.13684 或 https://arxiv.org/abs/2612.13684" aria-label="arXiv ID 或链接" autocomplete="off">
+            <button type="submit" class="btn btn-secondary" id="arxiv-fetch-btn" data-i18n="arxiv.fetch">拉取并预览</button>
+          </div>
+        </form>
+
         <div class="input-mode-tabs" role="tablist" aria-label="导入方式">
           <button type="button" class="mode-tab active" role="tab" aria-selected="true" id="tab-file" data-mode="file" data-i18n="input.tabFile">上传文件</button>
           <button type="button" class="mode-tab" role="tab" aria-selected="false" id="tab-paste" data-mode="paste" data-i18n="input.tabPaste">粘贴 BibTeX / 文本</button>
@@ -96,10 +104,10 @@
 
         <div class="input-pane" id="pane-file" role="tabpanel" aria-labelledby="tab-file">
           <label class="dropzone" id="dropzone" for="file-input">
-            <input type="file" id="file-input" accept=".zip,.bib,.tex,.pdf,.txt" hidden>
+            <input type="file" id="file-input" accept=".zip,.bib,.bbl,.tex,.pdf,.txt" hidden>
             <span class="dropzone-mark" aria-hidden="true">↑</span>
             <strong class="dropzone-title" data-i18n="input.dropTitle">拖拽论文压缩包或书目文件到此处，或点击选择</strong>
-            <span class="dropzone-hint" data-i18n="input.dropHint">优先推荐 Overleaf .zip（自动识别正文引用与 .bib）或 .bib；也支持 .tex、.pdf、.txt</span>
+            <span class="dropzone-hint" data-i18n="input.dropHint">优先推荐 Overleaf .zip（自动识别正文引用与 .bib/.bbl）或 .bib；也支持 .bbl、.tex、.pdf、.txt</span>
           </label>
           <div class="file-selected" id="file-selected" hidden>
             <div class="file-selected-info">
@@ -118,6 +126,7 @@
               <select id="paste-format">
                 <option value="auto" data-i18n="format.auto">自动识别</option>
                 <option value="bib">BibTeX (.bib)</option>
+                <option value="bbl">LaTeX (.bbl)</option>
                 <option value="txt" data-i18n="format.txt">参考文献文本 (.txt)</option>
                 <option value="tex">LaTeX (.tex)</option>
               </select>
@@ -153,6 +162,7 @@
         <div class="step2-title-group">
           <h2 id="step-2-heading" data-i18n="preview.title">核对提取条目</h2>
           <span class="pill-badge" id="preview-summary-pill">0 条</span>
+          <span class="source-kind-badge" id="preview-source-kind" hidden></span>
         </div>
         <div class="step2-header-actions">
           <div class="step2-tex-switcher" id="step2-tex-switcher" hidden>

@@ -60,7 +60,17 @@ const I18N = {
     "input.tabPaste": "粘贴 BibTeX / 文本",
     "input.dropTitle": "拖拽论文压缩包或书目文件到此处，或点击选择",
     "input.dropHint":
-      "优先推荐 Overleaf .zip（自动识别正文引用与 .bib）或 .bib；也支持 .tex、.pdf、.txt",
+      "优先推荐 Overleaf .zip（自动识别正文引用与 .bib/.bbl）或 .bib；也支持 .bbl、.tex、.pdf、.txt",
+    "arxiv.title": "arXiv 论文直查",
+    "arxiv.placeholder": "2612.13684 或 https://arxiv.org/abs/2612.13684",
+    "arxiv.fetch": "拉取并预览",
+    "arxiv.fetching": "拉取中…",
+    "arxiv.empty": "请输入 arXiv 编号或链接（如 2612.13684）。",
+    "sourceKind.arxiv_bib": "arXiv 源码 .bib",
+    "sourceKind.arxiv_bbl": "arXiv 源码 .bbl",
+    "sourceKind.arxiv_pdf": "arXiv PDF 回退",
+    "sourceKind.bbl": "LaTeX .bbl",
+    "sourceKind.bib": "BibTeX .bib",
     "input.pasteLabel": "直接粘贴 BibTeX 条目或参考文献纯文本",
     "input.formatLabel": "格式",
     "input.localNote": "所有核查在本机运行，不上传第三方中转服务器",
@@ -284,7 +294,17 @@ const I18N = {
     "input.tabPaste": "Paste BibTeX / Text",
     "input.dropTitle": "Drop a LaTeX archive or bibliography file here, or click to browse",
     "input.dropHint":
-      "Overleaf .zip (auto-detects cited keys & .bib) or .bib recommended; .tex, .pdf, and .txt also supported",
+      "Overleaf .zip (auto-detects cited keys & .bib/.bbl) or .bib recommended; .bbl, .tex, .pdf, and .txt also supported",
+    "arxiv.title": "Fetch by arXiv ID",
+    "arxiv.placeholder": "2612.13684 or https://arxiv.org/abs/2612.13684",
+    "arxiv.fetch": "Fetch & Preview",
+    "arxiv.fetching": "Fetching…",
+    "arxiv.empty": "Enter an arXiv ID or URL (e.g. 2612.13684).",
+    "sourceKind.arxiv_bib": "arXiv Source .bib",
+    "sourceKind.arxiv_bbl": "arXiv Source .bbl",
+    "sourceKind.arxiv_pdf": "arXiv PDF Fallback",
+    "sourceKind.bbl": "LaTeX .bbl",
+    "sourceKind.bib": "BibTeX .bib",
     "input.pasteLabel": "Paste BibTeX entries or plain-text references",
     "input.formatLabel": "Format",
     "input.localNote": "Runs locally in Python — no third-party relay server required",
@@ -1109,6 +1129,24 @@ function normalizeHealthItems(healthData, lang = "zh") {
   return items;
 }
 
+function sourceKindInfo(sourceKind, lang = "zh") {
+  const clean = String(sourceKind || "").trim().toLowerCase();
+  if (!clean) return null;
+  const known = {
+    arxiv_bib: "source",
+    arxiv_bbl: "source",
+    arxiv_pdf: "fallback",
+    bbl: "source",
+    bib: "source",
+  };
+  if (!known[clean]) return null;
+  return {
+    kind: clean,
+    label: getText(`sourceKind.${clean}`, lang),
+    tone: known[clean],
+  };
+}
+
 function getTexLocation(ref) {
   if (!ref || typeof ref !== "object") return "";
   if (typeof ref.tex_location === "string" && ref.tex_location.trim()) return ref.tex_location.trim();
@@ -1151,6 +1189,8 @@ function initWorkbench() {
     inputMode: "file",
     file: null,
     filePayload: null,
+    activeArxivId: "",
+    sourceKind: "",
     preview: null,
     entries: [],
     diagnostics: [],
@@ -1374,6 +1414,7 @@ function initWorkbench() {
       if (key) node.textContent = t(key);
     }
     $("result-search").placeholder = t("input.searchPlaceholder");
+    $("arxiv-id-input").placeholder = t("arxiv.placeholder");
     $("lang-toggle").textContent = state.lang === "zh" ? "中 / EN" : "EN / 中";
 
     updateHealthPill();
@@ -1467,7 +1508,13 @@ function initWorkbench() {
         reader.readAsArrayBuffer(file);
       } else {
         reader.onload = () => {
-          const ext = lower.endsWith(".bib") ? "bib" : lower.endsWith(".tex") ? "tex" : "txt";
+          const ext = lower.endsWith(".bib")
+            ? "bib"
+            : lower.endsWith(".bbl")
+              ? "bbl"
+              : lower.endsWith(".tex")
+                ? "tex"
+                : "txt";
           resolve({
             filename: file.name,
             content: String(reader.result || ""),
@@ -1488,8 +1535,77 @@ function initWorkbench() {
     }
   }
 
-  async function runPreview(overrideMainTex = "") {
+  function applyPreviewResponse(data, overrideMainTex = "") {
+    state.preview = data;
+    state.entries = Array.isArray(data.entries) ? data.entries.map((e) => ({ ...e })) : [];
+    state.diagnostics = Array.isArray(data.diagnostics) ? data.diagnostics : [];
+    state.rawBib = data.raw_bib ?? null;
+    state.sourceKind = String(data.source_kind || "");
+    state.texFiles = Array.isArray(data.tex_files) ? data.tex_files : [];
+    state.selectedMain = data.selected_main || "";
+    state.extractionReviewRequired = Boolean(data.extraction_review_required);
+    state.extractionConfirmed = !state.extractionReviewRequired;
+
+    if (state.texFiles.length > 1) {
+      populateMainTexSelect($("main-tex-select"), state.texFiles, state.selectedMain);
+      $("main-tex-picker").hidden = false;
+    } else {
+      $("main-tex-picker").hidden = true;
+    }
+
+    if (!state.entries.length && state.texFiles.length > 1 && !overrideMainTex) {
+      showError(state.diagnostics[0]?.message || t("zip.multiMainTitle"), { showSettings: false });
+      return;
+    }
+
+    renderPreviewStep();
+    goToStep(2);
+  }
+
+  async function runArxivPreview(overrideMainTex = "") {
     clearError();
+    const rawArxiv = ($("arxiv-id-input").value || state.activeArxivId || "").trim();
+    if (!rawArxiv) {
+      showError(t("arxiv.empty"), { showSettings: false });
+      return;
+    }
+    state.activeArxivId = rawArxiv;
+    const requestBody = { arxiv_id: rawArxiv };
+    if (overrideMainTex) requestBody.main_tex = overrideMainTex;
+    const settings = currentSettingsPayload();
+    if (settings.provider?.enabled) {
+      requestBody.provider = settings.provider;
+    }
+
+    const btn = $("arxiv-fetch-btn");
+    btn.disabled = true;
+    btn.textContent = t("arxiv.fetching");
+    try {
+      const data = await apiJson("/api/preview", { method: "POST", body: requestBody });
+      applyPreviewResponse(data, overrideMainTex);
+    } catch (err) {
+      if (Array.isArray(err.payload?.tex_files) && err.payload.tex_files.length > 0) {
+        state.texFiles = err.payload.tex_files;
+        populateMainTexSelect($("main-tex-select"), state.texFiles, err.payload.selected_main || "");
+        $("main-tex-picker").hidden = false;
+      }
+      showError(err.message, {
+        showSettings: /api|key|provider|http|429/i.test(err.message),
+        retryFn: () => runArxivPreview(overrideMainTex),
+      });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t("arxiv.fetch");
+    }
+  }
+
+  async function runPreview(overrideMainTex = "") {
+    if (overrideMainTex && state.activeArxivId && state.preview?.arxiv_id) {
+      await runArxivPreview(overrideMainTex);
+      return;
+    }
+    clearError();
+    state.activeArxivId = "";
     let payload = null;
     if (state.inputMode === "file") {
       if (!state.file && !state.filePayload) {
@@ -1510,9 +1626,11 @@ function initWorkbench() {
           ? fmt
           : /@\w+\s*\{/.test(text)
             ? "bib"
-            : /\\(?:cite|documentclass|begin\{document\})/.test(text)
-              ? "tex"
-              : "txt";
+            : /\\(?:bibitem|entry\s*\{)/.test(text)
+              ? "bbl"
+              : /\\(?:cite|documentclass|begin\{document\})/.test(text)
+                ? "tex"
+                : "txt";
       payload = {
         filename: `pasted.${inferredExt}`,
         content: text,
@@ -1532,33 +1650,7 @@ function initWorkbench() {
     btn.textContent = t("action.extracting");
     try {
       const data = await apiJson("/api/preview", { method: "POST", body: requestBody });
-      state.preview = data;
-      state.entries = Array.isArray(data.entries) ? data.entries.map((e) => ({ ...e })) : [];
-      state.diagnostics = Array.isArray(data.diagnostics) ? data.diagnostics : [];
-      state.rawBib = data.raw_bib ?? null;
-      state.texFiles = Array.isArray(data.tex_files) ? data.tex_files : [];
-      state.selectedMain = data.selected_main || "";
-      state.extractionReviewRequired = Boolean(data.extraction_review_required);
-      state.extractionConfirmed = !state.extractionReviewRequired;
-
-      if (state.texFiles.length > 1) {
-        populateMainTexSelect($("main-tex-select"), state.texFiles, state.selectedMain);
-        $("main-tex-picker").hidden = false;
-      } else {
-        $("main-tex-picker").hidden = true;
-      }
-
-      if (!state.entries.length && state.texFiles.length > 1 && !overrideMainTex) {
-        // Let user select the main .tex file from the interactive dropdown right in Step 1
-        showError(
-          state.diagnostics[0]?.message || t("zip.multiMainTitle"),
-          { showSettings: false }
-        );
-        return;
-      }
-
-      renderPreviewStep();
-      goToStep(2);
+      applyPreviewResponse(data, overrideMainTex);
     } catch (err) {
       if (Array.isArray(err.payload?.tex_files) && err.payload.tex_files.length > 0) {
         state.texFiles = err.payload.tex_files;
@@ -1593,6 +1685,16 @@ function initWorkbench() {
     $("preview-summary-pill").textContent = `${filename} · ${t("preview.count", {
       count: state.entries.length,
     })}`;
+
+    const kindBadge = $("preview-source-kind");
+    const kindInfo = sourceKindInfo(state.sourceKind || state.preview?.source_kind, state.lang);
+    if (kindInfo) {
+      kindBadge.textContent = kindInfo.label;
+      kindBadge.className = `source-kind-badge is-${kindInfo.tone}`;
+      kindBadge.hidden = false;
+    } else {
+      kindBadge.hidden = true;
+    }
 
     if (state.texFiles.length > 1) {
       populateMainTexSelect($("step2-tex-select"), state.texFiles, state.selectedMain);
@@ -2836,6 +2938,10 @@ function initWorkbench() {
   $("check-health-btn").addEventListener("click", runHealthCheck);
 
   // Input tabs & dropzone
+  $("arxiv-quick-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    runArxivPreview();
+  });
   $("tab-file").addEventListener("click", () => setInputMode("file"));
   $("tab-paste").addEventListener("click", () => setInputMode("paste"));
 
@@ -3065,6 +3171,7 @@ const CiteGuardUI = {
   formatBibtexEntry,
   isReferenceAcknowledged,
   normalizeHealthItems,
+  sourceKindInfo,
   getTexLocation,
 };
 

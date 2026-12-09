@@ -9,6 +9,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +24,7 @@ from citeguard.sources import http as http_mod
 from citeguard.sources.http import (
     ApiRequestError,
     SourceNotFound,
+    fetch_bytes,
     fetch_text,
     http_get,
     private_address_reason,
@@ -216,6 +219,131 @@ def test_circuit_breaker_and_thread_safe_counters() -> None:
     assert rt.cache_hits == 200
 
 
+def test_source_coordinator_per_host_concurrency_slots() -> None:
+    coord = SourceCoordinator()
+
+    # Default concurrency policy: 1 for strict rate-limited hosts, 2 for Crossref, 4 for others
+    for serial_host in ("export.arxiv.org", "dblp.org", "api.semanticscholar.org"):
+        assert coord.concurrency_for(serial_host) == 1
+    assert coord.concurrency_for("api.crossref.org") == 2
+    for parallel_host in (
+        "api.datacite.org",
+        "api.openalex.org",
+        "api2.openreview.net",
+        "api.openreview.net",
+        "arxiv.org",
+        "api.github.com",
+        "raw.githubusercontent.com",
+        "huggingface.co",
+        "example.org",
+    ):
+        assert coord.concurrency_for(parallel_host) == 4
+
+    # Prove api.crossref.org permits 2 concurrent threads simultaneously and caps peak at 2
+    cr_barrier = threading.Barrier(2, timeout=2.0)
+
+    def crossref_pair_worker() -> int:
+        with coord.slot("api.crossref.org"):
+            return cr_barrier.wait()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(crossref_pair_worker) for _ in range(2)]
+        assert sorted(f.result(timeout=3.0) for f in futs) == [0, 1]
+
+    cr_lock = threading.Lock()
+    cr_active = 0
+    cr_peak = 0
+
+    def crossref_cap_worker() -> None:
+        nonlocal cr_active, cr_peak
+        with coord.slot("api.crossref.org"):
+            with cr_lock:
+                cr_active += 1
+                cr_peak = max(cr_peak, cr_active)
+            time.sleep(0.02)
+            with cr_lock:
+                cr_active -= 1
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for fut in [pool.submit(crossref_cap_worker) for _ in range(4)]:
+            fut.result(timeout=3.0)
+    assert cr_peak == 2
+
+    # Prove 4-slot hosts (e.g. api.datacite.org) allow >= 3 threads simultaneously
+    dc_barrier = threading.Barrier(3, timeout=2.0)
+
+    def parallel_worker() -> int:
+        with coord.slot("api.datacite.org"):
+            return dc_barrier.wait()
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futs = [pool.submit(parallel_worker) for _ in range(3)]
+        arrivals = [f.result(timeout=3.0) for f in futs]
+    assert sorted(arrivals) == [0, 1, 2]
+
+    # Prove export.arxiv.org stays strictly serialized (peak concurrency == 1)
+    state_lock = threading.Lock()
+    active = 0
+    peak_active = 0
+
+    def serial_worker() -> None:
+        nonlocal active, peak_active
+        with coord.slot("export.arxiv.org"):
+            with state_lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            time.sleep(0.02)
+            with state_lock:
+                active -= 1
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futs = [pool.submit(serial_worker) for _ in range(3)]
+        for f in futs:
+            f.result(timeout=3.0)
+    assert peak_active == 1
+
+    # Custom host_concurrency override is respected deterministically
+    custom = SourceCoordinator(host_concurrency={"api.crossref.org": 3, "export.arxiv.org": 2})
+    assert custom.concurrency_for("api.crossref.org") == 3
+    assert custom.concurrency_for("export.arxiv.org") == 2
+    custom_barrier = threading.Barrier(2, timeout=2.0)
+
+    def custom_worker() -> int:
+        with custom.slot("export.arxiv.org"):
+            return custom_barrier.wait()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(custom_worker) for _ in range(2)]
+        assert sorted(f.result(timeout=3.0) for f in futs) == [0, 1]
+
+
+def test_core_registry_circuit_breaker_threshold_and_recovery_pause() -> None:
+    rt = Runtime()
+    for core_host in ("api.crossref.org", "api.datacite.org"):
+        for _ in range(5):
+            rt.source_failed(core_host, "TimeoutError")
+            assert rt.paused_source(core_host) is None
+        before = time.time()
+        rt.source_failed(core_host, "TimeoutError")
+        paused = rt.paused_source(core_host)
+        assert paused is not None
+        remaining = paused[0] - before
+        assert 18.0 <= remaining <= 22.0
+        assert "6 consecutive failures" in paused[1]
+        assert "20s" in paused[1]
+
+    # Non-core hosts keep the 3-failure / 60s breaker
+    for _ in range(2):
+        rt.source_failed("api.example.org", "HTTP 503")
+        assert rt.paused_source("api.example.org") is None
+    before = time.time()
+    rt.source_failed("api.example.org", "HTTP 503")
+    paused_other = rt.paused_source("api.example.org")
+    assert paused_other is not None
+    assert 58.0 <= (paused_other[0] - before) <= 62.0
+    assert "60s" in paused_other[1]
+
+
 @pytest.mark.parametrize(
     "host",
     [
@@ -401,6 +529,83 @@ def test_max_bytes_enforced_in_http_get_and_fetch_text(monkeypatch: pytest.Monke
     with pytest.raises(ApiRequestError, match="size limit"):
         fetch_text("https://public.example.org/huge.txt", max_bytes=512)
 
+    with pytest.raises(ApiRequestError, match="size limit"):
+        fetch_bytes("https://public.example.org/huge.bin", max_bytes=512)
+
+
+def test_fetch_bytes_returns_payload_and_content_type_with_ssrf_and_308(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CITEGUARD_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
+
+    # SSRF and unsupported schemes blocked before any opener call
+    for bad_url in (
+        "http://127.0.0.1/e-print/2612.13684",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.1/archive.tar.gz",
+        "ftp://arxiv.org/e-print/2612.13684",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(ApiRequestError):
+            fetch_bytes(bad_url)
+
+    # Safe HTTP 308 redirect returns raw bytes + Content-Type header
+    binary_payload = b"\x1f\x8b\x08\x00fake-gzip-tar-bytes"
+    visited: list[str] = []
+
+    class _Fake308BytesHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            visited.append(req.full_url)
+            if req.full_url == "https://arxiv.org/e-print/2612.13684":
+                return _FakeResponse(
+                    b"",
+                    url=req.full_url,
+                    status=308,
+                    headers={"Location": "https://export.arxiv.org/e-print/2612.13684"},
+                )
+            if req.full_url == "https://export.arxiv.org/e-print/2612.13684":
+                return _FakeResponse(
+                    binary_payload,
+                    url=req.full_url,
+                    status=200,
+                    headers={"Content-Type": "application/x-eprint-tar"},
+                )
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    opener = urllib.request.build_opener(
+        _Fake308BytesHandler(),
+        http_mod._SafeRedirectHandler(allow_private=False),
+    )
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: opener)
+
+    data, content_type = fetch_bytes("https://arxiv.org/e-print/2612.13684", max_bytes=1024)
+    assert data == binary_payload
+    assert content_type == "application/x-eprint-tar"
+    assert visited == [
+        "https://arxiv.org/e-print/2612.13684",
+        "https://export.arxiv.org/e-print/2612.13684",
+    ]
+
+    # Unsafe 308 redirect to private IP blocked
+    class _FakeUnsafe308BytesHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            return _FakeResponse(
+                b"",
+                url=req.full_url,
+                status=308,
+                headers={"Location": "http://169.254.169.254/latest/meta-data"},
+            )
+
+    unsafe_opener = urllib.request.build_opener(
+        _FakeUnsafe308BytesHandler(),
+        http_mod._SafeRedirectHandler(allow_private=False),
+    )
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: unsafe_opener)
+
+    with pytest.raises(ApiRequestError):
+        fetch_bytes("https://arxiv.org/e-print/2612.13684")
+
 
 def test_http_get_404_and_429_quota_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
@@ -433,6 +638,104 @@ def test_http_get_404_and_429_quota_exhausted(monkeypatch: pytest.MonkeyPatch) -
         assert rt.paused_source("api.example.org") is not None
 
 
+def test_unauthenticated_key_gated_429_pauses_immediately_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SEMANTIC_SCHOLAR_API_KEY", raising=False)
+    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(http_mod.time, "sleep", lambda secs: sleep_calls.append(secs))
+
+    calls = 0
+
+    class _Always429Opener:
+        def open(self, req: urllib.request.Request, timeout: float = 8.0) -> Any:
+            nonlocal calls
+            calls += 1
+            raise _http_error(req.full_url, 429)
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _Always429Opener())
+
+    rt = Runtime(openalex_key="", semantic_scholar_key="")
+    with use_runtime(rt):
+        for host, url in (
+            ("api.semanticscholar.org", "https://api.semanticscholar.org/graph/v1/paper/search?query=test"),
+            ("api.openalex.org", "https://api.openalex.org/works?search=test"),
+        ):
+            calls = 0
+            with pytest.raises(ApiRequestError, match="HTTP 429"):
+                http_get(url, retries=3)
+            assert calls == 1
+            assert sleep_calls == []
+            assert rt.paused_source(host) is not None
+
+
+def test_authenticated_429_caps_retries_and_respects_short_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(http_mod.time, "sleep", lambda secs: sleep_calls.append(secs))
+
+    calls = 0
+    retry_after_header = "1"
+
+    class _RateLimitedOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 8.0) -> Any:
+            nonlocal calls
+            calls += 1
+            raise _http_error(req.full_url, 429, headers={"Retry-After": retry_after_header})
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _RateLimitedOpener())
+
+    # With an API key and Retry-After <= 5s, cap to at most 1 retry (2 attempts total)
+    rt_short = Runtime(semantic_scholar_key="s2-valid")
+    with use_runtime(rt_short):
+        with pytest.raises(ApiRequestError, match="HTTP 429"):
+            http_get("https://api.semanticscholar.org/graph/v1/paper/search?query=test", retries=5)
+        assert calls == 2
+        assert len(sleep_calls) == 1
+        assert rt_short.paused_source("api.semanticscholar.org") is not None
+
+    # With Retry-After > 5s, pause immediately on 1st 429 with zero sleep
+    calls = 0
+    sleep_calls.clear()
+    retry_after_header = "10"
+    rt_long = Runtime(semantic_scholar_key="s2-valid-2")
+    with use_runtime(rt_long):
+        with pytest.raises(ApiRequestError, match="HTTP 429"):
+            http_get("https://api.semanticscholar.org/graph/v1/paper/search?query=test", retries=5)
+        assert calls == 1
+        assert sleep_calls == []
+        assert rt_long.paused_source("api.semanticscholar.org") is not None
+
+
+def test_http_get_retry_short_circuits_when_peer_pauses_host_between_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+    rt = Runtime()
+
+    class _Transient503Opener:
+        def open(self, req: urllib.request.Request, timeout: float = 8.0) -> Any:
+            nonlocal calls
+            calls += 1
+            raise _http_error(req.full_url, 503)
+
+    def fake_sleep(_secs: float) -> None:
+        # Simulate another concurrent worker pausing the host while this thread backs off
+        rt.pause_source("api.example.org", 60.0, "paused by peer worker")
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _Transient503Opener())
+    monkeypatch.setattr(http_mod.time, "sleep", fake_sleep)
+
+    with use_runtime(rt):
+        with pytest.raises(ApiRequestError, match="paused by peer worker"):
+            http_get("https://api.example.org/works", retries=3)
+    # Must abort immediately after sleep without making a 2nd network request
+    assert calls == 1
+
+
 def test_sources_package_exports_and_no_core_dependency() -> None:
     required_exports = [
         "SourceCoordinator",
@@ -444,12 +747,14 @@ def test_sources_package_exports_and_no_core_dependency() -> None:
         "SourceNotFound",
         "private_address_reason",
         "http_get",
+        "fetch_bytes",
         "fetch_text",
         "fetch_crossref_doi",
         "search_crossref_title",
         "fetch_datacite_doi",
         "search_datacite_title",
         "search_openalex_title",
+        "fetch_arxiv_batch",
         "fetch_arxiv_metadata",
         "search_arxiv_candidates",
         "arxiv_history_metadata",

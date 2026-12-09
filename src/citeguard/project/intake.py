@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import stat
+import statistics
 import tempfile
 import unicodedata
 import urllib.error
@@ -26,7 +27,6 @@ from citeguard.core.compare.title import normalize_title
 from citeguard.core.loader import inspect_bib
 from citeguard.core.names import same_person, split_authors
 from citeguard.project.latex import (
-    active_tex,
     collect_latex_project,
     extract_cited_keys,
     list_tex_candidates,
@@ -45,10 +45,23 @@ _ARXIV_RE = re.compile(
 )
 _URL_RE = re.compile(r'https?://[^\s<>"{}]+', re.I)
 _HEADING_RE = re.compile(r"(?im)^\s*(?:\d+[.\s]+)?(?:references|bibliography|参考文献)\s*$")
-_SECTION_END_RE = re.compile(
-    r"(?m)^[ \t]*(?:(?i:appendix|appendices|supplementary materials?|附录)"
-    r"(?:[ \t]+[^\n]+)?|[A-Z][.]?[ \t]+[A-Z][^,\n]{2,}|In this supplementary[^\n]*)[ \t]*$"
+_POST_REF_HEADING_WORDS = (
+    r"appendix|appendices|"
+    r"supplementary[ \t]+(?:materials?|information|tables?|figures?|fig\.?|methods?|notes?|text|data)|"
+    r"supporting[ \t]+(?:information|materials?|tables?|figures?)|"
+    r"extended[ \t]+data(?:[ \t]+(?:tables?|figures?|fig\.?))?|"
+    r"附录"
 )
+_SECTION_END_RE = re.compile(
+    r"(?m)^[ \t]*(?:"
+    r"(?:(?:[A-Z]\d*|\d+)(?:\.\d+)*\.?[ \t]+)?"
+    r"(?i:" + _POST_REF_HEADING_WORDS + r")"
+    r"(?:[ \t:.—–-][^\n]*)?"
+    r"|[A-Z][.]?[ \t]+[A-Z][^,\n]{2,}"
+    r"|In this supplementary[^\n]*"
+    r")[ \t]*$"
+)
+_ALPHA_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]{2,}|[\u4e00-\u9fff]{2,}")
 _APA_PERSON_RE = re.compile(
     r"(?:^|[,;&]\s*|\band\s+)([\w’\' ¸´-]+),\s*((?:[A-Z]\.(?:[A-Za-z]\.)*(?:-[A-Za-z]\.)?\s*)+)"
 )
@@ -304,7 +317,11 @@ def _reference_parts(raw: str) -> tuple[str, str, str, str]:
 
 
 def _looks_like_reference_line(line: str) -> bool:
-    if re.match(r"(?:appendix|appendices|supplementary|附录)\b", line, re.I):
+    if re.match(
+        r"(?:(?:[A-Z]\d*|\d+)(?:\.\d+)*\.?\s+)?(?:" + _POST_REF_HEADING_WORDS + r"|supplementary)\b",
+        line,
+        re.I,
+    ):
         return False
     _, prefix, rest, _ = _reference_parts(line)
     return bool(prefix and rest and _literal_authors(prefix))
@@ -454,8 +471,11 @@ def split_references(text: str) -> list[str]:
     text = text.strip()
     if not text:
         return []
-    numbering = r"\[\d+\]" if re.match(r"\[\d+\]", text) else r"\d{1,3}[.)]"
-    starts = list(re.finditer(r"(?m)^[ \t]*(?:" + numbering + r")[ \t]+", text))
+    bracket_starts = list(re.finditer(r"(?m)^[ \t]*\[\d+\][ \t]+", text))
+    if re.match(r"\[\d+\]", text) or len(bracket_starts) >= 2:
+        starts = bracket_starts
+    else:
+        starts = list(re.finditer(r"(?m)^[ \t]*\d{1,3}[.)][ \t]+", text))
     if starts:
         return [
             text[m.start() : starts[i + 1].start() if i + 1 < len(starts) else len(text)].strip()
@@ -505,14 +525,14 @@ _TITLE_VENUE_SPLIT_RE = re.compile(
 
 def literal_fields(raw: str, index: int) -> dict[str, Any]:
     dois = _literal_dois(raw)
-    quoted = re.search(r'[“"]([^”"]{4,})[”"]', raw)
+    quoted = re.search(r'(?<!\\)[“"]([^”"]{4,})(?<!\\)[”"]', raw)
     text, prefix, rest, explicit_date = _reference_parts(raw)
     if quoted and re.match(r"\s*:", raw[quoted.end() :]):
         quoted = None
     leading_year = re.match(r"^((?:19|20)\d{2}[a-z]?)\.\s+", rest)
     rest = re.sub(r"^(?:19|20)\d{2}[a-z]?\.\s+", "", rest)
     title = (
-        quoted.group(1).strip()
+        quoted.group(1).strip().rstrip("., ")
         if quoted
         else _TITLE_VENUE_SPLIT_RE.split(rest, maxsplit=1)[0].strip().rstrip(".")
     )
@@ -607,6 +627,181 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
     return entry
 
 
+def _truncate_post_reference_section(section: str) -> str:
+    """Stop reference extraction at the first post-reference top-level heading."""
+    end = next(
+        (
+            match
+            for match in _SECTION_END_RE.finditer(section)
+            if not section[: match.start()].rstrip().endswith((",", " and"))
+            and not _looks_like_reference_line(match.group())
+        ),
+        None,
+    )
+    return section[: end.start()] if end else section
+
+
+def _is_fragmented_pdf_section(section: str) -> bool:
+    """Detect word-per-line PDF extraction where median non-empty line length is < 18 chars."""
+    non_empty = [line.strip() for line in section.splitlines() if line.strip()]
+    if len(non_empty) < 12:
+        return False
+    return float(statistics.median(len(line) for line in non_empty)) < 18.0
+
+
+def _append_fragment(buf: list[str], piece: str) -> None:
+    if not buf:
+        buf.append(piece)
+        return
+    prev = buf[-1]
+    if prev.endswith("-") and len(prev) >= 2 and prev[-2].isalpha() and piece and piece[0].islower():
+        buf[-1] = prev[:-1] + piece
+    else:
+        buf.append(piece)
+
+
+def _rejoin_fragmented_pdf_lines(section: str) -> str:
+    """Join consecutive short non-entry lines in fragmented word-per-line PDF extractions."""
+    raw_lines = section.splitlines()
+    non_empty = [ln.strip() for ln in raw_lines if ln.strip()]
+    num_start_re = re.compile(r"^(?:\[\d{1,4}\]|\d{1,3}[.)])(?:\s+|$)")
+    heading_start_re = re.compile(
+        r"^(?:(?:[A-Z]\d*|\d+)(?:\.\d+)*\.?\s+)?(?:appendix|appendices|supplementary|supporting|extended\s+data|附录)\b",
+        re.I,
+    )
+    apa_start_re = re.compile(r"^[A-ZÀ-ÖØ-Þ][\w’' -]+,\s+[A-Z]\.")
+    has_numbered = sum(1 for ln in non_empty if num_start_re.match(ln)) >= 2
+
+    out: list[str] = []
+    current: list[str] = []
+
+    def flush() -> None:
+        if current:
+            out.append(" ".join(current).strip())
+            current.clear()
+
+    blank_run = 0
+    for raw in raw_lines:
+        s = raw.strip()
+        if not s:
+            blank_run += 1
+            if not has_numbered and blank_run >= 2 and current:
+                joined = " ".join(current)
+                if len(joined) >= 35 or re.search(r"(?:19|20)\d{2}\b", joined):
+                    flush()
+            continue
+        blank_run = 0
+
+        if heading_start_re.match(s):
+            flush()
+            current.append(s)
+            continue
+
+        if has_numbered and num_start_re.match(s):
+            flush()
+            current.append(s)
+            continue
+
+        if not has_numbered and current and apa_start_re.match(s):
+            joined = " ".join(current)
+            if re.search(r"(?:19|20)\d{2}[a-z]?[.)]|\.\s*$", joined) and len(joined) >= 30:
+                flush()
+                current.append(s)
+                continue
+
+        _append_fragment(current, s)
+
+    flush()
+    return "\n\n".join(out)
+
+
+def _is_degenerate_pdf_entry(entry: dict[str, Any]) -> bool:
+    """Return True if a PDF-extracted entry is a non-reference garbage/table fragment."""
+    if entry.get("doi") or entry.get("eprint") or entry.get("url"):
+        return False
+    raw_text = str(entry.get("_raw_reference") or "").strip()
+    if len(raw_text) < 25:
+        return True
+    text_for_words = f"{entry.get('title') or ''} {entry.get('author') or ''}"
+    if len(_ALPHA_WORD_RE.findall(text_for_words)) < 3:
+        return True
+    return False
+
+
+def _filter_pdf_entries(
+    entries: list[dict[str, Any]],
+    notes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Filter degenerate PDF fragments, renumber surviving entries, and update EXTRACTION_REVIEW."""
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for entry in entries:
+        if _is_degenerate_pdf_entry(entry):
+            dropped += 1
+            continue
+        kept.append(entry)
+
+    for idx, entry in enumerate(kept, 1):
+        new_id = f"ref-{idx:03d}"
+        entry["ID"] = new_id
+        if isinstance(entry.get("_declared_fields"), dict):
+            entry["_declared_fields"]["ID"] = new_id
+
+    if dropped > 0:
+        msg = (
+            f"PDF references extracted statically (filtered {dropped} non-reference/degenerate fragments); "
+            "verify boundaries and field accuracy against the paper"
+        )
+        updated = False
+        for note in notes:
+            if note.get("code") == "EXTRACTION_REVIEW":
+                note["message"] = msg
+                updated = True
+                break
+        if not updated:
+            notes.append(_diag("EXTRACTION_REVIEW", msg, "warning"))
+    return kept
+
+
+def _extract_reference_section_from_text(
+    text: str,
+    *,
+    all_anchors: list[tuple[int, float]] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    heading = _HEADING_RE.search(text)
+    if not heading:
+        return (
+            "",
+            [_diag("REFERENCE_SECTION_NOT_FOUND", "No References/Bibliography heading found in PDF")],
+        )
+
+    section = _truncate_post_reference_section(text[heading.end() :])
+    if _is_fragmented_pdf_section(section):
+        section = _rejoin_fragmented_pdf_lines(section)
+        section = _truncate_post_reference_section(section)
+    elif all_anchors:
+        section = _hanging_reference_breaks(
+            section,
+            [
+                (pos - heading.end(), x)
+                for pos, x in all_anchors
+                if heading.end() <= pos < heading.end() + len(section)
+            ],
+        )
+
+    notes = [
+        _diag(
+            "EXTRACTION_REVIEW",
+            "PDF references extracted statically; verify boundaries and field accuracy against the paper",
+            "warning",
+        )
+    ]
+    if len(section) > MAX_TEXT_CHARS:
+        section = section[:MAX_TEXT_CHARS]
+        notes.append(_diag("TEXT_TRUNCATED", "Extracted reference text truncated at limit", "warning"))
+    return section.strip(), notes
+
+
 def _extract_pdf_references(data: bytes) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     try:
         from pypdf import PdfReader
@@ -668,45 +863,8 @@ def _extract_pdf_references(data: bytes) -> tuple[str, list[dict[str, Any]], lis
     if len(text.strip()) < 30:
         raise ValueError("PDF has insufficient extractable text (scanned PDFs require OCR)")
 
-    heading = _HEADING_RE.search(text)
-    if not heading:
-        return (
-            "",
-            pages,
-            [_diag("REFERENCE_SECTION_NOT_FOUND", "No References/Bibliography heading found in PDF")],
-        )
-
-    section = text[heading.end() :]
-    end = next(
-        (
-            match
-            for match in _SECTION_END_RE.finditer(section)
-            if not section[: match.start()].rstrip().endswith((",", " and"))
-            and not _looks_like_reference_line(match.group())
-        ),
-        None,
-    )
-    if end:
-        section = section[: end.start()]
-    section = _hanging_reference_breaks(
-        section,
-        [
-            (pos - heading.end(), x)
-            for pos, x in all_anchors
-            if heading.end() <= pos < heading.end() + len(section)
-        ],
-    )
-    notes = [
-        _diag(
-            "EXTRACTION_REVIEW",
-            "PDF references extracted statically; verify boundaries and field accuracy against the paper",
-            "warning",
-        )
-    ]
-    if len(section) > MAX_TEXT_CHARS:
-        section = section[:MAX_TEXT_CHARS]
-        notes.append(_diag("TEXT_TRUNCATED", "Extracted reference text truncated at limit", "warning"))
-    return section.strip(), pages, notes
+    section, notes = _extract_reference_section_from_text(text, all_anchors=all_anchors)
+    return section, pages, notes
 
 
 # ── Optional pure-Python HTTP LLM grounded extraction ────────────────────────
@@ -991,32 +1149,37 @@ def _preview_bib_text(text: str, filename: str) -> dict[str, Any]:
     }
 
 
+def _preview_bbl_text(text: str, filename: str) -> dict[str, Any]:
+    from citeguard.project.bbl import inspect_bbl
+
+    parsed = inspect_bbl(text, is_text=True, source_file=filename)
+    entries = list(parsed.entries)
+    diagnostics = [dict(d) for d in parsed.diagnostics]
+    for entry in entries:
+        entry["_source_file"] = filename
+    return {
+        "filename": filename,
+        "format": "bbl",
+        "entries": entries,
+        "diagnostics": diagnostics,
+        "tex_files": [],
+        "selected_main": "",
+        "extraction_review_required": False,
+        "raw_bib": None,
+    }
+
+
 def _preview_tex_text(text: str, filename: str) -> dict[str, Any]:
-    cleaned = active_tex(text)
+    from citeguard.project.bbl import parse_bbl
+
     entries: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
-    # Check for inline \bibitem entries
-    bibitems = list(_BIBITEM_RE.finditer(cleaned))
-    if bibitems:
-        end_bib = re.search(r"\\end\s*\{thebibliography\}", cleaned)
-        limit = end_bib.start() if end_bib else len(cleaned)
-        for idx, match in enumerate(bibitems):
-            key = match.group(1).strip()
-            next_start = bibitems[idx + 1].start() if idx + 1 < len(bibitems) else limit
-            raw_body = re.sub(r"\s+", " ", cleaned[match.end() : next_start]).strip()
-            entry = literal_fields(raw_body, idx + 1)
-            if key:
-                entry["ID"] = key
+    # Check for inline \bibitem entries via native .bbl parser
+    if "\\bibitem" in text or "\\begin{thebibliography}" in text:
+        entries = parse_bbl(text, source_file=filename)
+        for entry in entries:
             entry["_source_file"] = filename
-            entries.append(entry)
-        diagnostics.append(
-            _diag(
-                "EXTRACTION_REVIEW",
-                "Inline \\bibitem entries extracted from .tex; review fields before auditing",
-                "warning",
-            )
-        )
-    else:
+    if not entries:
         cited = extract_cited_keys(text, file=filename)
         diagnostics.append(
             _diag(
@@ -1032,18 +1195,24 @@ def _preview_tex_text(text: str, filename: str) -> dict[str, Any]:
         "diagnostics": diagnostics,
         "tex_files": [filename],
         "selected_main": filename,
-        "extraction_review_required": bool(entries),
+        "extraction_review_required": False,
         "raw_bib": None,
     }
 
 
 def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
-    """Parse uploaded or pasted input (.zip, .bib, .tex, .pdf, .txt) into preview entries.
+    """Parse uploaded or pasted input (.zip, .bib, .bbl, .tex, .pdf, .txt, or arxiv_id) into preview entries.
 
     Returns the locked preview schema defined in docs/architecture.md Section 5.
     """
     if not isinstance(payload, dict):
         raise ValueError("Preview payload must be a JSON object")
+
+    arxiv_spec = payload.get("arxiv_id")
+    if isinstance(arxiv_spec, str) and arxiv_spec.strip():
+        from citeguard.project.arxiv_source import fetch_arxiv_paper
+
+        return fetch_arxiv_paper(arxiv_spec.strip())
 
     filename = Path(str(payload.get("filename") or "references.txt")).name
     fmt_hint = str(payload.get("format") or "").strip().lower()
@@ -1072,6 +1241,7 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
                 notes.extend(llm_notes)
             else:
                 entries = [literal_fields(raw, i + 1) for i, raw in enumerate(blocks)]
+            entries = _filter_pdf_entries(entries, notes)
             for entry in entries:
                 entry["_source_file"] = filename
                 frag = " ".join(entry.get("_raw_reference", "").split())[:60]
@@ -1095,12 +1265,36 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("content must be a string")
         text = raw_content.lstrip("\ufeff")
 
-    if len(text) > MAX_TEXT_CHARS:
-        raise ValueError(f"Input text exceeds {MAX_TEXT_CHARS} characters")
+    is_structured_bbl = (
+        fmt_hint == "bbl"
+        or suffix == ".bbl"
+        or (
+            fmt_hint not in {"bib", "tex", "txt"}
+            and (
+                "\\begin{thebibliography}" in text
+                or "\\endentry" in text
+                or bool(_BIBITEM_RE.search(text))
+            )
+        )
+    )
+    is_structured_bib = (
+        fmt_hint == "bib"
+        or suffix == ".bib"
+        or (
+            fmt_hint not in {"bbl", "tex", "txt"}
+            and not is_structured_bbl
+            and bool(_BIBTEX_SNIPPET_RE.search(text))
+        )
+    )
 
-    if fmt_hint == "bib" or suffix == ".bib" or (
-        fmt_hint not in {"tex", "txt"} and _BIBTEX_SNIPPET_RE.search(text)
-    ):
+    text_limit = 500_000 if (is_structured_bib or is_structured_bbl) else MAX_TEXT_CHARS
+    if len(text) > text_limit:
+        raise ValueError(f"Input text exceeds {text_limit} characters")
+
+    if is_structured_bbl:
+        return _preview_bbl_text(text, filename)
+
+    if is_structured_bib:
         return _preview_bib_text(text, filename)
 
     if fmt_hint == "tex" or suffix == ".tex":

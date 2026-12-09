@@ -352,6 +352,29 @@ describe("CiteGuard Web Workbench — Pure Logic", () => {
     assert.equal(zhTrue.sourceValue, "已撤稿");
     assert.equal(enTrue.sourceValue, "Retracted");
   });
+
+  it("maps preview source_kind (arxiv_bib, arxiv_bbl, arxiv_pdf) and bilingual arXiv quick-import labels cleanly", () => {
+    const bibZh = ui.sourceKindInfo("arxiv_bib", "zh");
+    assert.deepEqual(bibZh, { kind: "arxiv_bib", label: "arXiv 源码 .bib", tone: "source" });
+    const bblZh = ui.sourceKindInfo("arxiv_bbl", "zh");
+    assert.deepEqual(bblZh, { kind: "arxiv_bbl", label: "arXiv 源码 .bbl", tone: "source" });
+    const pdfZh = ui.sourceKindInfo("arxiv_pdf", "zh");
+    assert.deepEqual(pdfZh, { kind: "arxiv_pdf", label: "arXiv PDF 回退", tone: "fallback" });
+
+    const bibEn = ui.sourceKindInfo("arxiv_bib", "en");
+    assert.deepEqual(bibEn, { kind: "arxiv_bib", label: "arXiv Source .bib", tone: "source" });
+    const bblEn = ui.sourceKindInfo("arxiv_bbl", "en");
+    assert.deepEqual(bblEn, { kind: "arxiv_bbl", label: "arXiv Source .bbl", tone: "source" });
+    const pdfEn = ui.sourceKindInfo("arxiv_pdf", "en");
+    assert.deepEqual(pdfEn, { kind: "arxiv_pdf", label: "arXiv PDF Fallback", tone: "fallback" });
+
+    assert.equal(ui.sourceKindInfo("", "zh"), null);
+    assert.equal(ui.sourceKindInfo("unknown_kind", "en"), null);
+    assert.equal(ui.getText("arxiv.title", "zh"), "arXiv 论文直查");
+    assert.equal(ui.getText("arxiv.title", "en"), "Fetch by arXiv ID");
+    assert.equal(ui.getText("arxiv.fetch", "zh"), "拉取并预览");
+    assert.equal(ui.getText("arxiv.fetch", "en"), "Fetch & Preview");
+  });
 });
 
 describe("CiteGuard Web Workbench — HTML & CSS Structural Audits", () => {
@@ -374,8 +397,13 @@ describe("CiteGuard Web Workbench — HTML & CSS Structural Audits", () => {
     assert.doesNotMatch(css, /intro-stamp/);
   });
 
-  it("includes ZIP · BIB · PDF · TXT badge, 5 triage cards, single disclaimer, exports, and health check", () => {
-    assert.ok(html.includes("ZIP · BIB · PDF · TXT"), "Missing ZIP · BIB · PDF · TXT format badge");
+  it("includes ZIP · BIB · BBL · PDF · TXT · arXiv badge, arXiv quick import, .bbl accept, 5 triage cards, single disclaimer, exports, and health check", () => {
+    assert.ok(html.includes("ZIP · BIB · BBL · PDF · TXT · arXiv"), "Missing updated format badge");
+    assert.match(html, /id="file-input"[^>]*accept="[^"]*\.bbl/, "file-input must accept .bbl");
+    assert.ok(html.includes('id="arxiv-quick-form"'), "Missing arXiv quick import form");
+    assert.ok(html.includes('id="arxiv-id-input"'), "Missing arXiv ID input");
+    assert.ok(html.includes('id="arxiv-fetch-btn"'), "Missing arXiv fetch button");
+    assert.ok(html.includes('id="preview-source-kind"'), "Missing Step 2 source_kind badge");
     for (const risk of ["high", "medium", "low", "unknown", "none"]) {
       assert.ok(html.includes(`data-risk="${risk}"`), `Missing triage card for risk=${risk}`);
     }
@@ -425,6 +453,7 @@ describe("CiteGuard Web Workbench — HTML & CSS Structural Audits", () => {
     assert.match(mobileCss, /\.preview-table\s+thead\s*\{[^}]*display:\s*none/);
     assert.match(mobileCss, /\.triage-grid\s*\{[^}]*grid-template-columns:\s*1fr/);
     assert.match(mobileCss, /\.toolbar-search-wrap\s*\{[^}]*flex:\s*0\s+0\s+auto/);
+    assert.match(mobileCss, /\.arxiv-input\s*\{[^}]*flex:\s*0\s+0\s+auto/);
     assert.match(css, /\.ref-title\s*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 });

@@ -513,37 +513,59 @@ def test_pdf_glued_venue_suffix_stays_low_while_real_hallucinations_stay_high_me
 
 
 def test_reachable_non_paper_webpage_title_mismatch_is_low_not_medium() -> None:
-    # Hugging Face model card (ref-027/044) & docs page (ref-049/050) reachable via source="webpage"
-    for key, title, url, html_title in (
+    # Reachable standalone product/docs/model pages (webpage & page_metadata) stay low
+    for key, title, url, html_title, source, route in (
         (
             "ref027",
             "Nemotron-3.5-ASR-Streaming-0.6B Model Card",
             "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
             "nvidia/nemotron-3.5-asr-streaming-0.6b · Hugging Face",
+            "webpage",
+            "html_title",
         ),
         (
             "ref049",
             "Pipecat Real-Time Voice Framework Documentation",
             "https://docs.pipecat.ai/guides/supported-services",
             "Supported Services - Pipecat",
+            "webpage",
+            "html_title",
         ),
         (
             "ref053_live",
             "Alibaba Cloud Real-Time Speech Recognition Service",
             "https://www.alibabacloud.com/help/en/isi/developer-reference/overview",
             "Overview - Intelligent Speech Interaction - Alibaba Cloud Documentation Center",
+            "webpage",
+            "html_title",
+        ),
+        (
+            "mcp_page",
+            "Model context protocol",
+            "https://modelcontextprotocol.io",
+            "What is the Model Context Protocol (MCP)?",
+            "page_metadata",
+            "json_ld_article",
+        ),
+        (
+            "aa_page",
+            "Artificial Analysis Speech Reasoning",
+            "https://artificialanalysis.ai/methodology/speech-reasoning",
+            "Speech Reasoning Benchmarking Methodology | Artificial Analysis",
+            "webpage",
+            "html_title",
         ),
     ):
         entry = {"ID": key, "ENTRYTYPE": "misc", "title": title, "url": url}
         api_data = {
-            "source": "webpage",
+            "source": source,
             "title": html_title,
             "authors": [],
             "year": None,
             "url": url,
-            "metadata_route": "html_title",
+            "metadata_route": route,
         }
-        compared = compare_entry(entry, api_data=api_data, source="webpage", match_score=30, lang="en")
+        compared = compare_entry(entry, api_data=api_data, source=source, match_score=30, lang="en")
         risk_en = assess_risk(compared, lang="en")
         risk_zh = assess_risk(compared, lang="zh")
         assert risk_en["level"] == "low"
@@ -551,14 +573,8 @@ def test_reachable_non_paper_webpage_title_mismatch_is_low_not_medium() -> None:
         assert any("html <title>" in r.lower() for r in risk_en["reasons"])
         assert any("网页" in r and "标题" in r for r in risk_zh["reasons"])
 
-    # Non-resource webpage URL OR academic article with journal MUST NOT be weakened
-    for non_resource_entry in (
-        {
-            "ID": "plain_web",
-            "ENTRYTYPE": "misc",
-            "title": "Totally Fabricated Paper Title Here",
-            "url": "https://example.org/papers/123",
-        },
+    # Academic articles (with journal/DOI/arXiv) OR academic DB sources MUST stay medium/high!
+    for academic_entry in (
         {
             "ID": "journal_paper",
             "ENTRYTYPE": "article",
@@ -566,28 +582,88 @@ def test_reachable_non_paper_webpage_title_mismatch_is_low_not_medium() -> None:
             "journal": "Nature",
             "url": "https://www.alibabacloud.com/help/en/some-page",
         },
+        {
+            "ID": "doi_paper",
+            "ENTRYTYPE": "misc",
+            "title": "Totally Fabricated Paper Title Here",
+            "doi": "10.1000/real-doi",
+            "url": "https://modelcontextprotocol.io",
+        },
     ):
         api_data = {
             "source": "webpage",
             "title": "Unrelated Completely Different Subject Matter",
             "authors": [],
             "year": None,
-            "url": non_resource_entry["url"],
+            "url": academic_entry["url"],
             "metadata_route": "html_title",
         }
-        compared = compare_entry(non_resource_entry, api_data=api_data, source="webpage", match_score=10, lang="en")
+        compared = compare_entry(academic_entry, api_data=api_data, source="webpage", match_score=10, lang="en")
         assert assess_risk(compared, lang="en")["level"] == "medium"
 
+    # Academic DB source TITLE_MISMATCH stays medium (title-routed) / high (identifier-routed)
+    for src, trace_src, expected in (
+        ("crossref_title", "crossref_title", "medium"),
+        ("arxiv_title", "arxiv_title", "medium"),
+        ("crossref", "crossref", "high"),
+        ("arxiv", "arxiv", "high"),
+    ):
+        entry = {
+            "ID": f"acad_{src}",
+            "ENTRYTYPE": "misc",
+            "title": "Totally Fabricated Paper Title Here",
+            "url": "https://modelcontextprotocol.io",
+        }
+        api_data = {"source": src, "title": "Completely Different Real Paper", "authors": ["Alice Smith"], "year": "2024"}
+        compared = compare_entry(entry, api_data=api_data, source=src, match_score=20, lang="en")
+        compared["source_trace"] = _trace((trace_src, "found"))
+        assert assess_risk(compared, lang="en")["level"] == expected
 
-def test_help_docs_path_not_found_is_unknown_not_high() -> None:
-    # ref-053: alibabacloud.com/help/... when unreachable/NOT_FOUND -> unknown (not high)
-    res = {
-        "key": "ref053",
-        "status": "NOT_FOUND",
-        "original_fields": {
+
+def test_help_docs_path_and_platform_blurb_journal_not_found_is_unknown() -> None:
+    # ref-053 / qwen_audio_realtime_2026: strong non-paper URL with no DOI/arXiv stays unknown
+    # even when a .bbl/PDF extractor placed a platform blurb in journal!
+    for fields in (
+        {
             "ENTRYTYPE": "misc",
             "title": "Alibaba Cloud Speech Synthesis API Guide",
             "url": "https://www.alibabacloud.com/help/en/isi/getting-started",
+        },
+        {
+            "ENTRYTYPE": "article",
+            "title": "Qwen3-ASR-Flash-Realtime",
+            "journal": "2026. Alibaba Cloud Model Studio",
+            "url": "https://www.alibabacloud.com/help/en/model-studio/qwen-asr",
+        },
+        {
+            "ENTRYTYPE": "article",
+            "title": "Nemotron ASR Model Card",
+            "journal": "Hugging Face",
+            "url": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+        },
+    ):
+        res = {
+            "key": "nonpaper",
+            "status": "NOT_FOUND",
+            "original_fields": fields,
+            "source_trace": _trace(
+                ("crossref_title", "no_match"),
+                ("openalex_title", "no_match"),
+                ("arxiv_title", "no_match"),
+            ),
+        }
+        assert resource_reasons(res, lang="en")
+        assert assess_risk(res, lang="en")["level"] == "unknown"
+
+    # Genuine academic journal article with companion GitHub URL MUST still stay high!
+    fake_article = {
+        "key": "fake_art",
+        "status": "NOT_FOUND",
+        "original_fields": {
+            "ENTRYTYPE": "article",
+            "title": "Hierarchical Retrieval Distillation for Multimodal Reasoning",
+            "journal": "Journal of Example Studies",
+            "url": "https://github.com/org/repo",
         },
         "source_trace": _trace(
             ("crossref_title", "no_match"),
@@ -595,5 +671,239 @@ def test_help_docs_path_not_found_is_unknown_not_high() -> None:
             ("arxiv_title", "no_match"),
         ),
     }
-    assert resource_reasons(res, lang="en")
-    assert assess_risk(res, lang="en")["level"] == "unknown"
+    assert resource_reasons(fake_article, lang="en") == []
+    assert assess_risk(fake_article, lang="en")["level"] == "high"
+
+
+@pytest.mark.parametrize(
+    ("wrong", "declared", "expected_level"),
+    [
+        (1, 3, "medium"),  # 33.3% partial coauthor swap -> medium
+        (2, 5, "medium"),  # 40.0% partial coauthor swap -> medium
+        (2, 4, "medium"),  # 50.0% -> medium
+        (1, 1, "medium"),  # single author wrong -> medium
+        (1, 5, "low"),     # 20.0% < 30% -> low
+        (1, 10, "low"),    # 10.0% consortium slip -> low
+        (2, 12, "low"),    # 16.7% consortium slip -> low
+    ],
+)
+def test_partial_coauthor_swap_threshold_at_30_percent(
+    wrong: int, declared: int, expected_level: str
+) -> None:
+    res = {
+        "key": f"swap_{wrong}_{declared}",
+        "status": "ERROR",
+        "api_data": {"title": "Deep Residual Learning for Image Recognition"},
+        "original_fields": {"title": "Deep Residual Learning for Image Recognition"},
+        "checks": {"title": {"state": "matched"}},
+        "issue_details": [
+            {
+                "code": "AUTHOR_MISMATCH",
+                "severity": "error",
+                "unmatched_count": wrong,
+                "declared_count": declared,
+            }
+        ],
+    }
+    risk_zh = assess_risk(res, lang="zh")
+    risk_en = assess_risk(res, lang="en")
+    assert risk_zh["level"] == expected_level
+    assert risk_en["level"] == expected_level
+    # Sub-50% medium escalations MUST NOT falsely claim "至少半数" / "at least half"
+    if 0.30 <= wrong / declared < 0.50:
+        assert "至少半数" not in " ".join(risk_zh["reasons"])
+        assert "at least half" not in " ".join(risk_en["reasons"]).lower()
+        assert f"{wrong}/{declared}" in " ".join(risk_zh["reasons"])
+        assert f"{wrong}/{declared}" in " ".join(risk_en["reasons"])
+
+
+def test_preprint_arxiv_doi_vs_published_doi_on_same_paper_is_low() -> None:
+    # clear2026: submitted ACM DOI, DataCite matched exact same paper under 10.48550/arXiv.*
+    entry = {
+        "ID": "clear2026",
+        "ENTRYTYPE": "inproceedings",
+        "title": "CLEAR: Scalable Fault Tolerance for Distributed Cloud Systems",
+        "author": "Alice Smith and Bob Jones",
+        "year": "2026",
+        "doi": "10.1145/3600006.3613142",
+    }
+    api_data = {
+        "source": "datacite_title",
+        "title": "CLEAR: Scalable Fault Tolerance for Distributed Cloud Systems",
+        "authors": ["Alice Smith", "Bob Jones"],
+        "year": "2026",
+        "doi": "10.48550/arxiv.2601.12345",
+    }
+    compared = compare_entry(entry, api_data=api_data, source="datacite_title", match_score=100, lang="en")
+    assert any(i["code"] == "DOI_MISMATCH" for i in compared["issue_details"])
+    risk_en = assess_risk(compared, lang="en")
+    risk_zh = assess_risk(compared, lang="zh")
+    assert risk_en["level"] == "low"
+    assert risk_zh["level"] == "low"
+    assert any("10.48550/arXiv" in r for r in risk_en["reasons"])
+
+    # Different publisher DOI (not arXiv preprint DOI) MUST stay medium!
+    other_pub = {**api_data, "doi": "10.1145/9999999.0000001"}
+    other_compared = compare_entry(entry, api_data=other_pub, source="crossref_title", match_score=100, lang="en")
+    assert assess_risk(other_compared, lang="en")["level"] == "medium"
+
+    # Confirmed nonexistent DOI (absent in Crossref + DataCite) MUST still stay high!
+    fake_doi = dict(compared)
+    fake_doi["source_trace"] = _trace(("crossref", "no_match"), ("datacite", "no_match"))
+    assert assess_risk(fake_doi, lang="en")["level"] == "high"
+
+
+def test_classic_print_books_without_doi_are_unknown_not_high() -> None:
+    for kind, key, title, year in (
+        ("book", "raiffa1982art", "The Art and Science of Negotiation", "1982"),
+        ("book", "lax1986manager", "The Manager as Negotiator", "1986"),
+        ("inbook", "chap1985", "Classic Chapter Without Digital Identifier", "1985"),
+        ("booklet", "notes1980", "Lecture Booklet on Optimization Theory", "1980"),
+        ("manual", "man1988", "UNIX Programmer Reference Manual", "1988"),
+    ):
+        res = {
+            "key": key,
+            "status": "NOT_FOUND",
+            "original_fields": {"ENTRYTYPE": kind, "title": title, "year": year},
+            "source_trace": _trace(
+                ("crossref_title", "no_match"),
+                ("openalex_title", "no_match"),
+                ("arxiv_title", "no_match"),
+            ),
+        }
+        risk_zh = assess_risk(res, lang="zh")
+        risk_en = assess_risk(res, lang="en")
+        assert risk_zh["level"] == "unknown"
+        assert risk_en["level"] == "unknown"
+
+    # A @book WITH a fake DOI absent in Crossref+DataCite MUST still stay high!
+    fake_book = {
+        "key": "fake_book",
+        "status": "NOT_FOUND",
+        "original_fields": {"ENTRYTYPE": "book", "title": "Fabricated Book With Fake DOI", "doi": "10.1000/fake-book"},
+        "source_trace": _trace(
+            ("crossref", "no_match"),
+            ("datacite", "no_match"),
+            ("crossref_title", "no_match"),
+            ("openalex_title", "no_match"),
+            ("arxiv_title", "no_match"),
+        ),
+    }
+    assert assess_risk(fake_book, lang="en")["level"] == "high"
+
+
+def test_zenodo_single_uploader_and_hf_doi_triage() -> None:
+    # Zenodo deposit with 1 uploader who matches one of the BibTeX authors -> low (not medium)
+    zen_entry = {
+        "ID": "zen1",
+        "ENTRYTYPE": "misc",
+        "title": "Artifact Dataset for Distributed Systems Evaluation",
+        "author": "Alice Smith and Bob Jones and Carol Lee and Dan Park",
+        "year": "2025",
+    }
+    zen_api = {
+        "source": "datacite_title",
+        "title": "Artifact Dataset for Distributed Systems Evaluation",
+        "authors": ["Alice Smith"],
+        "year": "2025",
+        "doi": "10.5281/zenodo.1234567",
+    }
+    zen_res = compare_entry(zen_entry, api_data=zen_api, source="datacite_title", match_score=100, lang="en")
+    assert assess_risk(zen_res, lang="en")["level"] == "low"
+    assert assess_risk(zen_res, lang="zh")["level"] == "low"
+
+    # Zenodo with 1 uploader who does NOT match any BibTeX author -> MUST stay medium!
+    zen_wrong = {**zen_api, "authors": ["Completely Unrelated Uploader"]}
+    zen_wrong_res = compare_entry(zen_entry, api_data=zen_wrong, source="datacite_title", match_score=100, lang="en")
+    assert assess_risk(zen_wrong_res, lang="en")["level"] == "medium"
+
+    # Hugging Face DOI (10.57967/hf/*): minor suffix difference (-v3) stays low (not medium)
+    hf_entry = {
+        "ID": "hf_model",
+        "ENTRYTYPE": "misc",
+        "title": "DeepSeek Model Weights for Reasoning",
+        "author": "{DeepSeek Team}",
+        "year": "2025",
+    }
+    hf_api = {
+        "source": "datacite_title",
+        "title": "deepseek-ai/DeepSeek-Model-v3",
+        "authors": ["DeepSeek"],
+        "year": "2025",
+        "doi": "10.57967/hf/4242",
+    }
+    hf_res = compare_entry(hf_entry, api_data=hf_api, source="datacite_title", match_score=55, lang="en")
+    assert resource_reasons(hf_res, lang="en")
+    assert assess_risk(hf_res, lang="en")["level"] == "low"
+    assert assess_risk(hf_res, lang="zh")["level"] == "low"
+
+    # Unfound entry carrying a 10.57967/hf/* DOI (no confirmed DOI absence) -> unknown (not high)
+    hf_unfound = {
+        "key": "hf_nf",
+        "status": "NOT_FOUND",
+        "original_fields": {
+            "ENTRYTYPE": "misc",
+            "title": "Some Hugging Face Model Card",
+            "doi": "10.57967/hf/9999",
+        },
+        "source_trace": _trace(
+            ("crossref_title", "no_match"),
+            ("openalex_title", "no_match"),
+            ("arxiv_title", "no_match"),
+        ),
+    }
+    assert resource_reasons(hf_unfound, lang="en")
+    assert assess_risk(hf_unfound, lang="en")["level"] == "unknown"
+
+
+def test_primary_registry_quorum_guard_on_unverified_entries() -> None:
+    # ransac / candor2023: UNVERIFIED where Crossref + OpenAlex BOTH failed while 3 specialized
+    # sources (datacite, arxiv, openreview) returned no_match -> MUST stay unknown (not high)!
+    unverified_no_primary = {
+        "key": "ransac",
+        "status": "UNVERIFIED",
+        "original_fields": {
+            "ENTRYTYPE": "article",
+            "title": "Random sample consensus: A paradigm for model fitting",
+            "journal": "Communications of the ACM",
+            "year": "1981",
+        },
+        "source_trace": _trace(
+            ("crossref_title", "failed"),
+            ("openalex_title", "failed"),
+            ("datacite_title", "no_match"),
+            ("arxiv_title", "no_match"),
+            ("openreview_title", "no_match"),
+        ),
+    }
+    risk_zh = assess_risk(unverified_no_primary, lang="zh")
+    risk_en = assess_risk(unverified_no_primary, lang="en")
+    assert risk_zh["level"] == "unknown"
+    assert risk_en["level"] == "unknown"
+    assert any("Crossref/OpenAlex" in r for r in risk_zh["reasons"])
+    assert any("Crossref/OpenAlex" in r for r in risk_en["reasons"])
+
+    # When Crossref (or OpenAlex) DID complete with no_match alongside 2 others -> MUST escalate to high!
+    for primary_src in ("crossref_title", "openalex_title"):
+        unverified_with_primary = {
+            **unverified_no_primary,
+            "source_trace": _trace(
+                (primary_src, "no_match"),
+                ("datacite_title", "no_match"),
+                ("arxiv_title", "no_match"),
+                ("openreview_title", "failed"),
+            ),
+        }
+        assert assess_risk(unverified_with_primary, lang="en")["level"] == "high"
+
+    # When status == NOT_FOUND (all queried sources succeeded without error) -> stays high!
+    not_found = {
+        **unverified_no_primary,
+        "status": "NOT_FOUND",
+        "source_trace": _trace(
+            ("datacite_title", "no_match"),
+            ("arxiv_title", "no_match"),
+            ("openreview_title", "no_match"),
+        ),
+    }
+    assert assess_risk(not_found, lang="en")["level"] == "high"

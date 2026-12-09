@@ -243,7 +243,7 @@ def fetch_crossref_doi(doi: str) -> dict[str, Any] | None:
     if not normalized:
         return None
     doi_encoded = urllib.parse.quote(normalized, safe="")
-    data = http_get(f"{CR_URL}{doi_encoded}")
+    data = http_get(f"{CR_URL}{doi_encoded}", timeout=12.0)
     if data is None:
         return None
     if not isinstance(data, dict) or data.get("status") != "ok" or not isinstance(data.get("message"), dict):
@@ -260,6 +260,7 @@ def search_crossref_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
     data = http_get(
         CR_URL.rstrip("/"),
         params={"query.bibliographic": cleaned, "rows": count},
+        timeout=15.0,
     )
     if not isinstance(data, dict):
         raise ApiRequestError("Crossref returned no usable search response")

@@ -370,7 +370,12 @@ def _select_entry_point(
         return bib_files[0].resolve()
     if len(bib_files) > 1:
         raise ValueError("Multiple .bib files found and no .tex file present; specify a file explicitly")
-    raise ValueError("No .tex or .bib files found in project directory")
+    bbl_files = sorted(resolved.glob("*.bbl"))
+    if len(bbl_files) == 1:
+        return bbl_files[0].resolve()
+    if len(bbl_files) > 1:
+        raise ValueError("Multiple .bbl files found and no .tex file present; specify a file explicitly")
+    raise ValueError("No .tex, .bib, or .bbl files found in project directory")
 
 
 def _walk_tex_project(
@@ -473,14 +478,18 @@ def collect_latex_project(
     target = Path(path)
     selected = _select_entry_point(target, main=main, upload_root=upload_root)
     suffix = selected.suffix.lower()
-    if suffix not in {".tex", ".bib"}:
-        raise ValueError(f"Unsupported project entry file: {selected.name} (expected .tex or .bib)")
+    if suffix not in {".tex", ".bib", ".bbl"}:
+        raise ValueError(
+            f"Unsupported project entry file: {selected.name} (expected .tex, .bib, or .bbl)"
+        )
 
     diagnostics: list[dict[str, Any]] = []
     tex_paths: list[Path] = []
     bib_paths: list[Path] = []
+    bbl_paths: list[Path] = []
     citations: dict[str, list[dict[str, Any]]] | None = None
     main_tex_str = ""
+    source_format = "bib"
 
     if suffix == ".tex":
         main_tex_str = str(selected)
@@ -488,24 +497,19 @@ def collect_latex_project(
             selected, upload_root=upload_root
         )
         diagnostics.extend(walk_diags)
-        if not bib_paths:
-            diagnostics.append(
-                {
-                    "code": "MISSING_BIB",
-                    "file": str(selected),
-                    "message": t("diag.MISSING_BIB", lang="zh", path=str(selected)),
-                    "severity": "error",
-                }
-            )
+    elif suffix == ".bbl":
+        bbl_paths = [selected]
+        source_format = "bbl"
     else:
         bib_paths = [selected]
 
     all_entries: list[dict[str, Any]] = []
     raw_bib_parts: list[str] = []
+    missing_bib_diags: list[dict[str, Any]] = []
 
     for bib_path in bib_paths:
         if not bib_path.is_file():
-            diagnostics.append(
+            missing_bib_diags.append(
                 {
                     "code": "MISSING_BIB",
                     "file": str(bib_path),
@@ -529,6 +533,67 @@ def collect_latex_project(
                     "severity": "error",
                 }
             )
+
+    # Automatic .bbl fallback when a LaTeX project has no readable .bib entries
+    if suffix == ".tex" and not all_entries:
+        candidate_bbls: list[Path] = []
+        same_stem = selected.with_suffix(".bbl")
+        if same_stem.is_file():
+            _check_containment(same_stem, upload_root)
+            candidate_bbls.append(same_stem.resolve())
+        for found_bbl in sorted(selected.parent.rglob("*.bbl")):
+            resolved_bbl = found_bbl.resolve()
+            if upload_root is not None and not resolved_bbl.is_relative_to(upload_root.resolve()):
+                continue
+            if resolved_bbl not in candidate_bbls:
+                candidate_bbls.append(resolved_bbl)
+        if candidate_bbls:
+            bbl_paths = candidate_bbls
+            source_format = "bbl"
+        else:
+            # Also check inline \begin{thebibliography} inside visited .tex files
+            from citeguard.project.bbl import parse_bbl
+
+            for tp in tex_paths:
+                t_raw = _read_tex_text(tp)
+                if "\\begin{thebibliography}" in t_raw or "\\bibitem" in t_raw:
+                    inline_entries = parse_bbl(t_raw, source_file=str(tp))
+                    if inline_entries:
+                        all_entries.extend(inline_entries)
+                        source_format = "bbl"
+            if not all_entries:
+                if missing_bib_diags:
+                    diagnostics.extend(missing_bib_diags)
+                elif not bib_paths:
+                    diagnostics.append(
+                        {
+                            "code": "MISSING_BIB",
+                            "file": str(selected),
+                            "message": t("diag.MISSING_BIB", lang="zh", path=str(selected)),
+                            "severity": "error",
+                        }
+                    )
+    elif missing_bib_diags:
+        diagnostics.extend(missing_bib_diags)
+
+    if bbl_paths:
+        from citeguard.project.bbl import inspect_bbl
+
+        for bbl_path in bbl_paths:
+            try:
+                parsed_bbl = inspect_bbl(bbl_path)
+                all_entries.extend(parsed_bbl.entries)
+                if not parsed_bbl.entries:
+                    diagnostics.extend(parsed_bbl.diagnostics)
+            except (OSError, UnicodeError) as exc:
+                diagnostics.append(
+                    {
+                        "code": "PARSE_ERROR",
+                        "file": str(bbl_path),
+                        "message": t("diag.PARSE_ERROR", lang="zh", detail=str(exc)),
+                        "severity": "error",
+                    }
+                )
 
     # Detect duplicate citation keys across collected .bib files
     key_counts = Counter(entry.get("ID", "") for entry in all_entries if entry.get("ID"))
@@ -614,6 +679,8 @@ def collect_latex_project(
         "main_tex": main_tex_str,
         "tex_files": [str(p) for p in tex_paths],
         "bib_files": [str(p) for p in bib_paths],
+        "bbl_files": [str(p) for p in bbl_paths],
+        "source_format": source_format,
         "cited_keys": cited_keys,
         "uncited_keys": uncited_keys,
         "missing_keys": missing_keys,

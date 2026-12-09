@@ -26,6 +26,18 @@ T = TypeVar("T")
 FAILURE_BREAKER_THRESHOLD: int = 3
 FAILURE_BREAKER_PAUSE: float = 60.0
 
+CORE_REGISTRY_HOSTS: frozenset[str] = frozenset({"api.crossref.org", "api.datacite.org"})
+CORE_FAILURE_BREAKER_THRESHOLD: int = 6
+CORE_FAILURE_BREAKER_PAUSE: float = 20.0
+
+DEFAULT_HOST_CONCURRENCY: int = 4
+STRICT_SERIAL_HOSTS: frozenset[str] = frozenset(
+    {"export.arxiv.org", "dblp.org", "api.semanticscholar.org"}
+)
+POLITE_HOST_CONCURRENCY: dict[str, int] = {
+    "api.crossref.org": 2,
+}
+
 CACHE_MAX_RECORDS: int = 1000
 CACHE_PRUNE_EVERY: int = 50
 _cache_writes: int = 0
@@ -33,27 +45,49 @@ _cache_prune_lock = threading.Lock()
 
 
 class SourceCoordinator:
-    """Share per-host queues and credential-scoped cooldowns across jobs, never raw secrets."""
+    """Share per-host concurrency slots and credential-scoped cooldowns across jobs, never raw secrets."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        host_concurrency: dict[str, int] | None = None,
+        *,
+        default_concurrency: int = DEFAULT_HOST_CONCURRENCY,
+    ) -> None:
         self._lock = threading.RLock()
-        self._slots: dict[str, threading.RLock] = {}
+        self._default_concurrency = max(1, int(default_concurrency))
+        self._host_concurrency: dict[str, int] = {
+            (k or "").strip().casefold(): max(1, int(v))
+            for k, v in (host_concurrency or {}).items()
+            if (k or "").strip()
+        }
+        self._slots: dict[str, threading.BoundedSemaphore] = {}
         self._pauses: dict[tuple[str, str], tuple[float, str]] = {}
         self._last_request: dict[str, float] = {}
+
+    def concurrency_for(self, host: str) -> int:
+        """Return the configured max concurrent in-flight requests for ``host``."""
+        normalized_host = (host or "").strip().casefold()
+        if normalized_host in self._host_concurrency:
+            return self._host_concurrency[normalized_host]
+        if normalized_host in STRICT_SERIAL_HOSTS:
+            return 1
+        if normalized_host in POLITE_HOST_CONCURRENCY:
+            return POLITE_HOST_CONCURRENCY[normalized_host]
+        return self._default_concurrency
 
     def scope(self, host: str, key: str) -> tuple[str, str]:
         normalized_host = (host or "").strip().casefold()
         key_hash = hashlib.sha256((key or "").encode("utf-8")).hexdigest()
         return (normalized_host, key_hash)
 
-    def slot(self, host: str) -> threading.RLock:
+    def slot(self, host: str) -> threading.BoundedSemaphore:
         normalized_host = (host or "").strip().casefold()
         with self._lock:
-            lock = self._slots.get(normalized_host)
-            if lock is None:
-                lock = threading.RLock()
-                self._slots[normalized_host] = lock
-            return lock
+            sem = self._slots.get(normalized_host)
+            if sem is None:
+                sem = threading.BoundedSemaphore(self.concurrency_for(normalized_host))
+                self._slots[normalized_host] = sem
+            return sem
 
     def paused(self, host: str, key: str) -> tuple[float, str] | None:
         scope = self.scope(host, key)
@@ -169,11 +203,14 @@ class Runtime:
     def source_failed(self, host: str, reason: str) -> None:
         """Record a transient failure and open the circuit breaker after a run of them."""
         normalized = (host or "").strip().casefold()
+        is_core = normalized in CORE_REGISTRY_HOSTS
+        threshold = CORE_FAILURE_BREAKER_THRESHOLD if is_core else FAILURE_BREAKER_THRESHOLD
+        pause_seconds = CORE_FAILURE_BREAKER_PAUSE if is_core else FAILURE_BREAKER_PAUSE
         should_pause = False
         count = 0
         with self._lock:
             count = self.source_failures.get(normalized, 0) + 1
-            if count >= FAILURE_BREAKER_THRESHOLD:
+            if count >= threshold:
                 self.source_failures.pop(normalized, None)
                 should_pause = True
             else:
@@ -181,8 +218,8 @@ class Runtime:
         if should_pause:
             self.pause_source(
                 normalized,
-                FAILURE_BREAKER_PAUSE,
-                f"{reason}; {count} consecutive failures, paused for {int(FAILURE_BREAKER_PAUSE)}s",
+                pause_seconds,
+                f"{reason}; {count} consecutive failures, paused for {int(pause_seconds)}s",
             )
 
     def pause_source(self, host: str, seconds: float, reason: str) -> None:

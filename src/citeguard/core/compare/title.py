@@ -11,9 +11,112 @@ from citeguard.core.names import expand_latex_commands
 _NEGATIONS = frozenset({"not", "no", "non", "without", "never", "cannot", "nor"})
 _TITLE_FILLER = frozenset({"a", "an", "the"})
 
+# Negation prefixes that invert meaning when paired with their exact stem across titles.
+_STRONG_NEG_PREFIXES = ("un", "non", "anti", "dis")
+_IN_FALSE_STEMS = frozenset({"form", "sight", "side", "stead", "state", "store", "stall"})
+_ALPHA_PRIVATIVE_STEM_PREFIXES = (
+    "synchron",
+    "symmetr",
+    "cyclic",
+    "period",
+    "typical",
+    "modal",
+    "thermal",
+    "causal",
+    "biotic",
+    "chromatic",
+    "sexual",
+    "tonal",
+)
+
+# Explicit scientific antonym / regime groups (pairs of opposite word sets).
+_ANTONYM_GROUPS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (frozenset({"zero"}), frozenset({"few", "one", "many", "multi", "multiple"})),
+    (frozenset({"single"}), frozenset({"multi", "multiple", "dual", "many"})),
+    (frozenset({"high"}), frozenset({"low"})),
+    (frozenset({"higher"}), frozenset({"lower"})),
+    (frozenset({"large"}), frozenset({"small"})),
+    (frozenset({"larger"}), frozenset({"smaller"})),
+    (
+        frozenset({"linear"}),
+        frozenset({"quadratic", "cubic", "exponential", "sublinear", "nonlinear", "logarithmic"}),
+    ),
+    (frozenset({"fast"}), frozenset({"slow"})),
+    (frozenset({"faster"}), frozenset({"slower"})),
+    (frozenset({"dense"}), frozenset({"sparse"})),
+    (frozenset({"static"}), frozenset({"dynamic"})),
+    (frozenset({"local"}), frozenset({"global"})),
+    (frozenset({"open"}), frozenset({"closed"})),
+    (frozenset({"public"}), frozenset({"private"})),
+    (
+        frozenset({"prevent", "preventing", "prevented", "prevention"}),
+        frozenset(
+            {
+                "extract",
+                "extracting",
+                "extracted",
+                "extraction",
+                "enable",
+                "enabling",
+                "enabled",
+                "attack",
+                "attacking",
+                "attacked",
+            }
+        ),
+    ),
+    (
+        frozenset({"defend", "defending", "defended", "defense", "defence"}),
+        frozenset({"attack", "attacking", "attacked"}),
+    ),
+    (frozenset({"offline"}), frozenset({"online"})),
+    (frozenset({"exact"}), frozenset({"approximate", "inexact"})),
+    (
+        frozenset({"maximize", "maximizing", "maximized", "maximization"}),
+        frozenset({"minimize", "minimizing", "minimized", "minimization"}),
+    ),
+    (frozenset({"maximum", "max"}), frozenset({"minimum", "min"})),
+    (
+        frozenset({"increase", "increasing", "increased"}),
+        frozenset({"decrease", "decreasing", "decreased", "reduce", "reducing", "reduced"}),
+    ),
+    (frozenset({"positive"}), frozenset({"negative"})),
+    (frozenset({"causal"}), frozenset({"noncausal", "acausal", "bidirectional"})),
+    (frozenset({"forward"}), frozenset({"backward", "reverse"})),
+    (frozenset({"robust"}), frozenset({"fragile", "vulnerable", "brittle"})),
+    (frozenset({"safe"}), frozenset({"unsafe", "dangerous", "harmful"})),
+    (frozenset({"true"}), frozenset({"false"})),
+    (frozenset({"real"}), frozenset({"synthetic", "fake"})),
+    (frozenset({"implicit"}), frozenset({"explicit"})),
+    (frozenset({"supervised"}), frozenset({"unsupervised", "selfsupervised"})),
+    (frozenset({"continuous"}), frozenset({"discrete", "discontinuous"})),
+    (frozenset({"deterministic"}), frozenset({"stochastic", "probabilistic", "nondeterministic"})),
+    (frozenset({"encode", "encoding", "encoded"}), frozenset({"decode", "decoding", "decoded"})),
+    (frozenset({"encrypt", "encrypting", "encrypted"}), frozenset({"decrypt", "decrypting", "decrypted"})),
+)
+
 # Strip thousands-separator commas inside numbers (e.g. "1,000" -> "1000", "1,000,000" -> "1000000").
 _THOUSANDS_COMMA = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _NUMBER_TOKEN = re.compile(r"\d+(?:\.\d+)*")
+
+# Normalize Roman numerals immediately following structural title markers (e.g. "Part I" <-> "Part 1").
+_ROMAN_TO_ARABIC: dict[str, str] = {
+    "i": "1",
+    "ii": "2",
+    "iii": "3",
+    "iv": "4",
+    "v": "5",
+    "vi": "6",
+    "vii": "7",
+    "viii": "8",
+    "ix": "9",
+    "x": "10",
+}
+_STRUCTURAL_ROMAN_RE = re.compile(
+    r"\b(part|vol\.?|volume|paper|section|sec\.?|chapter|chap\.?|phase|stage|study)\s+"
+    r"(x|ix|viii|vii|vi|v|iv|iii|ii|i)\b",
+    re.I,
+)
 
 # Strip URLs, DOIs, and emails before checking for PDF glued-word extraction artifacts.
 _URL_PATTERN = re.compile(r"(?:https?://|www\.)\S+", re.I)
@@ -55,11 +158,22 @@ def strip_thousands_commas(text: str) -> str:
     return _THOUSANDS_COMMA.sub("", text)
 
 
+def _normalize_structural_romans(text: str) -> str:
+    """Replace structural Roman numerals (e.g. 'Part I', 'Phase III') with Arabic digits."""
+    if not isinstance(text, str) or not text:
+        return ""
+    return _STRUCTURAL_ROMAN_RE.sub(
+        lambda m: f"{m.group(1)} {_ROMAN_TO_ARABIC[m.group(2).lower()]}",
+        text,
+    )
+
+
 def extract_title_numbers(title: str) -> list[str]:
-    """Extract numeric tokens after normalizing thousands separators (e.g. '1,000' -> '1000')."""
+    """Extract numeric tokens after normalizing thousands separators and structural Roman numerals."""
     if not isinstance(title, str):
         return []
     cleaned = strip_thousands_commas(unicodedata.normalize("NFKC", title))
+    cleaned = _normalize_structural_romans(cleaned)
     return _NUMBER_TOKEN.findall(cleaned)
 
 
@@ -123,20 +237,74 @@ def _unmatched_words(words: list[str], other: list[str]) -> list[str]:
     return missing
 
 
+def _is_negation_prefix_pair(word_a: str, word_b: str) -> bool:
+    """Return True when one word is a negation-prefixed form of the other."""
+    short, long_ = (word_a, word_b) if len(word_a) < len(word_b) else (word_b, word_a)
+    if len(short) < 4 or not long_.endswith(short):
+        return False
+    prefix = long_[: -len(short)]
+    if prefix in _STRONG_NEG_PREFIXES:
+        return True
+    if prefix == "im":
+        return len(short) >= 5 and short[0] in {"b", "m", "p"}
+    if prefix == "in":
+        return len(short) >= 5 and short not in _IN_FALSE_STEMS
+    if prefix == "de":
+        return len(short) >= 6
+    if prefix == "a":
+        return short.startswith(_ALPHA_PRIVATIVE_STEM_PREFIXES)
+    return False
+
+
+def _is_scientific_antonym_pair(word_a: str, word_b: str) -> bool:
+    """Return True when two tokens are opposite scientific/polarity terms."""
+    if word_a == word_b:
+        return False
+    if _is_negation_prefix_pair(word_a, word_b):
+        return True
+    for left_set, right_set in _ANTONYM_GROUPS:
+        if (word_a in left_set and word_b in right_set) or (
+            word_a in right_set and word_b in left_set
+        ):
+            return True
+    return False
+
+
+def _polarity_flip_words(left_only: list[str], right_only: list[str]) -> list[str]:
+    """Collect cross-side tokens that form negation-prefix or scientific antonym flips."""
+    flagged: list[str] = []
+    for lw in left_only:
+        for rw in right_only:
+            if _is_scientific_antonym_pair(lw, rw):
+                if lw not in flagged:
+                    flagged.append(lw)
+                if rw not in flagged:
+                    flagged.append(rw)
+    return flagged
+
+
 def title_word_difference(left: str, right: str) -> tuple[str, list[str]]:
     """Classify word-level differences between two normalized titles.
 
     Returns ("same" | "minor" | "critical", differing_words).
-    "critical" indicates a differing negation word or digit-bearing token (model/version number).
+    "critical" indicates a differing negation word, digit-bearing token (model/version number),
+    or cross-title scientific antonym / polarity flip.
     """
-    given = [w for w in left.split() if w not in _TITLE_FILLER]
-    actual = [w for w in right.split() if w not in _TITLE_FILLER]
+    left_norm = _normalize_structural_romans(unicodedata.normalize("NFKC", left))
+    right_norm = _normalize_structural_romans(unicodedata.normalize("NFKC", right))
+    given = [w for w in left_norm.split() if w not in _TITLE_FILLER]
+    actual = [w for w in right_norm.split() if w not in _TITLE_FILLER]
     if "".join(map(_title_token, given)) == "".join(map(_title_token, actual)):
         return "same", []
-    differing = _unmatched_words(given, actual) + _unmatched_words(actual, given)
+    left_only = _unmatched_words(given, actual)
+    right_only = _unmatched_words(actual, given)
+    differing = left_only + right_only
     if not differing:
         return "same", []
     critical = [w for w in differing if w in _NEGATIONS or re.search(r"\d", w)]
+    for word in _polarity_flip_words(left_only, right_only):
+        if word not in critical:
+            critical.append(word)
     return ("critical", critical) if critical else ("minor", differing)
 
 

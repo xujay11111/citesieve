@@ -445,3 +445,219 @@ def test_needs_follow_up_skips_already_fetched_non_paper_webpage() -> None:
     # Non-paper URL that was NOT fetched (api_data is None) still allows follow-up retry
     unfetched_hf = {**fetched_hf, "source": None, "api_data": None}
     assert needs_follow_up(unfetched_hf) is True
+
+
+def test_verify_entries_batch_prefetches_arxiv_once_skipping_per_entry_calls() -> None:
+    """verify_entries calls fetch_arxiv_batch ONCE for all arXiv entries instead of N individual calls."""
+    entries = [
+        {
+            "ID": f"arx{i}",
+            "ENTRYTYPE": "misc",
+            "title": f"ArXiv Batch Paper {i}",
+            "author": f"Author {i}",
+            "year": "2024",
+            "eprint": f"2401.0000{i}",
+            "archiveprefix": "arXiv",
+        }
+        for i in range(1, 5)
+    ]
+    batch_map = {
+        f"2401.0000{i}": {
+            "source": "arxiv",
+            "title": f"ArXiv Batch Paper {i}",
+            "authors": [f"Author {i}"],
+            "year": "2024",
+            "arxiv_id": f"2401.0000{i}v1",
+            "url": f"https://arxiv.org/abs/2401.0000{i}v1",
+        }
+        for i in range(1, 5)
+    }
+
+    batch_calls: list[list[str]] = []
+
+    def fake_batch(ids: list[str], **_kw: Any) -> dict[str, dict[str, Any]]:
+        batch_calls.append(list(ids))
+        return batch_map
+
+    with (
+        patch.object(sources, "fetch_arxiv_batch", side_effect=fake_batch),
+        patch.object(sources, "fetch_arxiv_metadata") as mocked_single,
+    ):
+        results = verify_entries(entries, max_workers=4, lang="en")
+
+    assert len(batch_calls) == 1
+    assert batch_calls[0] == ["2401.00001", "2401.00002", "2401.00003", "2401.00004"]
+    mocked_single.assert_not_called()
+    assert len(results) == 4
+    assert all(r["status"] == "OK" for r in results)
+
+
+def test_needs_follow_up_skips_benign_authors_incomplete_and_keeps_real_discrepancies() -> None:
+    """Matched papers with only benign et al./preprint-drift warnings skip Pass 2; real discrepancies do not."""
+    from citeguard.workflow.followup import needs_follow_up
+
+    # End-to-end Pass 1 result for a matched arXiv paper with truncated author list (AUTHORS_INCOMPLETE)
+    entry = {
+        "ID": "xu2026deepseek",
+        "ENTRYTYPE": "misc",
+        "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+        "author": "Daya Guo and Dejian Yang",
+        "year": "2025",
+        "eprint": "2501.12948",
+        "archiveprefix": "arXiv",
+    }
+    arxiv_rec = {
+        "source": "arxiv",
+        "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+        "authors": ["Daya Guo", "Dejian Yang", "Haowei Zhang", "Junxiao Song", "Ruoyu Zhang"],
+        "year": "2025",
+        "arxiv_id": "2501.12948v1",
+        "url": "https://arxiv.org/abs/2501.12948v1",
+    }
+    with (
+        patch.object(sources, "fetch_arxiv_metadata", return_value=arxiv_rec),
+        patch.object(sources, "arxiv_history_metadata", return_value=[]),
+    ):
+        pass1 = verify_reference(entry, lang="en")
+    assert pass1["status"] == "WARNING"
+    assert pass1["checks"]["title"]["state"] == "matched"
+    assert pass1["hallucination_risk"]["level"] == "low"
+    assert needs_follow_up(pass1) is False
+
+    # Other benign warning combinations on matched papers also skip Pass 2
+    benign_combo = {
+        "key": "combo2025",
+        "status": "WARNING",
+        "source": "crossref",
+        "api_data": {"title": "Matched Paper", "year": "2025"},
+        "checks": {
+            "title": {"state": "matched"},
+            "year": {"state": "needs_review", "benign_preprint_year_drift": True},
+        },
+        "hallucination_risk": {"level": "low", "reasons": []},
+        "issue_details": [
+            {"code": "AUTHORS_INCOMPLETE", "field": "authors"},
+            {"code": "AUTHOR_INITIAL_VARIANT", "field": "authors"},
+            {"code": "AUTHOR_ORDER_VARIANT", "field": "authors"},
+            {"code": "SOURCE_AUTHOR_ENTRY_MISSING", "field": "authors"},
+            {"code": "VENUE_DIFFERENCE", "field": "venue"},
+            {"code": "YEAR_DIFFERENCE", "field": "year", "benign_preprint_year_drift": True},
+        ],
+    }
+    assert needs_follow_up(benign_combo) is False
+
+    # Real discrepancies MUST still trigger Pass 2
+    non_benign_year = {
+        **benign_combo,
+        "checks": {"title": {"state": "matched"}, "year": {"state": "needs_review"}},
+        "issue_details": [{"code": "YEAR_DIFFERENCE", "field": "year"}],
+    }
+    assert needs_follow_up(non_benign_year) is True
+
+    minor_title = {
+        **benign_combo,
+        "checks": {"title": {"state": "needs_review"}},
+        "issue_details": [{"code": "TITLE_MINOR_DIFFERENCE", "field": "title"}],
+    }
+    assert needs_follow_up(minor_title) is True
+
+    author_mismatch = {
+        **benign_combo,
+        "status": "ERROR",
+        "hallucination_risk": {"level": "medium", "reasons": []},
+        "issue_details": [{"code": "AUTHOR_MISMATCH", "field": "authors"}],
+    }
+    assert needs_follow_up(author_mismatch) is True
+
+    assert needs_follow_up({"key": "nf", "status": "NOT_FOUND", "hallucination_risk": {"level": "high"}}) is True
+    assert needs_follow_up({"key": "unv", "status": "UNVERIFIED", "hallucination_risk": {"level": "unknown"}}) is True
+
+    secondary_conflict = {
+        **benign_combo,
+        "arxiv_comparison": {"status": "ERROR", "issue_details": [{"code": "TITLE_MISMATCH"}]},
+    }
+    assert needs_follow_up(secondary_conflict) is True
+
+
+def test_collect_followup_sources_runs_expanded_queries_concurrently_with_deterministic_order() -> None:
+    """Expanded follow-up title queries run concurrently with Runtime propagation and deterministic output order."""
+    import threading
+    import time
+
+    from citeguard.workflow.followup import _collect_followup_sources
+
+    entry = {
+        "ID": "conc2025",
+        "ENTRYTYPE": "article",
+        "title": "Concurrent Follow-up Verification Under Load",
+        "author": "Alice Researcher and Bob Scientist",
+        "year": "2025",
+    }
+    initial = {"key": "conc2025", "status": "NOT_FOUND", "issue_details": []}
+
+    active_count = 0
+    peak_concurrent = 0
+    seen_runtimes: list[sources.Runtime | None] = []
+    lock = threading.Lock()
+
+    def make_search(src_name: str, delay_s: float) -> Any:
+        def _fn(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            nonlocal active_count, peak_concurrent
+            with lock:
+                active_count += 1
+                peak_concurrent = max(peak_concurrent, active_count)
+                seen_runtimes.append(sources.current_runtime())
+            try:
+                time.sleep(delay_s)
+                return [
+                    {
+                        "title": f"Concurrent Follow-up Verification Under Load ({src_name})",
+                        "authors": ["Alice Researcher"],
+                        "year": "2025",
+                    }
+                ]
+            finally:
+                with lock:
+                    active_count -= 1
+
+        return _fn
+
+    rt = sources.Runtime(cache_dir=None)
+    with (
+        sources.use_runtime(rt),
+        patch.object(sources, "search_crossref_title", side_effect=make_search("crossref", 0.06)),
+        patch.object(sources, "search_openalex_title", side_effect=make_search("openalex", 0.05)),
+        patch.object(sources, "search_datacite_title", side_effect=make_search("datacite", 0.04)),
+        patch.object(sources, "search_arxiv_candidates", side_effect=make_search("arxiv", 0.03)),
+        patch.object(sources, "search_openreview", side_effect=make_search("openreview", 0.02)),
+        patch.object(sources, "search_dblp", side_effect=make_search("dblp", 0.015)),
+        patch.object(sources, "search_acl_anthology", side_effect=make_search("acl_anthology", 0.01)),
+        patch.object(sources, "search_semantic_scholar", side_effect=make_search("semantic_scholar", 0.005)),
+    ):
+        records, trace = _collect_followup_sources(entry, initial, cancelled=lambda: False, lang="en")
+
+    assert peak_concurrent >= 2
+    assert len(seen_runtimes) == 8
+    assert all(seen is rt for seen in seen_runtimes)
+
+    expected_trace_sources = [
+        "crossref_expanded_title",
+        "openalex_expanded_title",
+        "datacite_expanded_title",
+        "arxiv_expanded_title",
+        "openreview_expanded_title",
+        "dblp_expanded_title",
+        "acl_expanded_title",
+        "semantic_scholar_expanded_title",
+    ]
+    assert [t["source"] for t in trace] == expected_trace_sources
+    assert [r["source"] for r in records] == [
+        "crossref",
+        "openalex",
+        "datacite",
+        "arxiv",
+        "openreview",
+        "dblp",
+        "acl_anthology",
+        "semantic_scholar",
+    ]

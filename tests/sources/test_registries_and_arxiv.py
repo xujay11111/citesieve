@@ -17,6 +17,7 @@ from citeguard.sources import http as http_mod
 from citeguard.sources.arxiv import (
     arxiv_history_metadata,
     build_arxiv_title_query,
+    fetch_arxiv_batch,
     fetch_arxiv_metadata,
     search_arxiv_candidates,
 )
@@ -91,13 +92,17 @@ def test_crossref_null_author_and_collective_author(monkeypatch: pytest.MonkeyPa
         },
     }
 
+    seen_timeouts: list[float | None] = []
+
     def fake_http_get(url: str, **kwargs: Any) -> Any:
+        seen_timeouts.append(kwargs.get("timeout"))
         doi = urllib.parse.unquote(url.rsplit("/", 1)[-1])
         return payloads.get(doi)
 
     monkeypatch.setattr("citeguard.sources.registries.http_get", fake_http_get)
 
     null_rec = fetch_crossref_doi("10.1000/null-author")
+    assert seen_timeouts == [12.0]
     assert null_rec is not None
     assert null_rec["authors"] == []
     assert null_rec["year"] == "2023"
@@ -168,8 +173,11 @@ def test_crossref_retraction_detection_update_to_and_relation(
 
 
 def test_crossref_and_datacite_title_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen_timeouts: list[float | None] = []
+
     def fake_http_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
         if "crossref" in url:
+            seen_timeouts.append(kwargs.get("timeout"))
             return {
                 "message": {
                     "items": [
@@ -218,6 +226,7 @@ def test_crossref_and_datacite_title_search(monkeypatch: pytest.MonkeyPatch) -> 
     assert len(cr) == 1
     assert cr[0]["entry_type"] == "inproceedings"
     assert cr[0]["year"] == "2016"
+    assert seen_timeouts == [15.0]
 
     dc_list = search_datacite_title("Deep Residual Learning", rows=3)
     assert len(dc_list) == 1
@@ -446,3 +455,169 @@ def test_arxiv_datacite_doi_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     assert rec["source"] == "datacite_arxiv"
     assert rec["arxiv_id"] == "2301.12345"
     assert rec["title"] == "Fallback Paper via DataCite arXiv DOI"
+
+
+def _make_atom_entry_xml(
+    arxiv_id: str,
+    title: str,
+    authors: list[str],
+    published: str = "2024-06-01T00:00:00Z",
+    doi: str = "",
+) -> str:
+    author_xml = "".join(f"<author><name>{name}</name></author>" for name in authors)
+    doi_xml = f"<arxiv:doi>{doi}</arxiv:doi>" if doi else ""
+    return (
+        f"<entry>"
+        f"<id>http://arxiv.org/abs/{arxiv_id}</id>"
+        f"<published>{published}</published>"
+        f"<updated>{published}</updated>"
+        f"<title>{title}</title>"
+        f"{author_xml}"
+        f"{doi_xml}"
+        f"</entry>"
+    )
+
+
+def _wrap_atom_feed(entries_xml: list[str]) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">'
+        + "".join(entries_xml)
+        + "</feed>"
+    )
+
+
+def test_fetch_arxiv_batch_chunking_cache_split_missing_ids_and_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog: dict[str, str] = {
+        "1706.03762": _make_atom_entry_xml(
+            "1706.03762v7",
+            "Attention Is All You Need",
+            ["Ashish Vaswani", "Noam Shazeer"],
+            published="2017-06-12T17:57:34Z",
+            doi="10.48550/arXiv.1706.03762",
+        ),
+        "2301.00001v1": _make_atom_entry_xml(
+            "2301.00001v1",
+            "First Version Paper",
+            ["Alice Chen"],
+            published="2023-01-01T10:00:00Z",
+        ),
+        "2401.00002": _make_atom_entry_xml(
+            "2401.00002v2",
+            "Second Batch Paper",
+            ["Bob Lin"],
+            published="2024-01-02T10:00:00Z",
+        ),
+        "2501.00003": _make_atom_entry_xml(
+            "2501.00003v1",
+            "Third Batch Paper",
+            ["Carol Park"],
+            published="2025-01-03T10:00:00Z",
+        ),
+    }
+    error_entry_xml = (
+        "<entry>"
+        "<id>http://arxiv.org/api/errors#incorrect_id_format_for_9999.99999</id>"
+        "<title>Error</title>"
+        "<summary>id not found</summary>"
+        "</entry>"
+    )
+
+    seen_queries: list[dict[str, str]] = []
+
+    def fake_fetch_text_with_url(url: str, **kwargs: Any) -> tuple[str, str]:
+        parsed = urllib.parse.urlsplit(url)
+        params = dict(urllib.parse.parse_qsl(parsed.query))
+        seen_queries.append(params)
+        requested = [item for item in params.get("id_list", "").split(",") if item]
+        entries: list[str] = []
+        for item in requested:
+            if item in catalog:
+                entries.append(catalog[item])
+            elif item == "9999.99999":
+                entries.append(error_entry_xml)
+        return _wrap_atom_feed(entries), url
+
+    monkeypatch.setattr(arxiv_mod, "fetch_text_with_url", fake_fetch_text_with_url)
+
+    # First verify Atom parse parity between single fetch_arxiv_metadata and fetch_arxiv_batch
+    rt_single = Runtime(cache_dir=tmp_path / "single")
+    with use_runtime(rt_single):
+        single_rec = fetch_arxiv_metadata("1706.03762")
+    assert single_rec is not None
+
+    # Pre-warm 1706.03762 in the batch runtime cache to verify cache hit/miss split
+    rt_batch = Runtime(cache_dir=tmp_path / "batch")
+    seen_queries.clear()
+    with use_runtime(rt_batch):
+        prewarm = fetch_arxiv_metadata("1706.03762")
+        assert prewarm is not None
+        assert len(seen_queries) == 1
+        seen_queries.clear()
+
+        # Request mix of: cached (with duplicates/URLs), uncached versioned & unversioned,
+        # nonexistent ID (9999.99999), and malformed string ("not-an-arxiv-id").
+        batch_result = fetch_arxiv_batch(
+            [
+                "arXiv:1706.03762",
+                "https://arxiv.org/abs/1706.03762",
+                "2301.00001v1",
+                "2401.00002",
+                "9999.99999",
+                "2501.00003",
+                "not-an-arxiv-id",
+            ],
+            batch_size=2,
+        )
+
+        # 1706.03762 came from cache -> only 4 uncached valid IDs -> 2 chunks of size 2!
+        assert len(seen_queries) == 2
+        assert seen_queries[0] == {"id_list": "2301.00001v1,2401.00002", "max_results": "2"}
+        assert seen_queries[1] == {"id_list": "9999.99999,2501.00003", "max_results": "2"}
+        assert rt_batch.cache_hits == 1
+
+        # Returned dict keyed by both requested canonical IDs and versionless/returned IDs
+        assert batch_result["1706.03762"]["title"] == "Attention Is All You Need"
+        assert batch_result["1706.03762v7"]["title"] == "Attention Is All You Need"
+        assert batch_result["2301.00001v1"]["title"] == "First Version Paper"
+        assert batch_result["2301.00001"]["title"] == "First Version Paper"
+        assert batch_result["2401.00002"]["title"] == "Second Batch Paper"
+        assert batch_result["2401.00002v2"]["title"] == "Second Batch Paper"
+        assert batch_result["2501.00003"]["title"] == "Third Batch Paper"
+        assert "9999.99999" not in batch_result
+        assert "not-an-arxiv-id" not in batch_result
+
+        # Subsequent fetch_arxiv_metadata hits disk cache populated by fetch_arxiv_batch (0 network calls!)
+        seen_queries.clear()
+        cached_2401 = fetch_arxiv_metadata("2401.00002")
+        cached_2301 = fetch_arxiv_metadata("2301.00001v1")
+        assert len(seen_queries) == 0
+        assert cached_2401 == batch_result["2401.00002"]
+        assert cached_2301 == batch_result["2301.00001v1"]
+
+    # Check exact field parity between batch record and single fetch_arxiv_metadata record
+    rt_parity = Runtime(cache_dir=tmp_path / "parity")
+    with use_runtime(rt_parity):
+        batch_single = fetch_arxiv_batch(["1706.03762"])["1706.03762"]
+    for field in (
+        "source",
+        "title",
+        "authors",
+        "year",
+        "doi",
+        "arxiv_id",
+        "venue",
+        "url",
+        "entry_type",
+        "metadata_route",
+        "publication_dates",
+        "raw_id",
+        "requested_identifier",
+        "returned_identifier",
+        "requested_version",
+        "returned_version",
+        "date_basis",
+    ):
+        assert batch_single[field] == single_rec[field], f"Mismatch on field {field}"

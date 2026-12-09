@@ -21,6 +21,7 @@ from rich.table import Table
 from citeguard import __version__, core, sources
 from citeguard.i18n import normalize_lang, risk_label, status_label
 from citeguard.models import ENTRY_STATUSES, RISK_LEVELS
+from citeguard.project.arxiv_source import fetch_arxiv_paper, parse_arxiv_spec
 from citeguard.project.bib_patch import build_bib_patch
 from citeguard.project.intake import preview_input
 from citeguard.project.latex import collect_latex_project
@@ -111,22 +112,42 @@ def _git_changed_bib_keys(bib_paths: list[Path]) -> set[str]:
 
 
 def _load_cli_input(
-    input_path: Path,
+    input_arg: str | Path,
     *,
     main: str = "",
 ) -> dict[str, Any]:
-    """Load any supported input (.zip, .tex, dir, .bib, .pdf, .txt) for `citeguard check`."""
+    """Load any supported input (arxiv:<id>, URL, .zip, .tex, dir, .bib, .bbl, .pdf, .txt)."""
+    raw_arg = str(input_arg).strip()
+    input_path = Path(raw_arg)
+
+    if not input_path.exists() and parse_arxiv_spec(raw_arg) is not None:
+        fetched = fetch_arxiv_paper(raw_arg)
+        return {
+            "filename": fetched["filename"],
+            "source_kind": fetched.get("source_kind", "arxiv_pdf"),
+            "entries": fetched["entries"],
+            "diagnostics": fetched["diagnostics"],
+            "raw_bib": fetched.get("raw_bib") or "",
+            "bib_paths": [],
+            "protected_inputs": [],
+            "unused_entries": 0,
+            "used_keys": None,
+        }
+
     if not input_path.exists():
         raise FileNotFoundError(f"Input path does not exist: {input_path}")
 
-    if input_path.is_dir() or input_path.suffix.lower() in {".tex", ".bib"}:
+    if input_path.is_dir() or input_path.suffix.lower() in {".tex", ".bib", ".bbl"}:
         proj = collect_latex_project(input_path, main=main)
         bib_paths = [Path(p) for p in proj["bib_files"]]
-        input_files = [Path(p) for p in proj["tex_files"]] + bib_paths
+        input_files = [Path(p) for p in proj["tex_files"]] + bib_paths + [
+            Path(p) for p in proj.get("bbl_files", [])
+        ]
         if input_path.is_file() and input_path not in input_files:
             input_files.append(input_path)
         return {
             "filename": input_path.name,
+            "source_kind": proj.get("source_format", "bib"),
             "entries": proj["entries"],
             "diagnostics": proj["diagnostics"],
             "raw_bib": proj["raw_bib"],
@@ -148,6 +169,7 @@ def _load_cli_input(
 
     return {
         "filename": input_path.name,
+        "source_kind": prev.get("source_kind") or prev.get("format") or "txt",
         "entries": prev["entries"],
         "diagnostics": prev["diagnostics"],
         "raw_bib": prev.get("raw_bib") or "",
@@ -199,10 +221,16 @@ def _cmd_check(args: argparse.Namespace) -> int:
     console = Console(stderr=json_stdout)
     err_console = Console(stderr=True)
 
-    input_path = Path(args.path)
+    cache_dir = None if args.no_cache else _default_cache_dir()
+    rt = sources.Runtime(
+        email=args.email or "",
+        cache_dir=cache_dir,
+    )
+
     try:
-        loaded = _load_cli_input(input_path, main=args.main or "")
-    except (OSError, ValueError) as exc:
+        with sources.use_runtime(rt):
+            loaded = _load_cli_input(args.path, main=args.main or "")
+    except (OSError, ValueError, sources.ApiRequestError, sources.SourceNotFound) as exc:
         err_console.print(f"[red]Error:[/red] {rich_escape(str(exc))}")
         return 2
 
@@ -247,15 +275,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
                 }
             )
 
-    cache_dir = None if args.no_cache else _default_cache_dir()
-    rt = sources.Runtime(
-        email=args.email or "",
-        cache_dir=cache_dir,
-    )
-
+    source_kind = loaded.get("source_kind") or ""
+    kind_tag = f" [dim]({rich_escape(source_kind)})[/dim]" if source_kind else ""
     console.print(
-        f"[bold]CiteGuard[/bold] v{__version__} · [cyan]{loaded['filename']}[/cyan] "
-        f"({len(entries)} {'entries' if lang == 'en' else '条引用'})"
+        f"[bold]CiteGuard[/bold] v{__version__} · [cyan]{rich_escape(loaded['filename'])}[/cyan]"
+        f"{kind_tag} ({len(entries)} {'entries' if lang == 'en' else '条引用'})"
     )
 
     results: list[dict[str, Any]] = []
@@ -383,6 +407,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         follow_up_enabled=not args.no_followup,
         unused_entries=loaded["unused_entries"],
         used_keys=loaded["used_keys"],
+        source_kind=source_kind or None,
     )
 
     # Render selected format
@@ -554,8 +579,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     # check
-    p_check = sub.add_parser("check", help="Audit citations in a .zip, .tex, dir, .bib, .pdf, or .txt")
-    p_check.add_argument("path", help="Path to paper directory, .zip, .tex, .bib, .pdf, or .txt")
+    p_check = sub.add_parser(
+        "check",
+        help="Audit citations in an arXiv ID/URL, .zip, .tex, dir, .bib, .bbl, .pdf, or .txt",
+    )
+    p_check.add_argument(
+        "path",
+        help="Path or arXiv ID/URL (e.g. arxiv:2612.13684, paper.zip, refs.bib, paper.bbl, paper.pdf)",
+    )
     p_check.add_argument("--main", default="", help="Main .tex file for multi-file projects")
     p_check.add_argument("--lang", default="zh", choices=["zh", "en"], help="Report language (zh|en)")
     p_check.add_argument(

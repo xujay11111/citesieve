@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -46,6 +47,51 @@ _PUBLICATION_DATE_KINDS: frozenset[str] = frozenset(
 # Only explicit non-paper types skip scholarly expanded title search; @misc MUST NOT be skipped!
 _NON_SCHOLARLY_TYPES: frozenset[str] = frozenset({"software", "online", "webpage"})
 
+# Benign warning codes on already-matched papers that do not require expensive Pass 2 searches.
+_BENIGN_WARNING_CODES: frozenset[str] = frozenset(
+    {
+        "AUTHORS_INCOMPLETE",
+        "AUTHOR_INITIAL_VARIANT",
+        "AUTHOR_ORDER_VARIANT",
+        "SOURCE_AUTHOR_ENTRY_MISSING",
+        "VENUE_DIFFERENCE",
+        "PDF_TITLE_SUFFIX_GLUED",
+    }
+)
+
+
+def _is_benign_matched_warning(result: dict[str, Any]) -> bool:
+    """Return True when an already-matched paper only has benign/incomplete-list WARNING issues."""
+    if result.get("status") != "WARNING" or not result.get("api_data") or result.get("retracted"):
+        return False
+    risk_level = str((result.get("hallucination_risk") or {}).get("level") or "")
+    if risk_level not in {"none", "low"}:
+        return False
+    checks = result.get("checks") or {}
+    if not isinstance(checks, dict) or (checks.get("title") or {}).get("state") != "matched":
+        return False
+    secondary = result.get("arxiv_comparison")
+    if isinstance(secondary, dict) and secondary and secondary.get("status") != "OK":
+        return False
+    if (result.get("follow_up_constraints") or {}).get("issue_codes"):
+        return False
+    issue_details = result.get("issue_details") or []
+    if not issue_details:
+        return False
+    year_drift_check = bool((checks.get("year") or {}).get("benign_preprint_year_drift"))
+    for item in issue_details:
+        if not isinstance(item, dict):
+            return False
+        code = str(item.get("code") or "")
+        if code in _BENIGN_WARNING_CODES:
+            continue
+        if code == "YEAR_DIFFERENCE" and (
+            bool(item.get("benign_preprint_year_drift")) or year_drift_check
+        ):
+            continue
+        return False
+    return True
+
 
 def needs_follow_up(result: dict[str, Any]) -> bool:
     """Return True if an entry is unresolved and has not completed follow-up yet."""
@@ -58,6 +104,8 @@ def needs_follow_up(result: dict[str, Any]) -> bool:
         entry_fields = result.get("resolved_fields") or result.get("original_fields") or {}
         if isinstance(entry_fields, dict) and is_non_paper_url_entry(entry_fields):
             return False
+    if _is_benign_matched_warning(result):
+        return False
     return True
 
 
@@ -179,27 +227,30 @@ def _collect_followup_sources(
     trace: list[dict[str, Any]] = []
     rt = sources.current_runtime()
 
-    def lookup(name: str, operation: Callable[[], Any]) -> Any:
+    def _run_lookup(
+        name: str, operation: Callable[[], Any]
+    ) -> tuple[Any, dict[str, Any] | None]:
         if cancelled():
-            return None
+            return None, None
         active_rt = sources.current_runtime() or rt
         hits_before = active_rt.cache_hits if active_rt else 0
         try:
             res = operation()
-            trace.append(
-                {
-                    "source": name,
-                    "outcome": "found" if res else "no_match",
-                    "cached": bool(active_rt and active_rt.cache_hits > hits_before),
-                }
-            )
-            return res
+            return res, {
+                "source": name,
+                "outcome": "found" if res else "no_match",
+                "cached": bool(active_rt and active_rt.cache_hits > hits_before),
+            }
         except sources.SourceNotFound as exc:
-            trace.append({"source": name, "outcome": "no_match", "reason": str(exc)[:200]})
-            return None
+            return None, {"source": name, "outcome": "no_match", "reason": str(exc)[:200]}
         except (sources.ApiRequestError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            trace.append({"source": name, "outcome": "failed", "reason": str(exc)[:250]})
-            return None
+            return None, {"source": name, "outcome": "failed", "reason": str(exc)[:250]}
+
+    def lookup(name: str, operation: Callable[[], Any]) -> Any:
+        res, trace_entry = _run_lookup(name, operation)
+        if trace_entry is not None:
+            trace.append(trace_entry)
+        return res
 
     def add_records(items: list[dict[str, Any]] | None, *, default_source: str = "") -> None:
         if not items:
@@ -337,52 +388,80 @@ def _collect_followup_sources(
                 records.append(copy.deepcopy(dc_rec))
 
     # 4. Expanded scholarly search — MUST NOT skip @misc (arXiv exports use @misc!)
+    # Run expanded queries concurrently while collecting records & traces in deterministic order.
     title = str(entry.get("title") or "").strip()
     entry_type = str(entry.get("ENTRYTYPE") or "article").lower()
     if title and entry_type not in _NON_SCHOLARLY_TYPES and not cancelled():
         authors = core.split_authors(str(entry.get("author") or ""))
         first_author = authors[0] if authors and authors[0].lower() not in {"others", "et al"} else ""
 
-        add_records(
-            lookup("crossref_expanded_title", lambda: sources.search_crossref_title(title, rows=10)),
-            default_source="crossref",
-        )
+        expanded_tasks: list[tuple[str, str, Callable[[], Any]]] = [
+            (
+                "crossref_expanded_title",
+                "crossref",
+                lambda: sources.search_crossref_title(title, rows=10),
+            ),
+        ]
         active_rt = sources.current_runtime() or rt
         if not (active_rt and active_rt.paused_source("api.openalex.org")):
-            add_records(
-                lookup("openalex_expanded_title", lambda: sources.search_openalex_title(title, rows=10)),
-                default_source="openalex",
+            expanded_tasks.append(
+                (
+                    "openalex_expanded_title",
+                    "openalex",
+                    lambda: sources.search_openalex_title(title, rows=10),
+                )
             )
-        add_records(
-            lookup("datacite_expanded_title", lambda: sources.search_datacite_title(title, rows=10)),
-            default_source="datacite",
+        expanded_tasks.extend(
+            [
+                (
+                    "datacite_expanded_title",
+                    "datacite",
+                    lambda: sources.search_datacite_title(title, rows=10),
+                ),
+                (
+                    "arxiv_expanded_title",
+                    "arxiv",
+                    lambda: sources.search_arxiv_candidates(
+                        title, author=first_author, max_results=5
+                    ),
+                ),
+                (
+                    "openreview_expanded_title",
+                    "openreview",
+                    lambda: sources.search_openreview(title, limit=5),
+                ),
+                (
+                    "dblp_expanded_title",
+                    "dblp",
+                    lambda: sources.search_dblp(title, limit=5),
+                ),
+                (
+                    "acl_expanded_title",
+                    "acl_anthology",
+                    lambda: sources.search_acl_anthology(title, limit=5),
+                ),
+                (
+                    "semantic_scholar_expanded_title",
+                    "semantic_scholar",
+                    lambda: sources.search_semantic_scholar(title, limit=5),
+                ),
+            ]
         )
-        add_records(
-            lookup(
-                "arxiv_expanded_title",
-                lambda: sources.search_arxiv_candidates(title, author=first_author, max_results=5),
-            ),
-            default_source="arxiv",
-        )
-        add_records(
-            lookup("openreview_expanded_title", lambda: sources.search_openreview(title, limit=5)),
-            default_source="openreview",
-        )
-        add_records(
-            lookup("dblp_expanded_title", lambda: sources.search_dblp(title, limit=5)),
-            default_source="dblp",
-        )
-        add_records(
-            lookup("acl_expanded_title", lambda: sources.search_acl_anthology(title, limit=5)),
-            default_source="acl_anthology",
-        )
-        add_records(
-            lookup(
-                "semantic_scholar_expanded_title",
-                lambda: sources.search_semantic_scholar(title, limit=5),
-            ),
-            default_source="semantic_scholar",
-        )
+
+        with ThreadPoolExecutor(max_workers=max(1, min(6, len(expanded_tasks)))) as pool:
+            futures = [
+                sources.submit_in_context(pool, _run_lookup, name, op)
+                for name, _default_source, op in expanded_tasks
+            ]
+            for (_name, default_source, _op), fut in zip(expanded_tasks, futures, strict=True):
+                if cancelled():
+                    for pending in futures:
+                        pending.cancel()
+                    break
+                res, trace_entry = fut.result()
+                if trace_entry is not None:
+                    trace.append(trace_entry)
+                add_records(res, default_source=default_source)
 
     # 5. arXiv version history inspection for unversioned arXiv entries with discrepancies
     arxiv_recs = [r for r in records if record_arxiv_id(r)]

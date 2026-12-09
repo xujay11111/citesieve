@@ -312,6 +312,56 @@ def test_workbench_server_full_lifecycle_and_security(tmp_path: Path) -> None:
             )
             assert st == 400
             assert "Blocked" in json.loads(raw)["error"]
+        # 15. POST /api/preview with arxiv_id (200 ok, 400 invalid ID, 502 upstream error)
+        fake_arxiv_preview = {
+            "filename": "arxiv:2612.13684v1",
+            "format": "bbl",
+            "source_kind": "arxiv_bbl",
+            "arxiv_id": "2612.13684v1",
+            "entries": [{"ID": "dots2026", "ENTRYTYPE": "misc", "title": "dots.tts Technical Report"}],
+            "diagnostics": [],
+            "tex_files": ["main.tex"],
+            "selected_main": "main.tex",
+            "extraction_review_required": False,
+            "raw_bib": None,
+        }
+        with patch("citeguard.project.arxiv_source.fetch_arxiv_paper", return_value=fake_arxiv_preview):
+            st, _, raw = _request(
+                port,
+                "POST",
+                "/api/preview",
+                body={"arxiv_id": "2612.13684v1"},
+                headers=auth_headers,
+            )
+            assert st == 200
+            arx_prev = json.loads(raw)
+            assert arx_prev["source_kind"] == "arxiv_bbl"
+
+        # Invalid arXiv ID -> 400
+        st, _, raw = _request(
+            port,
+            "POST",
+            "/api/preview",
+            body={"arxiv_id": "not-an-arxiv-id"},
+            headers=auth_headers,
+        )
+        assert st == 400
+        assert json.loads(raw)["code"] == "BAD_REQUEST"
+
+        # Upstream fetch failure -> 502
+        with patch(
+            "citeguard.project.arxiv_source.fetch_arxiv_paper",
+            side_effect=sources.ApiRequestError("arXiv unreachable"),
+        ):
+            st, _, raw = _request(
+                port,
+                "POST",
+                "/api/preview",
+                body={"arxiv_id": "2612.13684v1"},
+                headers=auth_headers,
+            )
+            assert st == 502
+            assert json.loads(raw)["code"] == "BAD_GATEWAY"
     finally:
         server.shutdown()
         server.server_close()

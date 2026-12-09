@@ -5,6 +5,7 @@ from __future__ import annotations
 from citeguard.sources._text import strip_api_key_from_url
 from citeguard.sources.arxiv import (
     arxiv_history_metadata,
+    fetch_arxiv_batch,
     fetch_arxiv_metadata,
     search_arxiv_candidates,
 )
@@ -21,6 +22,7 @@ from citeguard.sources.health import check_sources_health, summarize_source_fail
 from citeguard.sources.http import (
     ApiRequestError,
     SourceNotFound,
+    fetch_bytes,
     fetch_text,
     fetch_text_with_url,
     http_get,
@@ -69,7 +71,9 @@ __all__ = [
     "check_sources_health",
     "current_runtime",
     "extract_page_records",
+    "fetch_arxiv_batch",
     "fetch_arxiv_metadata",
+    "fetch_bytes",
     "fetch_crossref_doi",
     "fetch_datacite_doi",
     "fetch_pdf_front_matter",

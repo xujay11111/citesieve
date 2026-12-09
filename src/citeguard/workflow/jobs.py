@@ -105,6 +105,7 @@ def make_report(
     input_files: list[str] | None = None,
     unused_entries: int = 0,
     used_keys: int | None = None,
+    source_kind: str | None = None,
 ) -> dict[str, Any]:
     """Construct the canonical Report JSON schema defined in docs/architecture.md Section 6."""
     lang = normalize_lang(lang)
@@ -160,6 +161,8 @@ def make_report(
         "source_failures": failure_items,
         "references": results,
     }
+    if source_kind:
+        report["run"]["source_kind"] = source_kind
     if revision:
         report["run"]["revision"] = copy.deepcopy(revision)
     if follow_up_enabled:
@@ -376,6 +379,7 @@ class AuditJobs:
                 execution_status=job["status"],
                 follow_up_enabled=job["follow_up_enabled"],
                 revision=job.get("revision_context"),
+                source_kind=job.get("source_kind"),
             )
             self._apply_acknowledgements(job)
             job["published"] = time.monotonic()
@@ -433,6 +437,7 @@ class AuditJobs:
                 "id": job_id,
                 "status": "queued",
                 "filename": filename,
+                "source_kind": str(payload.get("source_kind") or "") or None,
                 "lang": lang,
                 "created": now,
                 "created_at": now_iso,

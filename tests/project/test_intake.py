@@ -276,3 +276,95 @@ def test_pdf_static_title_splitter_preserves_dots_and_splits_glued_venue() -> No
         == "The CANDOR corpus: Insights from a large multimodal dataset of naturalistic conversation"
     )
     assert ref55["year"] == "2023"
+
+
+def test_pdf_appendix_boundary_defragmentation_and_degenerate_fragment_filter() -> None:
+    """Live 2612.13658v1 PDF regressions: stop at supplementary headings, rejoin word-per-line, drop garbage."""
+    import base64
+
+    from citeguard.project.intake import (
+        _extract_reference_section_from_text,
+        _is_fragmented_pdf_section,
+        split_references,
+    )
+
+    # 1. Post-reference headings (Supplementary Information / Table / Figure / Supporting Information / Appendix)
+    for heading in (
+        "Appendix A: Additional Results",
+        "Supplementary Material",
+        "Supplementary Information",
+        "Supplementary Table 1: Hyperparameters",
+        "Supplementary Figure 2: Convergence",
+        "Supporting Information",
+    ):
+        pdf_text = (
+            "1 Introduction\nBody text.\n\n"
+            "References\n"
+            "[1] John Jumper and Richard Evans. Highly accurate protein structure prediction with AlphaFold. Nature, 2021.\n"
+            "[2] Zeming Lin and Alexander Rives. Evolutionary-scale prediction of atomic-level protein structure. Science, 2023.\n\n"
+            f"{heading}\n"
+            "*\n000 These\nmapping.\n0.678]\nthe\n"
+        )
+        section, _notes = _extract_reference_section_from_text(pdf_text)
+        assert "0.678]" not in section, f"Failed to stop at heading: {heading}"
+        assert "mapping." not in section, f"Failed to stop at heading: {heading}"
+        assert "AlphaFold" in section
+        assert "Evolutionary-scale" in section
+
+    # 2. Fragmented word-per-line PDF reference section rejoins into clean entries instead of 1-word fragments
+    frag_pdf_text = (
+        "Introduction\nSome text.\n\n"
+        "References\n"
+        "[1]\nAshish\nVaswani,\nNoam\nShazeer.\nAttention\nIs\nAll\nYou\nNeed.\nNeurIPS,\n2017.\n"
+        "[2]\nKaiming\nHe,\nJian\nSun.\nDeep\nResidual\nLearning\nfor\nImage\nRecog-\nnition.\nCVPR,\n2016.\n"
+        "Supplementary\nTable 1\n0.678]\n*\n"
+    )
+    raw_after_heading = frag_pdf_text.split("References\n", 1)[1]
+    assert _is_fragmented_pdf_section(raw_after_heading) is True
+    rejoined, _ = _extract_reference_section_from_text(frag_pdf_text)
+    blocks = split_references(rejoined)
+    assert len(blocks) == 2
+    assert "Attention Is All You Need" in blocks[0]
+    assert "Recognition" in blocks[1]
+
+    # 3. End-to-end preview_input(format='pdf') filters degenerate noise fragments & emits single EXTRACTION_REVIEW
+    noisy_section = "\n\n".join(
+        [
+            "John Jumper and Richard Evans. Highly accurate protein structure prediction with AlphaFold. Nature, 2021.",
+            "*",
+            "000 These",
+            "mapping.",
+            "0.678]",
+            "the",
+            "0.112 0.234 0.456 0.678 0.890 0.912 0.345",
+            "arXiv:2401.12345",
+            "Ashish Vaswani and Noam Shazeer. Attention Is All You Need. NeurIPS, 2017.",
+        ]
+    )
+    fake_pages = [{"page": 10, "text": noisy_section}]
+    fake_notes = [
+        {
+            "code": "EXTRACTION_REVIEW",
+            "severity": "warning",
+            "message": "PDF references extracted statically; verify boundaries and field accuracy against the paper",
+        }
+    ]
+    b64_dummy = base64.b64encode(b"%PDF-1.4 dummy").decode("ascii")
+    with patch(
+        "citeguard.project.intake._extract_pdf_references",
+        return_value=(noisy_section, fake_pages, fake_notes),
+    ):
+        prev = preview_input(
+            {"filename": "2612.13658v1.pdf", "format": "pdf", "content_base64": b64_dummy}
+        )
+
+    assert prev["format"] == "pdf"
+    # Kept: Jumper 2021, arXiv:2401.12345 (has identifier), Vaswani 2017; dropped all 6 garbage fragments!
+    assert len(prev["entries"]) == 3
+    assert [e["ID"] for e in prev["entries"]] == ["ref-001", "ref-002", "ref-003"]
+    assert "AlphaFold" in prev["entries"][0]["title"]
+    assert prev["entries"][1]["eprint"] == "2401.12345"
+    assert "Attention Is All You Need" in prev["entries"][2]["title"]
+    review_diags = [d for d in prev["diagnostics"] if d["code"] == "EXTRACTION_REVIEW"]
+    assert len(review_diags) == 1
+    assert "filtered 6" in review_diags[0]["message"]

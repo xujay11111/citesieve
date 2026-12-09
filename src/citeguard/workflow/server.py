@@ -474,6 +474,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         except KeyError:
             self._send_error_json(404, "Job or key not found", code="NOT_FOUND")
+        except (sources.ApiRequestError, sources.SourceNotFound) as exc:
+            self._send_error_json(502, str(exc)[:400], code="BAD_GATEWAY")
         except (ValueError, TypeError, UnicodeError) as exc:
             self._send_error_json(400, str(exc)[:400], code="BAD_REQUEST")
         except Exception:
@@ -485,7 +487,15 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         if path == "/api/preview":
             payload = self._read_json_body(allow_empty=False)
             payload["allow_private_provider"] = self.server.allow_private_provider
-            self._send(200, preview_input(payload))
+            if payload.get("arxiv_id"):
+                rt = sources.Runtime(cache_dir=self.server.cache_dir)
+                try:
+                    with sources.use_runtime(rt):
+                        self._send(200, preview_input(payload))
+                except OSError as exc:
+                    self._send_error_json(502, str(exc)[:400], code="BAD_GATEWAY")
+            else:
+                self._send(200, preview_input(payload))
             return
 
         if path == "/api/jobs":

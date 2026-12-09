@@ -514,3 +514,66 @@ def test_cli_concurrent_followup_propagates_runtime_and_preserves_order(
     out = capsys.readouterr().out
     assert "[Follow-up] Reviewed 10/12 unresolved entries" in out
     assert "[Follow-up] Reviewed 12/12 unresolved entries" in out
+
+
+def test_cli_check_accepts_arxiv_spec_and_bbl_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`citeguard check` seamlessly accepts arxiv:<id> and standalone .bbl files and sets source_kind."""
+    bbl_file = tmp_path / "refs.bbl"
+    bbl_file.write_text(
+        "\\begin{thebibliography}{1}\n"
+        "\\bibitem[HiLab(2026)]{dots2026}\n"
+        "{RedNote HiLab}.\n"
+        "\\newblock dots.tts Technical Report.\n"
+        "\\newblock \\emph{arXiv preprint arXiv:2606.07080}, 2026.\n"
+        "\\end{thebibliography}\n",
+        encoding="utf-8",
+    )
+    arx_rec = {
+        "source": "arxiv",
+        "title": "dots.tts Technical Report",
+        "authors": ["RedNote HiLab"],
+        "year": "2026",
+        "arxiv_id": "2606.07080v1",
+        "url": "https://arxiv.org/abs/2606.07080v1",
+    }
+
+    with patch.object(sources, "fetch_arxiv_batch", return_value={"2606.07080": arx_rec}):
+        rc_bbl = cli_main(["check", str(bbl_file), "--no-cache", "--no-followup", "--json"])
+    assert rc_bbl == 0
+    rep_bbl = json.loads(capsys.readouterr().out)
+    assert rep_bbl["run"]["source_kind"] == "bbl"
+    assert rep_bbl["summary"]["counts"]["OK"] == 1
+
+    fake_fetched = {
+        "filename": "arxiv:2612.13684v1",
+        "format": "bbl",
+        "source_kind": "arxiv_bbl",
+        "arxiv_id": "2612.13684v1",
+        "entries": [
+            {
+                "ID": "dots2026",
+                "ENTRYTYPE": "misc",
+                "title": "dots.tts Technical Report",
+                "author": "{RedNote HiLab}",
+                "year": "2026",
+                "eprint": "2606.07080",
+                "archiveprefix": "arXiv",
+            }
+        ],
+        "diagnostics": [],
+        "raw_bib": None,
+        "tex_files": ["main.tex"],
+        "selected_main": "main.tex",
+        "extraction_review_required": False,
+    }
+    with (
+        patch("citeguard.workflow.cli.fetch_arxiv_paper", return_value=fake_fetched),
+        patch.object(sources, "fetch_arxiv_batch", return_value={"2606.07080": arx_rec}),
+    ):
+        rc_arx = cli_main(["check", "arxiv:2612.13684v1", "--no-cache", "--no-followup", "--json"])
+    assert rc_arx == 0
+    rep_arx = json.loads(capsys.readouterr().out)
+    assert rep_arx["run"]["source_kind"] == "arxiv_bbl"
+    assert rep_arx["summary"]["counts"]["OK"] == 1

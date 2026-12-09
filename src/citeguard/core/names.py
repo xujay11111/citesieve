@@ -642,6 +642,8 @@ def author_checks(
             t("issue.AUTHOR_MISMATCH", lang=resolved_lang, detail=detail),
             unmatched_count=len(unmatched),
             declared_count=len(declared),
+            matched_count=len(matched),
+            source_count=len(valid_source),
         )
     if collective_unverified:
         add(

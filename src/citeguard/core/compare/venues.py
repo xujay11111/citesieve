@@ -16,6 +16,10 @@ _EXACT_VENUES: dict[str, str] = {
     "cell": "cell",
     "lancet": "lancet",
     "the lancet": "lancet",
+    "bmj": "bmj",
+    "the bmj": "bmj",
+    "bioinformatics": "bioinformatics",
+    "micro": "micro",
 }
 
 # Multi-word distinctive venue phrases -> canonical ID (checked longest-first via word boundaries).
@@ -114,8 +118,11 @@ _VENUE_PHRASES: dict[str, str] = {
     "international symposium on computer architecture": "isca",
     "ieee acm international symposium on microarchitecture": "micro",
     "international symposium on microarchitecture": "micro",
+    "ieee acm micro": "micro",
+    "ieee micro": "ieee_micro",
     "high performance computer architecture": "hpca",
     "mobile computing and networking": "mobicom",
+    "acm conference on computer and communications security": "ccs",
     "computer and communications security": "ccs",
     "ieee symposium on security and privacy": "ieee_sp",
     "usenix security symposium": "usenix_sec",
@@ -129,7 +136,7 @@ _VENUE_PHRASES: dict[str, str] = {
     "symposium on theory of computing": "stoc",
     "foundations of computer science": "focs",
     "symposium on discrete algorithms": "soda",
-    # General Science / Medicine / Preprints
+    # General Science / BioMed / Physics / Math / Preprints
     "proceedings of the national academy of sciences of the united states of america": "pnas",
     "proceedings of the national academy of sciences": "pnas",
     "proc natl acad sci": "pnas",
@@ -141,13 +148,55 @@ _VENUE_PHRASES: dict[str, str] = {
     "nat med": "nature_med",
     "nature methods": "nature_methods",
     "nat methods": "nature_methods",
+    "nature biotechnology": "nature_biotech",
+    "nat biotechnol": "nature_biotech",
+    "nat biotech": "nature_biotech",
+    "nature genetics": "nature_genet",
+    "nat genet": "nature_genet",
+    "nature neuroscience": "nature_neuro",
+    "nat neurosci": "nature_neuro",
+    "nature physics": "nature_phys",
+    "nat phys": "nature_phys",
     "science advances": "science_adv",
     "sci adv": "science_adv",
     "science robotics": "science_robotics",
     "sci robot": "science_robotics",
+    "science translational medicine": "science_transl_med",
+    "sci transl med": "science_transl_med",
+    "cell reports": "cell_reports",
+    "cell systems": "cell_systems",
+    "lancet oncology": "lancet_oncol",
+    "lancet digital health": "lancet_digital_health",
     "new england journal of medicine": "nejm",
     "n engl j med": "nejm",
+    "british medical journal": "bmj",
+    "jama network open": "jama_network_open",
     "journal of the american medical association": "jama",
+    "medical image computing and computer assisted intervention": "miccai",
+    "bmc bioinformatics": "bmc_bioinformatics",
+    "briefings in bioinformatics": "brief_bioinformatics",
+    "intelligent systems for molecular biology": "ismb",
+    "physical review letters": "prl",
+    "phys rev lett": "prl",
+    "physical review d": "prd",
+    "phys rev d": "prd",
+    "physical review b": "prb",
+    "phys rev b": "prb",
+    "physical review a": "pra",
+    "phys rev a": "pra",
+    "physical review x": "prx",
+    "phys rev x": "prx",
+    "reviews of modern physics": "rmp",
+    "rev mod phys": "rmp",
+    "journal of high energy physics": "jhep",
+    "j high energy phys": "jhep",
+    "annals of mathematics": "ann_math",
+    "ann of math": "ann_math",
+    "ann math": "ann_math",
+    "inventiones mathematicae": "invent_math",
+    "invent math": "invent_math",
+    "journal of the american mathematical society": "jams",
+    "siam journal on computing": "sicomp",
     "computing research repository": "arxiv",
     "arxiv preprint": "arxiv",
 }
@@ -223,7 +272,10 @@ _VENUE_ACRONYMS: dict[str, str] = {
     "sigcomm": "sigcomm",
     "mobicom": "mobicom",
     "acm ccs": "ccs",
+    "ccs": "ccs",
     "ieee s p": "ieee_sp",
+    "ieee sp": "ieee_sp",
+    "usenix sec": "usenix_sec",
     "ndss": "ndss",
     "popl": "popl",
     "pldi": "pldi",
@@ -237,6 +289,17 @@ _VENUE_ACRONYMS: dict[str, str] = {
     "pnas": "pnas",
     "nejm": "nejm",
     "jama": "jama",
+    "miccai": "miccai",
+    "ismb": "ismb",
+    "prl": "prl",
+    "prd": "prd",
+    "prb": "prb",
+    "pra": "pra",
+    "prx": "prx",
+    "rmp": "rmp",
+    "jhep": "jhep",
+    "jams": "jams",
+    "sicomp": "sicomp",
     "arxiv": "arxiv",
     "corr": "arxiv",
     "biorxiv": "biorxiv",
@@ -268,6 +331,24 @@ _WRAPPER_NOISE = re.compile(
     r"ieee|acm|cvf|usenix|rsj|\d+(?:st|nd|rd|th)|(?:19|20)\d{2})\b"
 )
 
+_ACADEMIC_VENUE_KEYWORD_RE = re.compile(
+    r"\b(?:proceedings|proc\.?|conference|conf\.?|journal|transactions|trans\.?|symposium|"
+    r"workshop|letters|review|reviews|annals|bulletin|quarterly|magazine|advances|archive|"
+    r"archives|studies|monograph|series|communications|reports|science|medicine|biology|"
+    r"physics|mathematics|computing|linguistics|vision|robotics|security|ieee|acm|usenix|"
+    r"springer|elsevier|wiley|oxford|cambridge|mit\s+press|pmlr|lncs|ceur|arxiv|biorxiv|medrxiv)\b",
+    re.I,
+)
+
+
+def is_known_academic_venue(venue: str) -> bool:
+    """Return True if `venue` looks like an academic journal/conference rather than a platform blurb."""
+    if not isinstance(venue, str) or not venue.strip():
+        return False
+    return _resolve_canonical_venue(venue) is not None or bool(
+        _ACADEMIC_VENUE_KEYWORD_RE.search(venue)
+    )
+
 
 def normalize_venue(venue: str) -> str:
     """Normalize a venue string (conference/journal) for comparison."""
@@ -289,6 +370,8 @@ def _resolve_canonical_venue(venue: str) -> str | None:
     cleaned = _strip_year_and_ordinals(norm)
     if cleaned in _EXACT_VENUES:
         return _EXACT_VENUES[cleaned]
+    if re.fullmatch(r"micro\s+\d{1,3}", cleaned):
+        return "micro"
     for pattern, canon in _PHRASE_PATTERNS:
         if pattern.search(cleaned):
             return canon
@@ -336,5 +419,6 @@ def canonical_venue_match(left: str, right: str) -> bool:
 
 __all__ = [
     "canonical_venue_match",
+    "is_known_academic_venue",
     "normalize_venue",
 ]

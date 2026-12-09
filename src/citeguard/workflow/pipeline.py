@@ -304,6 +304,7 @@ def _verify_reference_impl(
     author_threshold: int = 72,
     cancelled: Callable[[], bool] | None = None,
     lang: str = "zh",
+    prefetched_arxiv: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     is_cancelled = cancelled or (lambda: False)
     rt = sources.current_runtime()
@@ -528,11 +529,30 @@ def _verify_reference_impl(
     arxiv_id = entry_arxiv_id(entry)
     if arxiv_id and not is_cancelled():
         arxiv_source = "arxiv"
-        arxiv_record = lookup(
-            "arxiv",
-            lambda aid=arxiv_id: sources.fetch_arxiv_metadata(aid),
-            query=arxiv_id,
-        )
+        prefetched_rec: dict[str, Any] | None = None
+        if prefetched_arxiv:
+            prefetched_rec = (
+                prefetched_arxiv.get(arxiv_id)
+                or prefetched_arxiv.get(_strip_arxiv_version(arxiv_id))
+            )
+        if prefetched_rec is not None:
+            arxiv_record = dict(prefetched_rec)
+            with trace_lock:
+                trace.append(
+                    {
+                        "source": "arxiv",
+                        "query": arxiv_id,
+                        "outcome": "found",
+                        "elapsed_ms": 0,
+                        "cached": True,
+                    }
+                )
+        else:
+            arxiv_record = lookup(
+                "arxiv",
+                lambda aid=arxiv_id: sources.fetch_arxiv_metadata(aid),
+                query=arxiv_id,
+            )
         if arxiv_record and not re.search(r"v\d+$", arxiv_id):
             arxiv_record, arxiv_source = historical_match(
                 arxiv_record, arxiv_record.get("source") or "arxiv"
@@ -1017,6 +1037,7 @@ def verify_reference(
     author_threshold: int = 72,
     cancelled: Callable[[], bool] | None = None,
     lang: str = "zh",
+    prefetched_arxiv: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Verify a single bibliography entry inside an active Runtime context."""
     if sources.current_runtime() is None:
@@ -1027,6 +1048,7 @@ def verify_reference(
                 author_threshold=author_threshold,
                 cancelled=cancelled,
                 lang=lang,
+                prefetched_arxiv=prefetched_arxiv,
             )
     return _verify_reference_impl(
         entry,
@@ -1034,6 +1056,7 @@ def verify_reference(
         author_threshold=author_threshold,
         cancelled=cancelled,
         lang=lang,
+        prefetched_arxiv=prefetched_arxiv,
     )
 
 
@@ -1053,6 +1076,17 @@ def verify_entries(
     is_cancelled = cancelled or (lambda: False)
 
     def _run_batch() -> list[dict[str, Any]]:
+        # Batch pre-fetch all arXiv IDs in one chunked id_list call before spawning workers
+        arxiv_ids = list(
+            dict.fromkeys(aid for aid in (entry_arxiv_id(e) for e in entries) if aid)
+        )
+        prefetched_arxiv: dict[str, dict[str, Any]] = {}
+        if arxiv_ids and not is_cancelled():
+            try:
+                prefetched_arxiv = sources.fetch_arxiv_batch(arxiv_ids) or {}
+            except Exception:
+                prefetched_arxiv = {}
+
         workers = max(1, min(max_workers, len(entries)))
         ordered: list[dict[str, Any] | None] = [None] * len(entries)
 
@@ -1060,13 +1094,23 @@ def verify_entries(
             if is_cancelled():
                 return idx, unverified_reference(entry, InterruptedError("cancelled"), lang=lang)
             try:
-                res = verify_reference(
-                    entry,
-                    title_threshold=title_threshold,
-                    author_threshold=author_threshold,
-                    cancelled=is_cancelled,
-                    lang=lang,
-                )
+                if prefetched_arxiv:
+                    res = verify_reference(
+                        entry,
+                        title_threshold=title_threshold,
+                        author_threshold=author_threshold,
+                        cancelled=is_cancelled,
+                        lang=lang,
+                        prefetched_arxiv=prefetched_arxiv,
+                    )
+                else:
+                    res = verify_reference(
+                        entry,
+                        title_threshold=title_threshold,
+                        author_threshold=author_threshold,
+                        cancelled=is_cancelled,
+                        lang=lang,
+                    )
             except Exception as exc:
                 res = unverified_reference(entry, exc, lang=lang)
             if on_result is not None:

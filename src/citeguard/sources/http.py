@@ -23,6 +23,7 @@ from citeguard.sources.runtime import cache_get, cache_set, current_runtime, sou
 
 DEFAULT_USER_AGENT = f"CiteGuard/{__version__} (https://github.com/XUJay111/citeguard)"
 TRANSIENT_HTTP_CODES = frozenset({500, 502, 503, 504})
+_KEY_GATED_HOSTS = frozenset({"api.semanticscholar.org", "api.openalex.org"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 # 198.18.0.0/15 is reserved for benchmarking and used by some TUN proxies as fake-IPs.
 _PROXY_FAKE_IPS = ipaddress.ip_network("198.18.0.0/15")
@@ -280,11 +281,7 @@ def http_get(
         return cached_value
 
     rt = current_runtime()
-    if rt is not None:
-        paused = rt.paused_source(host)
-        if paused is not None and paused[0] > time.time():
-            raise ApiRequestError(f"{paused[1]} (source paused; cached and other sources remain available)")
-
+    norm_host = host.casefold()
     req_headers: dict[str, str] = {
         "User-Agent": _user_agent(),
         "Accept": "application/json",
@@ -292,19 +289,41 @@ def http_get(
     if headers:
         req_headers.update(headers)
 
+    def _raise_if_paused() -> None:
+        if rt is not None:
+            paused = rt.paused_source(host)
+            if paused is not None and paused[0] > time.time():
+                raise ApiRequestError(
+                    f"{paused[1]} (source paused; cached and other sources remain available)"
+                )
+
+    def _is_unauth_key_gated() -> bool:
+        if norm_host not in _KEY_GATED_HOSTS:
+            return False
+        if rt is not None:
+            return not bool(rt.credential_for(norm_host))
+        if norm_host == "api.semanticscholar.org":
+            return not bool(os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "").strip())
+        if norm_host == "api.openalex.org":
+            return not bool(os.environ.get("OPENALEX_API_KEY", "").strip())
+        return False
+
     attempts = max(1, int(retries))
     transport_attempts = min(attempts, 2)
 
     for attempt in range(attempts):
+        _raise_if_paused()
         delay: float | None = None
         req = urllib.request.Request(full_url, headers=req_headers)
         opener = build_opener(allow_private=allow_private, host=host)
         _pace_host(host)
         try:
-            with source_slot(full_url), opener.open(req, timeout=timeout) as resp:
-                final_url = getattr(resp, "geturl", lambda: full_url)() or full_url
-                validate_http_url(final_url, allow_private=allow_private, context_label="final URL")
-                raw = _read_bounded(resp, max_bytes=max_bytes)
+            with source_slot(full_url):
+                _raise_if_paused()
+                with opener.open(req, timeout=timeout) as resp:
+                    final_url = getattr(resp, "geturl", lambda: full_url)() or full_url
+                    validate_http_url(final_url, allow_private=allow_private, context_label="final URL")
+                    raw = _read_bounded(resp, max_bytes=max_bytes)
             data = json.loads(raw.decode("utf-8"))
             cache_set(effective_cache_url, data)
             if rt is not None:
@@ -316,32 +335,37 @@ def http_get(
                     rt.source_succeeded(host)
                 return None
             error_headers = exc.headers or {}
-            retry_after = 0.0
-            remaining = None
             if exc.code == 429:
                 remaining = error_headers.get("X-RateLimit-Remaining")
                 retry_after = _parse_retry_after(error_headers.get("Retry-After"))
-            if (
-                (exc.code == 429 or exc.code in TRANSIENT_HTTP_CODES)
-                and attempt < attempts - 1
-                and remaining != "0"
-                and retry_after <= 30.0
-            ):
-                delay = max(float(2**attempt), retry_after)
-            elif exc.code == 429:
-                message = f"HTTP 429 rate limited on {host}"
-                pause_seconds = max(60.0, retry_after)
-                if remaining == "0":
-                    message += "; X-RateLimit-Remaining is 0 (quota exhausted)"
-                    try:
-                        reset = float(error_headers.get("X-RateLimit-Reset", 0))
-                        reset = max(0.0, reset - time.time()) if reset > 1_000_000_000 else max(0.0, reset)
-                        pause_seconds = max(pause_seconds, reset)
-                    except (TypeError, ValueError):
-                        pass
-                if rt is not None:
-                    rt.pause_source(host, pause_seconds, message)
-                raise ApiRequestError(message) from exc
+                can_retry_429 = (
+                    not _is_unauth_key_gated()
+                    and remaining != "0"
+                    and retry_after <= 5.0
+                    and attempt < min(attempts - 1, 1)
+                )
+                if can_retry_429:
+                    delay = max(float(2**attempt), retry_after)
+                else:
+                    message = f"HTTP 429 rate limited on {host}"
+                    pause_seconds = max(60.0, retry_after)
+                    if remaining == "0":
+                        message += "; X-RateLimit-Remaining is 0 (quota exhausted)"
+                        try:
+                            reset = float(error_headers.get("X-RateLimit-Reset", 0))
+                            reset = (
+                                max(0.0, reset - time.time())
+                                if reset > 1_000_000_000
+                                else max(0.0, reset)
+                            )
+                            pause_seconds = max(pause_seconds, reset)
+                        except (TypeError, ValueError):
+                            pass
+                    if rt is not None:
+                        rt.pause_source(host, pause_seconds, message)
+                    raise ApiRequestError(message) from exc
+            elif exc.code in TRANSIENT_HTTP_CODES and attempt < attempts - 1:
+                delay = float(2**attempt)
             else:
                 if rt is not None and 500 <= exc.code < 600:
                     rt.source_failed(host, f"HTTP {exc.code}")
@@ -358,6 +382,7 @@ def http_get(
         except ValueError as exc:
             raise ApiRequestError(f"Invalid JSON response: {exc}") from exc
         if delay is not None:
+            _raise_if_paused()
             time.sleep(delay)
 
     raise ApiRequestError("API request failed")
@@ -393,17 +418,22 @@ def fetch_bytes_with_meta(
         failure_reason = ""
         error_to_raise: ApiRequestError | None = None
         try:
-            with source_slot(url), opener.open(req, timeout=timeout) as resp:
-                final_url = getattr(resp, "geturl", lambda: url)() or url
-                validate_http_url(final_url, allow_private=allow_private, context_label="final URL")
-                raw = _read_bounded(resp, max_bytes=max_bytes, deadline=deadline)
-                resp_headers: dict[str, str] = {}
-                if getattr(resp, "headers", None) is not None:
-                    for key, value in resp.headers.items():
-                        resp_headers[str(key).casefold()] = str(value)
-                    charset = resp.headers.get_content_charset()
-                    if charset:
-                        resp_headers["_charset"] = charset
+            with source_slot(url):
+                if rt is not None:
+                    paused = rt.paused_source(host)
+                    if paused is not None and paused[0] > time.time():
+                        raise ApiRequestError(f"{paused[1]} (source paused)")
+                with opener.open(req, timeout=timeout) as resp:
+                    final_url = getattr(resp, "geturl", lambda: url)() or url
+                    validate_http_url(final_url, allow_private=allow_private, context_label="final URL")
+                    raw = _read_bounded(resp, max_bytes=max_bytes, deadline=deadline)
+                    resp_headers: dict[str, str] = {}
+                    if getattr(resp, "headers", None) is not None:
+                        for key, value in resp.headers.items():
+                            resp_headers[str(key).casefold()] = str(value)
+                        charset = resp.headers.get_content_charset()
+                        if charset:
+                            resp_headers["_charset"] = charset
             if rt is not None:
                 rt.source_succeeded(host)
             return raw, final_url, resp_headers
@@ -439,6 +469,29 @@ def fetch_bytes_with_meta(
         raise error_to_raise
 
     raise ApiRequestError("HTTP fetch failed")
+
+
+def fetch_bytes(
+    url: str,
+    *,
+    timeout: float = 30.0,
+    max_bytes: int = 50 * 1024 * 1024,
+    headers: dict[str, str] | None = None,
+    allow_private: bool = False,
+) -> tuple[bytes, str]:
+    """Fetch bounded raw bytes and return ``(raw_bytes, content_type_header)``.
+
+    Uses the SSRF-hardened, HTTP-308-capable local opener (``_SafeRedirectHandler``)
+    and reads bounded chunks up to ``max_bytes``, raising ``ApiRequestError`` if exceeded.
+    """
+    raw, _final_url, resp_headers = fetch_bytes_with_meta(
+        url,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        headers=headers,
+        allow_private=allow_private,
+    )
+    return raw, resp_headers.get("content-type", "")
 
 
 def fetch_text_with_url(

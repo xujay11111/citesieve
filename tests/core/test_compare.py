@@ -26,6 +26,12 @@ def test_normalize_title_strips_thousands_commas_before_punctuation() -> None:
     assert normalize_title("Training on 1000 GPUs") == "training on 1000 gpus"
     assert normalize_title("Scaling to 1,000,000 Tokens") == "scaling to 1000000 tokens"
     assert normalize_title("A, B, and 1,000x Speedup") == "a b and 1000x speedup"
+    # Unicode NFKC ligature normalization (ﬁ, ﬂ, ﬀ, ﬃ, ﬄ)
+    assert (
+        normalize_title("Structured information extraction from scienti\ufb01c text")
+        == normalize_title("Structured information extraction from scientific text")
+    )
+    assert normalize_title("E\ufb03cient \ufb02ow and o\ufb04ine learning") == "efficient flow and offline learning"
 
     entry = {
         "ID": "scale2024",
@@ -61,6 +67,92 @@ def test_title_word_difference_detects_negations_and_model_versions() -> None:
     )
     assert kind2 == "critical"
     assert any(w in {"4", "3"} for w in words2)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "expected_kind"),
+    [
+        # Negation-prefix flips -> critical
+        ("Unsupervised Pretraining of Deep Transformers", "Supervised Pretraining of Deep Transformers", "critical"),
+        ("Inaccurate Calibration of Modern Neural Networks", "Accurate Calibration of Modern Neural Networks", "critical"),
+        ("Nonparametric Bayesian Density Estimation", "Parametric Bayesian Density Estimation", "critical"),
+        ("Asynchronous Distributed Stochastic Gradient Descent", "Synchronous Distributed Stochastic Gradient Descent", "critical"),
+        ("Imbalanced Classification with Focal Loss", "Balanced Classification with Focal Loss", "critical"),
+        ("Decentralized Federated Learning Over Graphs", "Centralized Federated Learning Over Graphs", "critical"),
+        # Scientific antonym / regime flips -> critical
+        ("Zero-Shot Learning with Language Models", "Few-Shot Learning with Language Models", "critical"),
+        ("High-Cost Fine-Tuning of Large Models", "Low-Cost Fine-Tuning of Large Models", "critical"),
+        ("Preventing Training Data from Large Language Models", "Extracting Training Data from Large Language Models", "critical"),
+        ("Quadratic-Time Attention for Long Sequences", "Linear-Time Attention for Long Sequences", "critical"),
+        ("Sparse Attention in Vision Transformers", "Dense Attention in Vision Transformers", "critical"),
+        ("Offline Reinforcement Learning from Static Data", "Online Reinforcement Learning from Static Data", "critical"),
+        ("Defending Neural Classifiers Against Perturbations", "Attacking Neural Classifiers Against Perturbations", "critical"),
+        # Benign non-antonym word differences & prefix false-friends -> minor (NOT critical!)
+        ("Deep Residual Learning for Visual Recognition", "Deep Residual Learning for Image Recognition", "minor"),
+        ("Informative Representation Learning for Vision", "Form Representation Learning for Vision", "minor"),
+        ("Fine Tuning Strategies for Language Models", "Define Tuning Strategies for Language Models", "minor"),
+        ("Seeing Around the Corner with Fast Neural Rendering", "Seeing Round the Corner with Fast Neural Rendering", "minor"),
+    ],
+)
+def test_title_word_difference_scientific_antonyms_and_polarity_flips(
+    left: str, right: str, expected_kind: str
+) -> None:
+    kind, words = title_word_difference(normalize_title(left), normalize_title(right))
+    assert kind == expected_kind
+    assert words
+
+    entry = {"ID": "pol", "ENTRYTYPE": "article", "title": left, "author": "Alice Smith", "year": "2024"}
+    api_data = {"title": right, "authors": ["Alice Smith"], "year": "2024"}
+    compared = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=90, lang="en")
+    if expected_kind == "critical":
+        assert compared["checks"]["title"]["state"] == "mismatch"
+        assert any(i["code"] == "TITLE_MISMATCH" for i in compared["issue_details"])
+    else:
+        assert compared["checks"]["title"]["state"] == "needs_review"
+        assert any(i["code"] == "TITLE_MINOR_DIFFERENCE" for i in compared["issue_details"])
+
+
+def test_roman_arabic_structural_numeral_equivalence_in_titles() -> None:
+    # Real physics paper ladd1994: "Part 1. Theoretical foundation" <-> "Part I. Theoretical Foundation"
+    entry = {
+        "ID": "ladd1994",
+        "ENTRYTYPE": "article",
+        "title": "Numerical simulations of particulate suspensions via a discretized Boltzmann equation. Part 1. Theoretical foundation",
+        "author": "Anthony J. C. Ladd",
+        "year": "1994",
+    }
+    api_data = {
+        "title": "Numerical simulations of particulate suspensions via a discretized Boltzmann equation. Part I. Theoretical Foundation",
+        "authors": ["Anthony J. C. Ladd"],
+        "year": "1994",
+    }
+    res = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=98, lang="en")
+    assert res["status"] == "OK"
+    assert res["checks"]["title"]["state"] == "matched"
+
+    # Additional structural markers (Phase III <-> Phase 3, Volume IV <-> Volume 4)
+    assert title_word_difference(
+        normalize_title("A Phase III Randomized Clinical Trial"),
+        normalize_title("A Phase 3 Randomized Clinical Trial"),
+    ) == ("same", [])
+    assert title_word_difference(
+        normalize_title("Handbook of Statistics Volume IV"),
+        normalize_title("Handbook of Statistics Volume 4"),
+    ) == ("same", [])
+
+    # Genuine number / part mismatches MUST remain critical TITLE_MISMATCH!
+    for left_t, right_t in (
+        ("Boltzmann Equation Part 1 Theoretical Foundation", "Boltzmann Equation Part 2 Theoretical Foundation"),
+        ("Boltzmann Equation Part 1 Theoretical Foundation", "Boltzmann Equation Part II Theoretical Foundation"),
+        ("Boltzmann Equation Part I Theoretical Foundation", "Boltzmann Equation Part II Theoretical Foundation"),
+        ("GPT-4 Technical Report on Multimodal Reasoning", "GPT-3 Technical Report on Multimodal Reasoning"),
+        ("An Image is Worth 16x16 Words at Scale", "An Image is Worth 32x32 Words at Scale"),
+    ):
+        bad_entry = {"ID": "bad", "ENTRYTYPE": "article", "title": left_t, "author": "Alice Smith", "year": "2024"}
+        bad_api = {"title": right_t, "authors": ["Alice Smith"], "year": "2024"}
+        bad_res = compare_entry(bad_entry, api_data=bad_api, source="crossref_title", match_score=92, lang="en")
+        assert bad_res["checks"]["title"]["state"] == "mismatch"
+        assert any(i["code"] == "TITLE_MISMATCH" for i in bad_res["issue_details"])
 
 
 def test_is_pdf_glued_title() -> None:
@@ -121,12 +213,56 @@ def test_identifiers_helpers() -> None:
         ("PNAS", "Proceedings of the National Academy of Sciences of the United States of America", True),
         ("Nature", "Nature", True),
         ("Science", "Science", True),
-        # Non-matching venues MUST return False
+        # Cross-discipline BioMed, Physics, Math, Systems & Security venues
+        ("NEJM", "The New England Journal of Medicine", True),
+        ("N Engl J Med", "New England Journal of Medicine", True),
+        ("Lancet", "The Lancet", True),
+        ("BMJ", "British Medical Journal", True),
+        ("JAMA", "Journal of the American Medical Association", True),
+        ("Cell", "Cell", True),
+        ("Nat Med", "Nature Medicine", True),
+        ("Nat Methods", "Nature Methods", True),
+        ("Nat Biotechnol", "Nature Biotechnology", True),
+        ("Nat Commun", "Nature Communications", True),
+        ("Sci Adv", "Science Advances", True),
+        ("PRL", "Physical Review Letters", True),
+        ("Phys. Rev. Lett.", "Physical Review Letters", True),
+        ("PRD", "Physical Review D", True),
+        ("Phys. Rev. D", "Physical Review D", True),
+        ("JHEP", "Journal of High Energy Physics", True),
+        ("Ann. Math.", "Annals of Mathematics", True),
+        ("IEEE S&P", "IEEE Symposium on Security and Privacy", True),
+        ("CCS", "Proceedings of the ACM SIGSAC Conference on Computer and Communications Security", True),
+        ("USENIX Security", "32nd USENIX Security Symposium", True),
+        ("NDSS", "Network and Distributed System Security Symposium", True),
+        ("PLDI", "ACM SIGPLAN Conference on Programming Language Design and Implementation", True),
+        ("POPL", "Symposium on Principles of Programming Languages", True),
+        ("ISCA", "International Symposium on Computer Architecture", True),
+        ("MICRO", "56th IEEE/ACM International Symposium on Microarchitecture", True),
+        ("MICRO-56", "International Symposium on Microarchitecture", True),
+        ("ASPLOS", "Architectural Support for Programming Languages and Operating Systems", True),
+        ("PVLDB", "Proceedings of the VLDB Endowment", True),
+        ("VLDB", "Very Large Data Bases", True),
+        ("SIGMOD", "ACM SIGMOD International Conference on Management of Data", True),
+        ("ICSE", "International Conference on Software Engineering", True),
+        ("FSE", "Foundations of Software Engineering", True),
+        ("MICCAI", "Medical Image Computing and Computer Assisted Intervention", True),
+        ("Bioinformatics", "Bioinformatics", True),
+        ("ISMB", "Intelligent Systems for Molecular Biology", True),
+        # Non-matching venues MUST return False (zero cross-venue collisions!)
         ("NeurIPS", "ICLR", False),
         ("ACL", "TACL", False),
         ("ACL", "Findings of the Association for Computational Linguistics: EMNLP 2023", False),
         ("Nature", "Nature Machine Intelligence", False),
+        ("Nature", "Nature Medicine", False),
+        ("Nature Medicine", "Nature Communications", False),
+        ("Nature Medicine", "Nature Biotechnology", False),
         ("Science", "Science Advances", False),
+        ("Cell", "Cell Reports", False),
+        ("Lancet", "Lancet Oncology", False),
+        ("PRL", "PRD", False),
+        ("Bioinformatics", "BMC Bioinformatics", False),
+        ("MICRO", "IEEE Micro", False),
     ],
 )
 def test_canonical_venue_match(left: str, right: str, expected: bool) -> None:

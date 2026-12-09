@@ -7,12 +7,13 @@ from collections import Counter
 from typing import Any
 from urllib.parse import urlsplit
 
-from citeguard.core.compare.identifiers import github_repository
+from citeguard.core.compare.identifiers import extract_arxiv_id, github_repository, normalize_doi
 from citeguard.core.compare.title import (
     is_pdf_glued_title,
     is_title_with_glued_suffix,
     normalize_title,
 )
+from citeguard.core.compare.venues import is_known_academic_venue
 from citeguard.i18n import normalize_lang, risk_label
 from citeguard.models import RISK_LEVELS
 
@@ -32,9 +33,13 @@ TITLE_ROUTES: frozenset[str] = frozenset(
     }
 )
 NOT_FOUND_QUORUM: int = 3
+PRIMARY_GENERAL_REGISTRIES: frozenset[str] = frozenset(
+    {"crossref", "crossref_title", "openalex", "openalex_title"}
+)
 DISTINCTIVE_TITLE_WORDS: int = 4
 
 _NON_PAPER_TYPES = frozenset({"online", "software", "webpage", "manual"})
+_BOOK_TYPES = frozenset({"book", "inbook", "booklet"})
 _NON_PAPER_PATH_RE = re.compile(r"/(?:blog|docs|documentation|help)(?:[/?#]|$)", re.I)
 
 _MESSAGES: dict[str, dict[str, str]] = {
@@ -42,6 +47,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "RES_TYPE": "条目明确声明为软件、网页或手册",
         "RES_GITHUB": "链接指向 GitHub 仓库或项目页",
         "RES_HF": "链接指向 Hugging Face 平台页面",
+        "RES_HF_DOI": "DOI 属于 Hugging Face 模型/数据集前缀（10.57967/hf/*）",
         "RES_GITHUB_IO": "链接指向 GitHub Pages 项目主页",
         "RES_DOCS_HOST": "链接指向文档站点（docs.*）",
         "RES_BLOG_PATH": "链接指向博客、文档或帮助中心路径",
@@ -56,18 +62,25 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "NON_PAPER_UNKNOWN": (
             "疑似软件、网页或文档等非论文资源（{signals}）；论文数据库通常不收录，请打开链接或官网确认是否存在"
         ),
+        "BOOK_UNVERIFIED_UNKNOWN": (
+            "图书/专著条目在学术论文数据库中覆盖有限，暂无法仅凭论文检索确认存在性，请核对 ISBN 或出版商目录"
+        ),
         "PDF_GLUED_UNKNOWN": "题名疑似包含 PDF 提取粘连伪影（长连续无空格词段），暂无法确认文献存在性，请对照原文核对",
         "NEAR_TITLE_NO_OVERLAP": "存在题名几乎相同的文献「{title}」，但作者没有交集",
         "MULTI_SOURCE_NOT_FOUND": "已完成检索的 {count} 个来源均未找到匹配记录",
         "MULTI_SOURCE_NOT_FOUND_FAILED": "（另有 {failed} 个来源未能访问）",
+        "PRIMARY_REGISTRY_UNAVAILABLE": (
+            "核心综合文献库（Crossref/OpenAlex）未完成查询，无法仅凭领域/预印本库判定文献不存在"
+        ),
         "GENERIC_NOT_FOUND": "已完成检索的数据库均未找到匹配记录",
         "GENERIC_SHORT_TITLE": (
             "题名过于常见（{words} 个词），匹配到的可能是同名文献；请补充 DOI 或 arXiv 编号后复核"
         ),
-        "AUTHOR_MAJORITY_MISMATCH": "{prefix}题名一致或相近，但至少半数作者不同（{wrong}/{declared} 位不一致）",
-        "AUTHOR_PARTIAL_MISMATCH": "{prefix}部分作者与来源不一致（{wrong}/{declared} 位），可能是姓名格式或署名错误",
+        "AUTHOR_MAJORITY_MISMATCH": "{prefix}题名一致或相近，但至少半数作者与来源不一致（{wrong}/{declared} 位）",
+        "AUTHOR_SIGNIFICANT_MISMATCH": "{prefix}题名一致或相近，但多位或较高比例作者与来源不一致（{wrong}/{declared} 位），疑似局部篡改或拼接",
+        "AUTHOR_PARTIAL_MISMATCH": "{prefix}少数作者与来源不一致（{wrong}/{declared} 位），可能是姓名格式或署名错误",
         "AUTHOR_CONFLICT_NEUTRAL": "{prefix}题名一致或相近，但作者名单与来源存在冲突，请核对原始署名",
-        "TITLE_MISMATCH_MED": "找到的最接近文献题名存在关键差异（否定词、编号或整体不同）",
+        "TITLE_MISMATCH_MED": "找到的最接近文献题名存在关键差异（否定词、反义词、编号或整体不同）",
         "DOI_MISMATCH_MED": "DOI 与找到的文献不一致",
         "GITHUB_CITATION_TARGET": (
             "GitHub 仓库的引用说明（CITATION.cff / README）推荐引用关联论文，题名或作者与软件条目本身不同；"
@@ -79,6 +92,17 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "NON_PAPER_WEBPAGE_TITLE": (
             "非论文网页可访问，但网页 HTML 标题与引用描述格式不同，请打开链接核对页面主体内容"
         ),
+        "PREPRINT_ARXIV_DOI_LOW": (
+            "题名与作者一致，但来源匹配到了该文献的 arXiv 预印本 DOI（10.48550/arXiv.*），"
+            "与提交的正式出版商 DOI 不同；请核对版本对应的 DOI"
+        ),
+        "ZENODO_SINGLE_UPLOADER_LOW": (
+            "Zenodo 制品记录（10.5281/zenodo.*）仅登记了 1 位上传者且已与提交作者匹配，"
+            "其余合著者可能未在 Zenodo 完整列出，请核对原文署名"
+        ),
+        "HF_DOI_TITLE_LOW": (
+            "记录属于 Hugging Face 模型/数据集 DOI（10.57967/hf/*），仓库名称/版本号尾缀可能与引用描述不同，请核对模型卡页面"
+        ),
         "BIB_SLIP": "书目信息与来源存在差异：{codes}",
         "PENDING_CONSTRAINTS": "进一步复核仍有未解决的问题：{codes}",
         "INCOMPLETE_SEARCH": "核查未完成：{searched} 个来源完成检索，{failed} 个来源未能访问",
@@ -88,6 +112,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "RES_TYPE": "entry explicitly declared as software, webpage, or manual",
         "RES_GITHUB": "URL points to a GitHub repository/page",
         "RES_HF": "URL points to a Hugging Face page",
+        "RES_HF_DOI": "DOI belongs to Hugging Face model/dataset prefix (10.57967/hf/*)",
         "RES_GITHUB_IO": "URL points to a GitHub Pages site",
         "RES_DOCS_HOST": "URL points to a documentation host (docs.*)",
         "RES_BLOG_PATH": "URL points to a /blog/, /docs/, or /help/ path",
@@ -103,6 +128,10 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Likely non-paper software, webpage, or documentation resource ({signals}); "
             "academic registries rarely index these, so verify the URL directly"
         ),
+        "BOOK_UNVERIFIED_UNKNOWN": (
+            "Book/monograph entries have limited coverage in academic paper registries; "
+            "verify via ISBN or publisher catalog"
+        ),
         "PDF_GLUED_UNKNOWN": (
             "Title appears to contain glued-word PDF extraction artifacts; "
             "cannot determine existence without checking the original source"
@@ -112,6 +141,10 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "MULTI_SOURCE_NOT_FOUND": "No matching record found across {count} completed title searches",
         "MULTI_SOURCE_NOT_FOUND_FAILED": " ({failed} additional sources failed to respond)",
+        "PRIMARY_REGISTRY_UNAVAILABLE": (
+            "Core general registries (Crossref/OpenAlex) did not complete; "
+            "cannot infer non-existence from specialized or preprint sources alone"
+        ),
         "GENERIC_NOT_FOUND": "No matching record found across completed database searches",
         "GENERIC_SHORT_TITLE": (
             "Title is very short ({words} words) and may collide with a namesake; "
@@ -121,8 +154,12 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "{prefix}Title matches or is similar, but at least half of the authors differ "
             "({wrong}/{declared} unmatched)"
         ),
+        "AUTHOR_SIGNIFICANT_MISMATCH": (
+            "{prefix}Title matches or is similar, but a substantial share of authors differ "
+            "({wrong}/{declared} unmatched); suspected partial coauthor swap"
+        ),
         "AUTHOR_PARTIAL_MISMATCH": (
-            "{prefix}Some authors differ from source ({wrong}/{declared} unmatched); "
+            "{prefix}A small share of authors differ from source ({wrong}/{declared} unmatched); "
             "check spelling or attribution"
         ),
         "AUTHOR_CONFLICT_NEUTRAL": (
@@ -130,7 +167,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "verify original authorship"
         ),
         "TITLE_MISMATCH_MED": (
-            "Closest matched record differs critically in title (negation, numbering, or overall text)"
+            "Closest matched record differs critically in title (negation, polarity, numbering, or overall text)"
         ),
         "DOI_MISMATCH_MED": "Submitted DOI differs from the matched publication",
         "GITHUB_CITATION_TARGET": (
@@ -145,6 +182,18 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "NON_PAPER_WEBPAGE_TITLE": (
             "Non-paper webpage is reachable, but its HTML <title> differs from the citation "
             "description; open the URL to verify"
+        ),
+        "PREPRINT_ARXIV_DOI_LOW": (
+            "Title and authors match, but the source matched the work's arXiv preprint DOI "
+            "(10.48550/arXiv.*) rather than the submitted publisher DOI; verify edition DOI"
+        ),
+        "ZENODO_SINGLE_UPLOADER_LOW": (
+            "Zenodo artifact deposit (10.5281/zenodo.*) lists only 1 uploader who matches the "
+            "submitted authors; coauthors may simply be omitted in the Zenodo record"
+        ),
+        "HF_DOI_TITLE_LOW": (
+            "Record uses a Hugging Face model/dataset DOI (10.57967/hf/*); repository slug or "
+            "version suffix may differ from the citation description, so verify the model card"
         ),
         "BIB_SLIP": "Bibliographic fields differ from source: {codes}",
         "PENDING_CONSTRAINTS": "Unresolved issues remain after follow-up: {codes}",
@@ -173,6 +222,16 @@ def _entry_fields(result: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _has_academic_venue(fields: dict[str, Any]) -> bool:
+    """Return True when journal/booktitle names a genuine academic venue (not a platform blurb)."""
+    venue = str(fields.get("journal") or fields.get("booktitle") or "").strip()
+    return bool(venue) and is_known_academic_venue(venue)
+
+
+def _is_hf_doi(doi: str) -> bool:
+    return normalize_doi(doi).casefold().startswith("10.57967/hf/")
+
+
 def resource_reasons(result: dict[str, Any], *, lang: str = "zh") -> list[str]:
     """Detect STRONG non-paper resource signals ONLY (never broad CS title keywords)."""
     resolved_lang = normalize_lang(lang)
@@ -182,7 +241,15 @@ def resource_reasons(result: dict[str, Any], *, lang: str = "zh") -> list[str]:
     if kind in _NON_PAPER_TYPES:
         signals.append(_msg("RES_TYPE", resolved_lang))
 
-    if fields.get("journal") or fields.get("booktitle"):
+    bib_doi = str(fields.get("doi") or result.get("bib_doi") or "").strip()
+    api_doi = str((result.get("api_data") or {}).get("doi") or "").strip()
+    if _is_hf_doi(bib_doi) or _is_hf_doi(api_doi):
+        signals.append(_msg("RES_HF_DOI", resolved_lang))
+
+    has_academic_id = bool(
+        (bib_doi and not _is_hf_doi(bib_doi)) or extract_arxiv_id(fields)
+    )
+    if has_academic_id or _has_academic_venue(fields):
         return signals
 
     url = str(fields.get("url") or "").strip()
@@ -319,6 +386,22 @@ def _triage_unmatched(
                 [],
                 [],
             )
+        fields = _entry_fields(result)
+        kind = str(fields.get("ENTRYTYPE") or "").casefold()
+        has_id = bool(
+            str(fields.get("doi") or result.get("bib_doi") or "").strip()
+            or extract_arxiv_id(fields)
+        )
+        if kind in _BOOK_TYPES and not has_id:
+            return (
+                {
+                    "level": "unknown",
+                    "label": risk_label("unknown", lang),
+                    "reasons": [_msg("BOOK_UNVERIFIED_UNKNOWN", lang)],
+                },
+                [],
+                [],
+            )
         signals = resource_reasons(result, lang=lang)
         if signals:
             sep = "、" if lang == "zh" else "; "
@@ -339,13 +422,71 @@ def _triage_unmatched(
             _msg("NEAR_TITLE_NO_OVERLAP", lang, title=near_titles[0].get("title", ""))
         )
     elif len(no_match_sources) >= NOT_FOUND_QUORUM:
-        reason = _msg("MULTI_SOURCE_NOT_FOUND", lang, count=len(no_match_sources))
-        if failed:
-            reason += _msg("MULTI_SOURCE_NOT_FOUND_FAILED", lang, failed=len(failed))
-        high.append(reason)
+        primary_completed_no_match = any(
+            src in PRIMARY_GENERAL_REGISTRIES for src in no_match_sources
+        ) or any(
+            isinstance(item, dict)
+            and item.get("source") in PRIMARY_GENERAL_REGISTRIES
+            and item.get("outcome") == "no_match"
+            for item in (result.get("source_trace") or [])
+        )
+        if status == "UNVERIFIED" and not primary_completed_no_match:
+            if not has_high:
+                return (
+                    {
+                        "level": "unknown",
+                        "label": risk_label("unknown", lang),
+                        "reasons": [_msg("PRIMARY_REGISTRY_UNAVAILABLE", lang)],
+                    },
+                    [],
+                    [],
+                )
+        else:
+            reason = _msg("MULTI_SOURCE_NOT_FOUND", lang, count=len(no_match_sources))
+            if failed:
+                reason += _msg("MULTI_SOURCE_NOT_FOUND_FAILED", lang, failed=len(failed))
+            high.append(reason)
     elif status == "NOT_FOUND" and not title_outcomes:
         high.append(_msg("GENERIC_NOT_FOUND", lang))
     return None, high, medium
+
+
+def _is_zenodo_single_uploader_match(
+    comparison: dict[str, Any],
+    mismatch: dict[str, Any],
+    wrong: int | None,
+    declared: int | None,
+) -> bool:
+    """Return True when a Zenodo deposit lists only 1 uploader who matched the BibTeX authors."""
+    api_data = comparison.get("api_data") or {}
+    api_doi = normalize_doi(str(api_data.get("doi") or "")).casefold()
+    if not api_doi.startswith("10.5281/zenodo."):
+        return False
+
+    source_count = mismatch.get("source_count")
+    if not isinstance(source_count, int) or isinstance(source_count, bool):
+        raw_src = api_data.get("authors")
+        if not isinstance(raw_src, list):
+            raw_src = (comparison.get("checks") or {}).get("authors", {}).get("source_value")
+        source_count = (
+            len([a for a in raw_src if isinstance(a, str) and a.strip()])
+            if isinstance(raw_src, list)
+            else 0
+        )
+
+    matched_count = mismatch.get("matched_count")
+    if not isinstance(matched_count, int) or isinstance(matched_count, bool):
+        if (
+            isinstance(declared, int)
+            and not isinstance(declared, bool)
+            and isinstance(wrong, int)
+            and not isinstance(wrong, bool)
+        ):
+            matched_count = max(0, declared - wrong)
+        else:
+            matched_count = 0
+
+    return source_count == 1 and matched_count == 1
 
 
 def _triage_author_mismatch(
@@ -376,6 +517,9 @@ def _triage_author_mismatch(
 
     wrong = mismatch.get("unmatched_count")
     declared = mismatch.get("declared_count")
+    if _is_zenodo_single_uploader_match(comparison, mismatch, wrong, declared):
+        low.append(_msg("ZENODO_SINGLE_UPLOADER_LOW", lang))
+        return
     has_valid_counts = (
         isinstance(wrong, int)
         and not isinstance(wrong, bool)
@@ -387,10 +531,21 @@ def _triage_author_mismatch(
     if not distinctive and not via_identifier:
         low.append(_msg("GENERIC_SHORT_TITLE", lang, words=title_words))
     elif has_valid_counts:
-        if wrong / declared >= 0.5:
+        ratio = wrong / declared
+        if ratio >= 0.5:
             medium.append(
                 _msg(
                     "AUTHOR_MAJORITY_MISMATCH",
+                    lang,
+                    prefix=prefix,
+                    wrong=wrong,
+                    declared=declared,
+                )
+            )
+        elif declared >= 2 and ratio >= 0.30:
+            medium.append(
+                _msg(
+                    "AUTHOR_SIGNIFICANT_MISMATCH",
                     lang,
                     prefix=prefix,
                     wrong=wrong,
@@ -444,6 +599,25 @@ def _finalize_risk(
     return {"level": level, "label": risk_label(level, lang), "reasons": reasons}
 
 
+def _is_preprint_arxiv_doi_mismatch(
+    result: dict[str, Any],
+    api_data: dict[str, Any],
+    codes: set[str],
+) -> bool:
+    """Return True when DOI_MISMATCH is only an arXiv DataCite DOI on the exact same paper."""
+    if "DOI_MISMATCH" not in codes or "AUTHOR_MISMATCH" in codes or "TITLE_MISMATCH" in codes:
+        return False
+    if "ARXIV_NOT_FOUND" in codes or "ARXIV_MISMATCH" in codes:
+        return False
+    api_doi = normalize_doi(str(api_data.get("doi") or "")).casefold()
+    if not api_doi.startswith("10.48550/arxiv."):
+        return False
+    checks = result.get("checks") or {}
+    title_ok = checks.get("title", {}).get("state") == "matched"
+    authors_ok = checks.get("authors", {}).get("state") in {"matched", "needs_review"}
+    return title_ok and authors_ok
+
+
 def _triage_matched_conflicts(
     result: dict[str, Any],
     *,
@@ -456,6 +630,7 @@ def _triage_matched_conflicts(
     title_words: int,
     is_github_citation: bool,
     extraction_glued_suffix: bool,
+    is_hf_doi_resource: bool,
     lang: str,
     high: list[str],
     medium: list[str],
@@ -483,25 +658,43 @@ def _triage_matched_conflicts(
             )
 
     is_github_repo_fallback = api_data.get("metadata_route") == "github_repository_title"
-    is_reachable_non_paper_webpage = (
-        (result.get("source") == "webpage" or api_data.get("source") == "webpage")
-        and bool(result.get("api_data"))
-        and bool(resource_reasons(result, lang=lang))
+    fields = _entry_fields(result)
+    bib_doi = str(fields.get("doi") or result.get("bib_doi") or "").strip()
+    has_academic_id = bool(
+        (bib_doi and not _is_hf_doi(bib_doi)) or extract_arxiv_id(fields)
     )
-    if is_reachable_non_paper_webpage and "TITLE_MISMATCH" in codes and not is_github_repo_fallback:
+    is_web_source = (
+        result.get("source") in {"webpage", "page_metadata"}
+        or api_data.get("source") in {"webpage", "page_metadata"}
+    )
+    is_reachable_standalone_webpage = (
+        is_web_source
+        and bool(result.get("api_data"))
+        and not via_identifier
+        and not has_academic_id
+        and not _has_academic_venue(fields)
+        and (bool(str(fields.get("url") or "").strip()) or bool(resource_reasons(result, lang=lang)))
+    )
+    if is_reachable_standalone_webpage and "TITLE_MISMATCH" in codes and not is_github_repo_fallback:
         low.append(_msg("NON_PAPER_WEBPAGE_TITLE", lang))
+    if is_hf_doi_resource and "TITLE_MISMATCH" in codes:
+        low.append(_msg("HF_DOI_TITLE_LOW", lang))
     if (
         "TITLE_MISMATCH" in codes
         and not via_identifier
         and bool(result.get("api_data"))
         and not is_github_repo_fallback
         and not is_github_citation
-        and not is_reachable_non_paper_webpage
+        and not is_reachable_standalone_webpage
+        and not is_hf_doi_resource
         and not extraction_glued_suffix
     ):
         medium.append(_msg("TITLE_MISMATCH_MED", lang))
     if "DOI_MISMATCH" in codes and not high:
-        medium.append(_msg("DOI_MISMATCH_MED", lang))
+        if _is_preprint_arxiv_doi_mismatch(result, api_data, codes):
+            low.append(_msg("PREPRINT_ARXIV_DOI_LOW", lang))
+        else:
+            medium.append(_msg("DOI_MISMATCH_MED", lang))
     if status in {"WARNING", "ERROR"} and not high and not medium and not low:
         sep = "、" if lang == "zh" else ", "
         low.append(
@@ -562,6 +755,11 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         and bool(api_data.get("title"))
         and is_title_with_glued_suffix(raw_title, str(api_data.get("title") or ""))
     )
+    api_doi = str(api_data.get("doi") or "").strip()
+    is_hf_doi_resource = _is_hf_doi(api_doi) or _is_hf_doi(doi)
+    hf_same_doi = _is_hf_doi(api_doi) and (
+        not doi or normalize_doi(doi).casefold() == normalize_doi(api_doi).casefold()
+    )
 
     high, medium = _identifier_and_retraction_reasons(
         codes=codes,
@@ -570,7 +768,7 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         registry=registry,
         via_identifier=via_identifier,
         is_retracted=is_retracted,
-        exempt_glued_title_mismatch=extraction_glued_suffix,
+        exempt_glued_title_mismatch=extraction_glued_suffix or hf_same_doi,
         lang=resolved_lang,
     )
     pending_constraints = _pending_followup_constraints(result, codes, secondary_codes, review)
@@ -615,6 +813,7 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         title_words=title_words,
         is_github_citation=is_github_citation,
         extraction_glued_suffix=extraction_glued_suffix,
+        is_hf_doi_resource=is_hf_doi_resource,
         lang=resolved_lang,
         high=high,
         medium=medium,

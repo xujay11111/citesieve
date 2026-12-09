@@ -60,7 +60,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "TITLE_WORD_ORDER": "标题词序与来源不同，请核查是否为同一文献。",
         "TITLE_CRITICAL_DIFF": (
-            "标题的否定词或编号不同（{words}），相似度 {score:.1f}% 不能视为同一文献。"
+            "标题存在关键语义冲突（否定词、反义词或编号不同：{words}），相似度 {score:.1f}% 不能视为同一文献。"
         ),
         "TITLE_MINOR_WORDS": (
             "标题与来源存在细微词语差异（{words}，相似度 {score:.1f}%），请对照原文确认。"
@@ -100,7 +100,8 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "TITLE_WORD_ORDER": "Title word order differs from the source; verify work identity.",
         "TITLE_CRITICAL_DIFF": (
-            "Title differs on negation or model/version numbers ({words}; similarity {score:.1f}%)."
+            "Title differs critically on negation, polarity/antonym, or model/version numbers "
+            "({words}; similarity {score:.1f}%)."
         ),
         "TITLE_MINOR_WORDS": (
             "Minor title word difference ({words}; similarity {score:.1f}%); please verify."
