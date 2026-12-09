@@ -2,7 +2,7 @@
 Briefly describe the motivation and changes in this pull request.
 
 ## Checklist
-- [ ] Respects CiteGuard's acyclic layer boundaries (`models` → `i18n` → `core` → `sources` → `project` → `workflow` / `web`).
+- [ ] Respects CiteSieve's acyclic layer boundaries (`models` → `i18n` → `core` → `sources` → `project` → `workflow` / `web`).
 - [ ] All unit tests pass (`pytest -v`).
 - [ ] Lint checks pass cleanly (`ruff check src tests scripts`).
 - [ ] Frontend tests pass (`node --test tests/web/workbench.test.cjs`), with zero external CDN URLs and zero inline `style=` attributes if touching `web/`.

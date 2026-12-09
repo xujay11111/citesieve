@@ -1,4 +1,4 @@
-"""Offline tests for citeguard.project.latex."""
+"""Offline tests for citesieve.project.latex."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from citeguard.project.latex import active_tex, collect_latex_project, extract_cited_keys
+from citesieve.project.latex import active_tex, collect_latex_project, extract_cited_keys
 
 
 def test_newcommand_mycitecolor_produces_no_error(tmp_path: Path) -> None:

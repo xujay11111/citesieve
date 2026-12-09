@@ -52,6 +52,6 @@ paper/
 *.report.json
 *.report.csv
 *.patch
-.citeguard/
+.citesieve/
 .local/
 tmp/

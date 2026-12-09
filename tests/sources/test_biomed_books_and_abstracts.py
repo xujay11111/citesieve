@@ -9,27 +9,27 @@ from typing import Any
 
 import pytest
 
-from citeguard.sources import abstracts as abstracts_mod
-from citeguard.sources import arxiv as arxiv_mod
-from citeguard.sources import biomed as biomed_mod
-from citeguard.sources import books as books_mod
-from citeguard.sources import cs as cs_mod
-from citeguard.sources import health as health_mod
-from citeguard.sources import registries as registries_mod
-from citeguard.sources.abstracts import fetch_abstract_for_result
-from citeguard.sources.arxiv import fetch_arxiv_metadata, search_arxiv_candidates
-from citeguard.sources.biomed import fetch_europe_pmc_doi, fetch_pmid, search_europe_pmc
-from citeguard.sources.books import search_openlibrary_books
-from citeguard.sources.cs import search_openreview
-from citeguard.sources.health import check_sources_health
-from citeguard.sources.http import ApiRequestError
-from citeguard.sources.registries import (
+from citesieve.sources import abstracts as abstracts_mod
+from citesieve.sources import arxiv as arxiv_mod
+from citesieve.sources import biomed as biomed_mod
+from citesieve.sources import books as books_mod
+from citesieve.sources import cs as cs_mod
+from citesieve.sources import health as health_mod
+from citesieve.sources import registries as registries_mod
+from citesieve.sources.abstracts import fetch_abstract_for_result
+from citesieve.sources.arxiv import fetch_arxiv_metadata, search_arxiv_candidates
+from citesieve.sources.biomed import fetch_europe_pmc_doi, fetch_pmid, search_europe_pmc
+from citesieve.sources.books import search_openlibrary_books
+from citesieve.sources.cs import search_openreview
+from citesieve.sources.health import check_sources_health
+from citesieve.sources.http import ApiRequestError
+from citesieve.sources.registries import (
     fetch_crossref_doi,
     reconstruct_openalex_abstract,
     search_openalex_title,
     strip_jats_xml,
 )
-from citeguard.sources.runtime import Runtime, SourceCoordinator
+from citesieve.sources.runtime import Runtime, SourceCoordinator
 
 # ── Europe PMC / PubMed tests ─────────────────────────────────────────────────
 
@@ -498,7 +498,7 @@ def test_coordinator_concurrency_and_health_probes_with_grobid(
             return _Resp()
 
     monkeypatch.setattr(health_mod, "build_opener", lambda **kwargs: _FakeProbeOpener())
-    monkeypatch.delenv("CITEGUARD_GROBID_URL", raising=False)
+    monkeypatch.delenv("CITESIEVE_GROBID_URL", raising=False)
 
     rt = Runtime(cache_dir=tmp_path)
     report = check_sources_health(

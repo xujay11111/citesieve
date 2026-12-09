@@ -1,4 +1,4 @@
-"""Unit and edge-case tests for citeguard.core.loader."""
+"""Unit and edge-case tests for citesieve.core.loader."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from citeguard.core.loader import (
+from citesieve.core.loader import (
     BibInput,
     inspect_bib,
     load_bib,

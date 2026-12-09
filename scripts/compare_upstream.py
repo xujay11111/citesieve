@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Head-to-head offline benchmark comparison: CiteGuard vs upstream bibtex-verifier.
+"""Head-to-head offline benchmark comparison: CiteSieve vs upstream bibtex-verifier.
 
-Runs both CiteGuard and upstream `bibtex_verifier.comparator.compare_entry` (when
+Runs both CiteSieve and upstream `bibtex_verifier.comparator.compare_entry` (when
 `upstream-main` is available locally) on the exact same 100-case adversarial benchmark
 (`benchmarks/adversarial_hallucinations.jsonl`) and outputs a transparent Markdown table.
 """
@@ -112,7 +112,7 @@ def compare_against_upstream(
     *,
     upstream_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Compare CiteGuard vs upstream bibtex-verifier offline on the same adversarial benchmark."""
+    """Compare CiteSieve vs upstream bibtex-verifier offline on the same adversarial benchmark."""
     cases = load_jsonl(dataset_path)
     cg_out = run_offline_mode(dataset_path)
     cg_by_cat: dict[str, list[bool]] = defaultdict(list)
@@ -152,8 +152,8 @@ def compare_against_upstream(
             {
                 "category": cat,
                 "total": total,
-                "citeguard_detected": cg_hits,
-                "citeguard_recall": round(cg_hits / max(1, total), 4),
+                "citesieve_detected": cg_hits,
+                "citesieve_recall": round(cg_hits / max(1, total), 4),
                 "upstream_detected": up_hits,
                 "upstream_recall": round(up_hits / max(1, total), 4) if up_hits is not None else None,
             }
@@ -166,8 +166,8 @@ def compare_against_upstream(
         "total_cases": total_cases,
         "upstream_available": upstream_available,
         "upstream_dir": str(up_dir),
-        "citeguard_total_detected": cg_total,
-        "citeguard_recall": round(cg_total / max(1, total_cases), 4),
+        "citesieve_total_detected": cg_total,
+        "citesieve_recall": round(cg_total / max(1, total_cases), 4),
         "upstream_total_detected": up_total_detected if upstream_available else None,
         "upstream_recall": round(up_total_detected / max(1, total_cases), 4)
         if upstream_available
@@ -183,7 +183,7 @@ def render_comparison_markdown(data: dict[str, Any]) -> str:
         return f"**{val * 100:.1f}%** ({hits}/{total})"
 
     lines = [
-        "# CiteGuard vs Upstream `bibtex-verifier` (Head-to-Head Offline Comparison)",
+        "# CiteSieve vs Upstream `bibtex-verifier` (Head-to-Head Offline Comparison)",
         "",
         f"Dataset: `{Path(data['dataset']).name}` ({data['total_cases']} high-difficulty adversarial cases)",
         "",
@@ -200,25 +200,25 @@ def render_comparison_markdown(data: dict[str, Any]) -> str:
         [
             "## 1. Adversarial Hallucination Detection Recall",
             "",
-            "| Category | Cases | CiteGuard (`high`/`medium`) | Upstream `bibtex-verifier` (`ERROR`/`NOT_FOUND`) |",
+            "| Category | Cases | CiteSieve (`high`/`medium`) | Upstream `bibtex-verifier` (`ERROR`/`NOT_FOUND`) |",
             "| --- | ---: | ---: | ---: |",
         ]
     )
     for r in data["by_category"]:
         lines.append(
             f"| `{r['category']}` | {r['total']} "
-            f"| {_fmt(r['citeguard_recall'], r['citeguard_detected'], r['total'])} "
+            f"| {_fmt(r['citesieve_recall'], r['citesieve_detected'], r['total'])} "
             f"| {_fmt(r['upstream_recall'], r['upstream_detected'], r['total'])} |"
         )
     lines.extend(
         [
             f"| **Overall** | **{data['total_cases']}** "
-            f"| {_fmt(data['citeguard_recall'], data['citeguard_total_detected'], data['total_cases'])} "
+            f"| {_fmt(data['citesieve_recall'], data['citesieve_total_detected'], data['total_cases'])} "
             f"| {_fmt(data['upstream_recall'], data['upstream_total_detected'], data['total_cases'])} |",
             "",
             "## 2. Capability & Input Coverage Matrix",
             "",
-            "| Capability | CiteGuard (`v0.2-dev`) | Upstream `bibtex-verifier` |",
+            "| Capability | CiteSieve (`v0.2-dev`) | Upstream `bibtex-verifier` |",
             "| --- | --- | --- |",
             "| Input formats | `.zip`, `.tex`, `.bib`, `.bbl`, `.pdf`, `.txt`, `arxiv:<id>`, `openreview:<id>`, PDF URL, optional GROBID | `.bib` only |",
             "| Authoritative registries | Crossref, OpenAlex, arXiv (batch), OpenReview, DataCite, ACL FTS5, DBLP, S2, Europe PMC, Open Library, GitHub/Web | Crossref, DataCite, OpenAlex |",
@@ -235,7 +235,7 @@ def render_comparison_markdown(data: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Compare CiteGuard against upstream bibtex-verifier")
+    parser = argparse.ArgumentParser(description="Compare CiteSieve against upstream bibtex-verifier")
     parser.add_argument("--dataset", default=str(DEFAULT_ADVERSARIAL_PATH))
     parser.add_argument("--upstream-path", default="")
     parser.add_argument("-o", "--output", default="", help="Optional Markdown report output path")

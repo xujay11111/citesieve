@@ -1,10 +1,10 @@
-"""Unit and adversarial regression tests for citeguard.core.names."""
+"""Unit and adversarial regression tests for citesieve.core.names."""
 
 from __future__ import annotations
 
 import pytest
 
-from citeguard.core.names import (
+from citesieve.core.names import (
     ParsedAuthor,
     author_checks,
     east_asian_order_swap,

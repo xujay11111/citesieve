@@ -1,4 +1,4 @@
-"""Unit and adversarial regression tests for citeguard.core.compare."""
+"""Unit and adversarial regression tests for citesieve.core.compare."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from citeguard.core.compare import (
+from citesieve.core.compare import (
     canonical_venue_match,
     compare_entry,
     extract_arxiv_id,
@@ -18,7 +18,7 @@ from citeguard.core.compare import (
     normalize_venue,
     title_word_difference,
 )
-from citeguard.models import CHECK_STATES
+from citesieve.models import CHECK_STATES
 
 
 def test_normalize_title_strips_thousands_commas_before_punctuation() -> None:
@@ -407,15 +407,15 @@ def test_compare_entry_book_editors_doi_mismatch_and_software_version() -> None:
     sw = {
         "ID": "pkg1",
         "ENTRYTYPE": "software",
-        "title": "CiteGuard",
-        "author": "{CiteGuard Team}",
+        "title": "CiteSieve",
+        "author": "{CiteSieve Team}",
         "year": "2026",
         "version": "1.0.0",
     }
     sw_api = {
         "source": "github_citation",
-        "title": "CiteGuard",
-        "authors": ["CiteGuard Team"],
+        "title": "CiteSieve",
+        "authors": ["CiteSieve Team"],
         "year": "2026",
         "software_version": "v2.0.0",
     }

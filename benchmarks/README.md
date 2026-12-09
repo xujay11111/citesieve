@@ -1,6 +1,6 @@
-# CiteGuard Cross-Discipline Public Benchmarks
+# CiteSieve Cross-Discipline Public Benchmarks
 
-CiteGuard evaluates hallucination detection and false-positive control transparently across **both adversarial fabrications and uncurated real multi-discipline papers**, with **zero `OK`-prefilter circularity**.
+CiteSieve evaluates hallucination detection and false-positive control transparently across **both adversarial fabrications and uncurated real multi-discipline papers**, with **zero `OK`-prefilter circularity**.
 
 ## Design Principles
 

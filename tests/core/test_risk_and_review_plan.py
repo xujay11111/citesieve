@@ -8,15 +8,15 @@ import json
 
 import pytest
 
-import citeguard.core as core
-from citeguard.core.compare import compare_entry
-from citeguard.core.review_plan import (
+import citesieve.core as core
+from citesieve.core.compare import compare_entry
+from citesieve.core.review_plan import (
     build_review_plan,
     review_plan_csv,
     review_plan_markdown,
     review_section,
 )
-from citeguard.core.risk import annotate_results, assess_risk, resource_reasons
+from citesieve.core.risk import annotate_results, assess_risk, resource_reasons
 
 
 def _trace(*pairs: tuple[str, str]) -> list[dict[str, str]]:
@@ -393,7 +393,7 @@ def test_core_layer_isolation_never_imports_higher_layers() -> None:
     from pathlib import Path
 
     core_dir = Path(core.__file__).resolve().parent
-    forbidden = ("citeguard.sources", "citeguard.project", "citeguard.workflow", "citeguard.web")
+    forbidden = ("citesieve.sources", "citesieve.project", "citesieve.workflow", "citesieve.web")
     for path in core_dir.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):

@@ -1,4 +1,4 @@
-name: "CiteGuard Citation Audit"
+name: "CiteSieve Citation Audit"
 description: "Verify academic BibTeX/LaTeX citations against Crossref, OpenAlex, arXiv, OpenReview, DBLP, and ACL Anthology in CI."
 author: "XUJay111"
 
@@ -34,13 +34,13 @@ inputs:
   report-path:
     description: "Destination path for the Markdown report"
     required: false
-    default: "citeguard-report.md"
+    default: "citesieve-report.md"
   python-version:
     description: "Python version to install"
     required: false
     default: "3.11"
-  citeguard-version:
-    description: "Optional version spec for citeguard (e.g. '==0.1.0'); empty installs latest"
+  citesieve-version:
+    description: "Optional version spec for citesieve (e.g. '==0.1.0'); empty installs latest"
     required: false
     default: ""
   openalex-api-key:
@@ -78,17 +78,17 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
-    - name: Install CiteGuard
+    - name: Install CiteSieve
       shell: bash
       run: |
         python -m pip install --upgrade pip
         if [ -f "${{ github.action_path }}/pyproject.toml" ]; then
           python -m pip install "${{ github.action_path }}"
         else
-          python -m pip install "citeguard${{ inputs.citeguard-version }}"
+          python -m pip install "citesieve${{ inputs.citesieve-version }}"
         fi
 
-    - name: Run CiteGuard Audit
+    - name: Run CiteSieve Audit
       id: audit
       shell: bash
       env:
@@ -97,7 +97,7 @@ runs:
         CROSSREF_MAILTO: ${{ inputs.crossref-email || env.CROSSREF_MAILTO }}
       run: |
         set +e
-        CMD=(citeguard check "${{ inputs.path }}" --lang "${{ inputs.lang }}" --format md -o "${{ inputs.report-path }}" --fail-on "${{ inputs.fail-on }}" --json)
+        CMD=(citesieve check "${{ inputs.path }}" --lang "${{ inputs.lang }}" --format md -o "${{ inputs.report-path }}" --fail-on "${{ inputs.fail-on }}" --json)
         if [ -n "${{ inputs.main }}" ]; then
           CMD+=(--main "${{ inputs.main }}")
         fi
@@ -111,7 +111,7 @@ runs:
           CMD+=(--email "${{ inputs.crossref-email }}")
         fi
 
-        "${CMD[@]}" > citeguard-report.json
+        "${CMD[@]}" > citesieve-report.json
         EXIT_CODE=$?
 
         if [ -f "${{ inputs.report-path }}" ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
@@ -123,7 +123,7 @@ runs:
         from pathlib import Path
         out = Path(os.environ["GITHUB_OUTPUT"])
         high, med, review = 0, 0, "false"
-        rp = Path("citeguard-report.json")
+        rp = Path("citesieve-report.json")
         if rp.is_file():
             try:
                 data = json.loads(rp.read_text(encoding="utf-8"))

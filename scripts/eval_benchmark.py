@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Transparent, non-selection-biased public evaluation benchmark for CiteGuard.
+"""Transparent, non-selection-biased public evaluation benchmark for CiteSieve.
 
-Evaluates CiteGuard's full verification + hallucination-triage pipeline across:
+Evaluates CiteSieve's full verification + hallucination-triage pipeline across:
   1. Adversarial hallucination cases (real authors + fake sequel, swapped coauthors,
      semantic keyword negation, fabricated/non-existent arXiv ID, retracted paper).
   2. Diverse real multi-type references (CS venue abbreviations like NeurIPS/ACL,
@@ -30,8 +30,8 @@ _REPO_SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
-from citeguard import sources  # noqa: E402
-from citeguard.workflow.pipeline import verify_reference  # noqa: E402
+from citesieve import sources  # noqa: E402
+from citesieve.workflow.pipeline import verify_reference  # noqa: E402
 
 
 @dataclass
@@ -435,14 +435,14 @@ def run_benchmark(*, live: bool = False) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="CiteGuard public citation triage benchmark")
+    parser = argparse.ArgumentParser(description="CiteSieve public citation triage benchmark")
     parser.add_argument("--live", action="store_true", help="Query real external APIs instead of offline fixtures")
     parser.add_argument("--json-out", default="", help="Write JSON benchmark summary to path")
     args = parser.parse_args(argv)
 
     summary = run_benchmark(live=args.live)
     console = Console()
-    table = Table(title=f"CiteGuard Public Benchmark ({summary['mode']})", show_header=True)
+    table = Table(title=f"CiteSieve Public Benchmark ({summary['mode']})", show_header=True)
     table.add_column("Case ID", style="bold")
     table.add_column("Category")
     table.add_column("Subtype")

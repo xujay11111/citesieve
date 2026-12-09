@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/citeguard
+      url: https://pypi.org/p/citesieve
     permissions:
       id-token: write
     steps:

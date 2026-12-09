@@ -12,19 +12,19 @@ from unittest.mock import patch
 
 import pytest
 
-from citeguard import sources
-from citeguard.workflow.batch import (
+from citesieve import sources
+from citesieve.workflow.batch import (
     batch_summary_csv,
     batch_summary_html,
     batch_summary_markdown,
     run_batch_audit,
 )
-from citeguard.workflow.claims import check_claims
-from citeguard.workflow.cli import main as cli_main
-from citeguard.workflow.jobs import make_report
-from citeguard.workflow.pipeline import verify_reference
-from citeguard.workflow.report import report_html, report_markdown
-from citeguard.workflow.server import create_server
+from citesieve.workflow.claims import check_claims
+from citesieve.workflow.cli import main as cli_main
+from citesieve.workflow.jobs import make_report
+from citesieve.workflow.pipeline import verify_reference
+from citesieve.workflow.report import report_html, report_markdown
+from citesieve.workflow.server import create_server
 
 
 def test_pipeline_routes_books_to_openlibrary_and_biomed_to_europe_pmc() -> None:
@@ -283,7 +283,7 @@ def test_batch_audit_leaderboard_sorting_and_formats(tmp_path: Path) -> None:
                 )
         return out
 
-    with patch("citeguard.workflow.batch.verify_entries", side_effect=fake_verify_entries):
+    with patch("citesieve.workflow.batch.verify_entries", side_effect=fake_verify_entries):
         report = run_batch_audit([clean_bib, risky_bib], follow_up=False, use_cache=False, lang="en")
 
     # Risky paper with retracted=1, high=1 MUST sort first!
@@ -381,7 +381,7 @@ def test_server_enrich_claims_compare_and_report_duplicates_rendering(tmp_path: 
         headers: dict[str, str] = {"Host": f"127.0.0.1:{port}"}
         data = None
         if token:
-            headers["X-CiteGuard-Token"] = token
+            headers["X-CiteSieve-Token"] = token
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -396,7 +396,7 @@ def test_server_enrich_claims_compare_and_report_duplicates_rendering(tmp_path: 
 
     try:
         with (
-            patch("citeguard.workflow.jobs.verify_entries", side_effect=fake_verify),
+            patch("citesieve.workflow.jobs.verify_entries", side_effect=fake_verify),
             patch.object(
                 sources,
                 "fetch_abstract_for_result",
@@ -584,8 +584,8 @@ def test_cli_batch_enrich_and_precommit_hooks_yaml(tmp_path: Path) -> None:
         ]
 
     with (
-        patch("citeguard.workflow.cli.verify_entries", side_effect=fake_verify),
-        patch("citeguard.workflow.batch.verify_entries", side_effect=fake_verify),
+        patch("citesieve.workflow.cli.verify_entries", side_effect=fake_verify),
+        patch("citesieve.workflow.batch.verify_entries", side_effect=fake_verify),
     ):
         rc_enrich = cli_main(
             [
@@ -626,15 +626,15 @@ def test_cli_batch_enrich_and_precommit_hooks_yaml(tmp_path: Path) -> None:
     hooks_file = Path(__file__).resolve().parents[2] / ".pre-commit-hooks.yaml"
     assert hooks_file.is_file()
     hooks_text = hooks_file.read_text(encoding="utf-8")
-    assert "id: citeguard-changed" in hooks_text
-    assert "citeguard check --changed-only --fail-on high" in hooks_text
+    assert "id: citesieve-changed" in hooks_text
+    assert "citesieve check --changed-only --fail-on high" in hooks_text
     assert r"files: \.bib$" in hooks_text
     # Ensure YAML parses cleanly if PyYAML is installed
     try:
         import yaml
 
         parsed = yaml.safe_load(hooks_text)
-        assert isinstance(parsed, list) and parsed[0]["id"] == "citeguard-changed"
+        assert isinstance(parsed, list) and parsed[0]["id"] == "citesieve-changed"
     except ImportError:
         pass
 
@@ -650,10 +650,10 @@ def test_public_readiness_llm_ux_demo_zip_and_templates(
     import base64
     from collections import Counter
 
-    from citeguard import __version__
-    from citeguard.core.duplicates import find_duplicate_entries
-    from citeguard.project.intake import preview_input
-    from citeguard.workflow.server import investigate_reference
+    from citesieve import __version__
+    from citesieve.core.duplicates import find_duplicate_entries
+    from citesieve.project.intake import preview_input
+    from citesieve.workflow.server import investigate_reference
 
     # 1. _llm_claim_check() zh prompt explicitly requests Simplified Chinese & sends User-Agent
     captured_reqs: list[Any] = []
@@ -728,13 +728,13 @@ def test_public_readiness_llm_ux_demo_zip_and_templates(
     assert len(captured_reqs) == 1
     sent_body = json.loads(captured_reqs[0].data.decode("utf-8"))
     assert "Simplified Chinese (简体中文)" in sent_body["messages"][0]["content"]
-    assert captured_reqs[0].get_header("User-agent") == f"CiteGuard/{__version__}"
+    assert captured_reqs[0].get_header("User-agent") == f"CiteSieve/{__version__}"
 
-    # 2. CLI --allow-private-provider + CITEGUARD_LLM_API_KEY env fallback pass cleanly to check_claims
+    # 2. CLI --allow-private-provider + CITESIEVE_LLM_API_KEY env fallback pass cleanly to check_claims
     demo_dir = Path(__file__).resolve().parents[2] / "examples" / "demo_paper"
     demo_zip = demo_dir / "demo_paper.zip"
     assert demo_zip.is_file()
-    monkeypatch.setenv("CITEGUARD_LLM_API_KEY", "test-ephemeral-token")
+    monkeypatch.setenv("CITESIEVE_LLM_API_KEY", "test-ephemeral-token")
     seen_claim_kwargs: dict[str, Any] = {}
 
     def _fake_cli_claims(contexts: Any, results: Any, **kw: Any) -> dict[str, Any]:
@@ -756,8 +756,8 @@ def test_public_readiness_llm_ux_demo_zip_and_templates(
         ]
 
     with (
-        patch("citeguard.workflow.cli.verify_entries", side_effect=_fake_verify_ok),
-        patch("citeguard.workflow.cli.check_claims", side_effect=_fake_cli_claims),
+        patch("citesieve.workflow.cli.verify_entries", side_effect=_fake_verify_ok),
+        patch("citesieve.workflow.cli.check_claims", side_effect=_fake_cli_claims),
     ):
         rc = cli_main(
             [
@@ -806,7 +806,7 @@ def test_public_readiness_llm_ux_demo_zip_and_templates(
     assert inv_on["mode"] == "llm"
     assert inv_off["mode"] == "deterministic"
     assert len(inv_reqs) == 1
-    assert inv_reqs[0].get_header("User-agent") == f"CiteGuard/{__version__}"
+    assert inv_reqs[0].get_header("User-agent") == f"CiteSieve/{__version__}"
 
     # 4. examples/demo_paper/demo_paper.zip preview, cited-only filtering & duplicate detection
     prev = preview_input(

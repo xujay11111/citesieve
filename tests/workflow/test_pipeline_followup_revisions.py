@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
-from citeguard import sources
-from citeguard.workflow.followup import PERSISTENT_CONSTRAINTS, review_reference
-from citeguard.workflow.pipeline import verify_entries, verify_reference
-from citeguard.workflow.revisions import build_revision_changes, version_patch
+from citesieve import sources
+from citesieve.workflow.followup import PERSISTENT_CONSTRAINTS, review_reference
+from citesieve.workflow.pipeline import verify_entries, verify_reference
+from citesieve.workflow.revisions import build_revision_changes, version_patch
 
 
 def test_tiered_concurrent_propagates_runtime_and_early_stops_on_neurips() -> None:
@@ -137,7 +137,7 @@ def test_verify_entries_preserves_order_and_isolates_errors() -> None:
             "hallucination_risk": {"level": "none", "label": "Clean", "reasons": []},
         }
 
-    with patch("citeguard.workflow.pipeline.verify_reference", side_effect=fake_verify):
+    with patch("citesieve.workflow.pipeline.verify_reference", side_effect=fake_verify):
         results = verify_entries(entries, max_workers=2, lang="en")
     assert [r["key"] for r in results] == ["k1", "k2"]
     assert results[0]["status"] == "OK"
@@ -402,7 +402,7 @@ def test_non_paper_url_fast_path_skips_academic_waterfall_and_expanded_followup(
 
 
 def test_needs_follow_up_skips_already_fetched_non_paper_webpage() -> None:
-    from citeguard.workflow.followup import needs_follow_up
+    from citesieve.workflow.followup import needs_follow_up
 
     fetched_hf = {
         "key": "ref-027",
@@ -494,7 +494,7 @@ def test_verify_entries_batch_prefetches_arxiv_once_skipping_per_entry_calls() -
 
 def test_needs_follow_up_skips_benign_authors_incomplete_and_keeps_real_discrepancies() -> None:
     """Matched papers with only benign et al./preprint-drift warnings skip Pass 2; real discrepancies do not."""
-    from citeguard.workflow.followup import needs_follow_up
+    from citesieve.workflow.followup import needs_follow_up
 
     # End-to-end Pass 1 result for a matched arXiv paper with truncated author list (AUTHORS_INCOMPLETE)
     entry = {
@@ -584,7 +584,7 @@ def test_collect_followup_sources_runs_expanded_queries_concurrently_with_determ
     import threading
     import time
 
-    from citeguard.workflow.followup import _collect_followup_sources
+    from citesieve.workflow.followup import _collect_followup_sources
 
     entry = {
         "ID": "conc2025",

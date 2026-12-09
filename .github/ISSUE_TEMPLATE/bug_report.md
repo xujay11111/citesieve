@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a reproducible crash, CLI/Web Workbench error, or packaging issue in CiteGuard.
+about: Report a reproducible crash, CLI/Web Workbench error, or packaging issue in CiteSieve.
 title: "[bug]: "
 labels: bug
 ---
@@ -9,10 +9,10 @@ labels: bug
 A concise description of what went wrong.
 
 ## Environment
-- CiteGuard version (`citeguard --version`):
+- CiteSieve version (`citesieve --version`):
 - Python version (`python --version`):
 - OS (Linux / macOS / Windows):
-- Invocation mode (`citeguard check` / `citeguard serve` / `citeguard mcp` / GitHub Action):
+- Invocation mode (`citesieve check` / `citesieve serve` / `citesieve mcp` / GitHub Action):
 
 ## Steps to Reproduce
 1. Command or UI steps:
@@ -24,4 +24,4 @@ Paste terminal output or browser console errors here (redact any API keys!)
 ```
 
 ## Expected Behavior
-What you expected CiteGuard to do.
+What you expected CiteSieve to do.

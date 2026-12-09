@@ -5,14 +5,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const WEB_DIR = path.resolve(__dirname, "../../src/citeguard/web");
+const WEB_DIR = path.resolve(__dirname, "../../src/citesieve/web");
 const HTML_PATH = path.join(WEB_DIR, "index.html");
 const CSS_PATH = path.join(WEB_DIR, "style.css");
 const JS_PATH = path.join(WEB_DIR, "app.js");
 
 const ui = require(JS_PATH);
 
-describe("CiteGuard Web Workbench — Pure Logic", () => {
+describe("CiteSieve Web Workbench — Pure Logic", () => {
   it("sorts references in strict risk-descending order (retracted first, then high -> medium -> unknown -> low -> none, then key)", () => {
     const refs = [
       { key: "clean_b", status: "OK", hallucination_risk: { level: "none" } },
@@ -197,17 +197,17 @@ describe("CiteGuard Web Workbench — Pure Logic", () => {
     );
   });
 
-  it("injects X-CiteGuard-Token header accurately and blocks unsafe URL schemes", () => {
+  it("injects X-CiteSieve-Token header accurately and blocks unsafe URL schemes", () => {
     const postHeaders = ui.buildRequestHeaders("tok-secret-123", { json: true });
-    assert.equal(postHeaders["X-CiteGuard-Token"], "tok-secret-123");
+    assert.equal(postHeaders["X-CiteSieve-Token"], "tok-secret-123");
     assert.equal(postHeaders["Content-Type"], "application/json; charset=utf-8");
 
     const getHeaders = ui.buildRequestHeaders("tok-secret-123");
-    assert.equal(getHeaders["X-CiteGuard-Token"], "tok-secret-123");
+    assert.equal(getHeaders["X-CiteSieve-Token"], "tok-secret-123");
     assert.equal(getHeaders["Content-Type"], undefined);
 
     const anonHeaders = ui.buildRequestHeaders("");
-    assert.equal(anonHeaders["X-CiteGuard-Token"], undefined);
+    assert.equal(anonHeaders["X-CiteSieve-Token"], undefined);
 
     assert.equal(ui.safeHttpUrl("https://doi.org/10.1038/nature14539"), "https://doi.org/10.1038/nature14539");
     assert.equal(ui.safeHttpUrl("javascript:alert(1)"), "");
@@ -502,7 +502,7 @@ describe("CiteGuard Web Workbench — Pure Logic", () => {
   });
 });
 
-describe("CiteGuard Web Workbench — HTML & CSS Structural Audits", () => {
+describe("CiteSieve Web Workbench — HTML & CSS Structural Audits", () => {
   const html = fs.readFileSync(HTML_PATH, "utf8");
   const css = fs.readFileSync(CSS_PATH, "utf8");
   const js = fs.readFileSync(JS_PATH, "utf8");

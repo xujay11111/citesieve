@@ -12,24 +12,24 @@ from typing import Any
 
 import pytest
 
-from citeguard.sources import arxiv as arxiv_mod
-from citeguard.sources import http as http_mod
-from citeguard.sources.arxiv import (
+from citesieve.sources import arxiv as arxiv_mod
+from citesieve.sources import http as http_mod
+from citesieve.sources.arxiv import (
     arxiv_history_metadata,
     build_arxiv_title_query,
     fetch_arxiv_batch,
     fetch_arxiv_metadata,
     search_arxiv_candidates,
 )
-from citeguard.sources.http import ApiRequestError, SourceNotFound
-from citeguard.sources.registries import (
+from citesieve.sources.http import ApiRequestError, SourceNotFound
+from citesieve.sources.registries import (
     fetch_crossref_doi,
     fetch_datacite_doi,
     search_crossref_title,
     search_datacite_title,
     search_openalex_title,
 )
-from citeguard.sources.runtime import Runtime, use_runtime
+from citesieve.sources.runtime import Runtime, use_runtime
 
 
 class _BytesResponse:
@@ -99,7 +99,7 @@ def test_crossref_null_author_and_collective_author(monkeypatch: pytest.MonkeyPa
         doi = urllib.parse.unquote(url.rsplit("/", 1)[-1])
         return payloads.get(doi)
 
-    monkeypatch.setattr("citeguard.sources.registries.http_get", fake_http_get)
+    monkeypatch.setattr("citesieve.sources.registries.http_get", fake_http_get)
 
     null_rec = fetch_crossref_doi("10.1000/null-author")
     assert seen_timeouts == [12.0]
@@ -158,7 +158,7 @@ def test_crossref_retraction_detection_update_to_and_relation(
         doi = urllib.parse.unquote(url.rsplit("/", 1)[-1])
         return payloads.get(doi)
 
-    monkeypatch.setattr("citeguard.sources.registries.http_get", fake_http_get)
+    monkeypatch.setattr("citesieve.sources.registries.http_get", fake_http_get)
 
     r1 = fetch_crossref_doi("10.1000/retracted-update")
     assert r1 is not None
@@ -220,7 +220,7 @@ def test_crossref_and_datacite_title_search(monkeypatch: pytest.MonkeyPatch) -> 
             }
         }
 
-    monkeypatch.setattr("citeguard.sources.registries.http_get", fake_http_get)
+    monkeypatch.setattr("citesieve.sources.registries.http_get", fake_http_get)
 
     cr = search_crossref_title("Deep Residual Learning", rows=3)
     assert len(cr) == 1

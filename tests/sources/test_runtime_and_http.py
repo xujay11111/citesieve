@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 
-import citeguard.sources as sources_pkg
-from citeguard.sources import http as http_mod
-from citeguard.sources.http import (
+import citesieve.sources as sources_pkg
+from citesieve.sources import http as http_mod
+from citesieve.sources.http import (
     ApiRequestError,
     SourceNotFound,
     fetch_bytes,
@@ -29,7 +29,7 @@ from citeguard.sources.http import (
     http_get,
     private_address_reason,
 )
-from citeguard.sources.runtime import (
+from citesieve.sources.runtime import (
     Runtime,
     SourceCoordinator,
     bind_context,
@@ -366,7 +366,7 @@ def test_core_registry_circuit_breaker_threshold_and_recovery_pause() -> None:
 def test_private_address_reason_blocks_non_public_hosts(
     host: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("CITEGUARD_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITESIEVE_ALLOW_PRIVATE_SOURCES", raising=False)
     monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
     reason = private_address_reason(host)
     assert reason is not None
@@ -376,7 +376,7 @@ def test_private_address_reason_blocks_non_public_hosts(
 def test_ssrf_blocked_on_initial_request_and_global_opener_untouched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("CITEGUARD_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITESIEVE_ALLOW_PRIVATE_SOURCES", raising=False)
     monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
 
     opener_before = urllib.request._opener
@@ -409,7 +409,7 @@ def test_ssrf_blocked_on_initial_request_and_global_opener_untouched(
 def test_redirect_handler_blocks_unsafe_targets(
     redirect_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("CITEGUARD_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITESIEVE_ALLOW_PRIVATE_SOURCES", raising=False)
     monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
 
     class _FakeHTTPSHandler(urllib.request.HTTPSHandler):
@@ -430,7 +430,7 @@ def test_redirect_strips_auth_headers_across_hosts() -> None:
     handler = http_mod._SafeRedirectHandler(allow_private=False)
     req = urllib.request.Request(
         "https://api.github.com/repos/foo/bar",
-        headers={"Authorization": "Bearer secret", "x-api-key": "k1", "User-Agent": "CiteGuard"},
+        headers={"Authorization": "Bearer secret", "x-api-key": "k1", "User-Agent": "CiteSieve"},
     )
     redirected = handler.redirect_request(
         req, io.BytesIO(b""), 302, "Found", {}, "https://other.example.org/file"
@@ -490,7 +490,7 @@ def test_http_308_permanent_redirect_follows_safe_target(
 def test_http_308_permanent_redirect_blocks_unsafe_targets(
     redirect_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("CITEGUARD_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITESIEVE_ALLOW_PRIVATE_SOURCES", raising=False)
     monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
 
     class _FakeUnsafe308Handler(urllib.request.HTTPSHandler):
@@ -536,7 +536,7 @@ def test_max_bytes_enforced_in_http_get_and_fetch_text(monkeypatch: pytest.Monke
 def test_fetch_bytes_returns_payload_and_content_type_with_ssrf_and_308(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("CITEGUARD_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITESIEVE_ALLOW_PRIVATE_SOURCES", raising=False)
     monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
 
     # SSRF and unsupported schemes blocked before any opener call
@@ -776,7 +776,7 @@ def test_sources_package_exports_and_no_core_dependency() -> None:
     for symbol in required_exports:
         assert hasattr(sources_pkg, symbol), f"Missing export: {symbol}"
 
-    # Verify citeguard.sources stays independent of citeguard.core in a clean Python process
+    # Verify citesieve.sources stays independent of citesieve.core in a clean Python process
     src_dir = str(Path(__file__).resolve().parents[2] / "src")
     env = dict(os.environ)
     existing_py_path = env.get("PYTHONPATH", "")
@@ -785,11 +785,11 @@ def test_sources_package_exports_and_no_core_dependency() -> None:
         [
             sys.executable,
             "-c",
-            "import sys, citeguard.sources; assert 'citeguard.core' not in sys.modules",
+            "import sys, citesieve.sources; assert 'citesieve.core' not in sys.modules",
         ],
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert proc.returncode == 0, f"Unexpected citeguard.core import: {proc.stderr}"
+    assert proc.returncode == 0, f"Unexpected citesieve.core import: {proc.stderr}"

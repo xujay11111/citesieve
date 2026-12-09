@@ -9,15 +9,15 @@ from unittest.mock import patch
 
 import pytest
 
-from citeguard import sources
-from citeguard.project.claims import extract_citation_contexts
-from citeguard.project.grobid import (
+from citesieve import sources
+from citesieve.project.claims import extract_citation_contexts
+from citesieve.project.grobid import (
     extract_references_grobid,
     parse_grobid_tei_xml,
     validate_grobid_url,
 )
-from citeguard.project.intake import preview_input
-from citeguard.project.remote_sources import (
+from citesieve.project.intake import preview_input
+from citesieve.project.remote_sources import (
     fetch_openreview_paper,
     fetch_pdf_url_paper,
     is_pdf_url,
@@ -148,11 +148,11 @@ def test_preview_input_uses_grobid_and_falls_back_cleanly() -> None:
     )
     with (
         patch(
-            "citeguard.project.grobid.extract_references_grobid",
+            "citesieve.project.grobid.extract_references_grobid",
             side_effect=RuntimeError("Connection refused"),
         ),
         patch(
-            "citeguard.project.intake._extract_pdf_references",
+            "citesieve.project.intake._extract_pdf_references",
             return_value=(
                 fallback_text,
                 [{"page": 1, "text": fallback_text}],
@@ -208,7 +208,7 @@ def test_fetch_openreview_and_pdf_url_paper_and_ssrf_guard() -> None:
     with (
         patch.object(sources, "fetch_bytes", return_value=(b"%PDF-1.4 fake", "application/pdf")),
         patch(
-            "citeguard.project.remote_sources.preview_input",
+            "citesieve.project.remote_sources.preview_input",
             return_value={
                 "filename": "openreview-abc123.pdf",
                 "format": "pdf",

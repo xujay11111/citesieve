@@ -1,29 +1,29 @@
-# CiteGuard
+# CiteSieve
 
 **Evidence-linked citation verification, hallucination risk triage, and format-preserving BibTeX auditing for academic manuscripts.**
 
 [中文文档 (README_zh.md)](README_zh.md) · [Benchmark Report](docs/benchmark-report.md) · [Architecture](docs/architecture.md) · [Deployment & API Keys](docs/deployment.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
-CiteGuard verifies references in LaTeX projects (`.zip` / `.tex`), `.bib`, `.bbl`, PDFs, `arxiv:<id>`, `openreview:<id>`, and remote PDF URLs directly against **11 authoritative scholarly registries** — with **zero LLM required**, **zero external CDN dependencies**, and **surgical in-place BibTeX patching & enrichment** that preserves your comments, citation keys, and formatting.
+CiteSieve verifies references in LaTeX projects (`.zip` / `.tex`), `.bib`, `.bbl`, PDFs, `arxiv:<id>`, `openreview:<id>`, and remote PDF URLs directly against **11 authoritative scholarly registries** — with **zero LLM required**, **zero external CDN dependencies**, and **surgical in-place BibTeX patching & enrichment** that preserves your comments, citation keys, and formatting.
 
 ---
 
 ## 10-Second Demo
 
-Try CiteGuard immediately on our bundled miniature paper (`examples/demo_paper/demo_paper.zip`), which includes a verified classic, a fabricated DOI, a subtle antonym title corruption, a middle-coauthor swap, a duplicate citation key, an enrichable conference entry, and an uncited distractor:
+Try CiteSieve immediately on our bundled miniature paper (`examples/demo_paper/demo_paper.zip`), which includes a verified classic, a fabricated DOI, a subtle antonym title corruption, a middle-coauthor swap, a duplicate citation key, an enrichable conference entry, and an uncited distractor:
 
 ```bash
 # Install (or run directly via uvx)
-pip install "citeguard[web]"
+pip install "citesieve[web]"
 
 # Audit the bundled demo paper and generate a self-contained HTML report
-citeguard check examples/demo_paper/demo_paper.zip --format html -o demo.html
+citesieve check examples/demo_paper/demo_paper.zip --format html -o demo.html
 
 # Or inspect interactively in the local zero-CDN Web Workbench
-citeguard serve
+citesieve serve
 ```
 
-> Or run without installing via [`uvx`](https://docs.astral.sh/uv/): `uvx citeguard check paper.zip`
+> Or run without installing via [`uvx`](https://docs.astral.sh/uv/): `uvx citesieve check paper.zip`
 
 ---
 
@@ -31,9 +31,9 @@ citeguard serve
 
 | Who You Are | Recommended Entry | What It Gives You |
 | --- | --- | --- |
-| **Paper Authors** | `citeguard check paper.zip --format html -o report.html`<br>`citeguard enrich refs.bib -o fixed.bib --venue-style short`<br>`citeguard serve` | Cited-only coverage from Overleaf `.zip`, 5-tier hallucination triage, duplicate detection, safe DOI/pages/venue auto-enrichment, and format-preserving `.bib`/`.patch` exports |
-| **Reviewers & Area Chairs** | `citeguard check arxiv:2612.13684v1`<br>`citeguard check openreview:<id>`<br>`citeguard batch p1.zip arxiv:2612.13684v1 -o board.html`<br>`citeguard check paper.zip --check-claims` | Direct arXiv (`.bib`/`.bbl`/PDF) & OpenReview intake, multi-paper risk-ranked HTML/CSV leaderboards, and optional grounded in-text claim vs. public abstract checks |
-| **Coding Agents & CI Users** | GitHub Action (`action.yml`, `fail-on: high`)<br>Pre-commit hook (`citeguard-changed`)<br>`citeguard mcp` · `skills/check-citations/SKILL.md` | Automated PR citation gates (`$GITHUB_STEP_SUMMARY`), git-diff incremental commit checks (`--changed-only`), stdio MCP tools, and Agent Skill integration |
+| **Paper Authors** | `citesieve check paper.zip --format html -o report.html`<br>`citesieve enrich refs.bib -o fixed.bib --venue-style short`<br>`citesieve serve` | Cited-only coverage from Overleaf `.zip`, 5-tier hallucination triage, duplicate detection, safe DOI/pages/venue auto-enrichment, and format-preserving `.bib`/`.patch` exports |
+| **Reviewers & Area Chairs** | `citesieve check arxiv:2612.13684v1`<br>`citesieve check openreview:<id>`<br>`citesieve batch p1.zip arxiv:2612.13684v1 -o board.html`<br>`citesieve check paper.zip --check-claims` | Direct arXiv (`.bib`/`.bbl`/PDF) & OpenReview intake, multi-paper risk-ranked HTML/CSV leaderboards, and optional grounded in-text claim vs. public abstract checks |
+| **Coding Agents & CI Users** | GitHub Action (`action.yml`, `fail-on: high`)<br>Pre-commit hook (`citesieve-changed`)<br>`citesieve mcp` · `skills/check-citations/SKILL.md` | Automated PR citation gates (`$GITHUB_STEP_SUMMARY`), git-diff incremental commit checks (`--changed-only`), stdio MCP tools, and Agent Skill integration |
 
 ---
 
@@ -45,7 +45,7 @@ Evaluated transparently with **zero `OK`-prefilter circularity** — full method
 
 Reproducible offline in ~1 second via `PYTHONPATH=src python scripts/compare_upstream.py`:
 
-| Metric | CiteGuard (`v0.2.0`) | Upstream `bibtex-verifier` |
+| Metric | CiteSieve (`v0.2.0`) | Upstream `bibtex-verifier` |
 | --- | ---: | ---: |
 | **Overall Adversarial Detection (100 cases)** | **100.0% (100/100)** | 69.0% (69/100) |
 | **Retracted Publications (16 cases)** | **100.0% (16/16)** | 0.0% (0/16) |
@@ -66,13 +66,13 @@ Reproducible offline in ~1 second via `PYTHONPATH=src python scripts/compare_ups
 
 | Desktop Triage Workbench | Mobile Responsive View |
 | :---: | :---: |
-| ![CiteGuard Desktop Workbench](docs/assets/workbench-desktop.png) | ![CiteGuard Mobile Workbench](docs/assets/workbench-mobile.png) |
+| ![CiteSieve Desktop Workbench](docs/assets/workbench-desktop.png) | ![CiteSieve Mobile Workbench](docs/assets/workbench-mobile.png) |
 
 ---
 
 ## Key Capabilities
 
-| Capability | CiteGuard (`v0.2.0`) |
+| Capability | CiteSieve (`v0.2.0`) |
 | --- | --- |
 | **Zero-Config Local Engine** | Pure Python concurrent engine; no Node.js, no mandatory LLM API, zero telemetry |
 | **11 Authoritative Sources** | Crossref, DataCite, OpenAlex, arXiv (`id_list` batch + v1–v5 history), OpenReview (v2 + v1), ACL Anthology (optional local SQLite FTS5), DBLP, Semantic Scholar, **Europe PMC** (BioMed + retractions), **Open Library** (Books), GitHub CFF/Releases |
@@ -86,38 +86,38 @@ Reproducible offline in ~1 second via `PYTHONPATH=src python scripts/compare_ups
 
 ## Usage Reference
 
-### 1. Unified CLI (`citeguard`)
+### 1. Unified CLI (`citesieve`)
 
 ```bash
 # Audit Overleaf .zip, LaTeX dir, .tex, .bib, .bbl, .pdf, arXiv ID, OpenReview ID, or PDF URL
-citeguard check paper.zip --lang en
-citeguard check arxiv:2612.13684v1
-citeguard check openreview:abc123 --grobid-url http://127.0.0.1:8070
+citesieve check paper.zip --lang en
+citesieve check arxiv:2612.13684v1
+citesieve check openreview:abc123 --grobid-url http://127.0.0.1:8070
 
 # Optional Phase-2 in-text claim vs. public abstract consistency check (zero-LLM or HTTP LLM)
-citeguard check paper.zip --check-claims
-citeguard check paper.zip --check-claims --llm-base-url https://api.openai.com/v1 --llm-model gpt-4o-mini
+citesieve check paper.zip --check-claims
+citesieve check paper.zip --check-claims --llm-base-url https://api.openai.com/v1 --llm-model gpt-4o-mini
 
 # Safely auto-enrich missing DOI/pages/volume/venue into a format-preserving .bib & .patch
-citeguard enrich references.bib -o references.enriched.bib --patch-out enrich.patch --venue-style short
+citesieve enrich references.bib -o references.enriched.bib --patch-out enrich.patch --venue-style short
 
 # Batch-audit multiple papers into a sorted leaderboard (HTML / MD / CSV / JSON)
-citeguard batch paper1.zip paper2.zip arxiv:2612.13684v1 --format html -o batch.html
+citesieve batch paper1.zip paper2.zip arxiv:2612.13684v1 --format html -o batch.html
 
 # Check only BibTeX entries modified in your current git diff
-citeguard check references.bib --changed-only
+citesieve check references.bib --changed-only
 
 # Verify source reachability (11 sources + optional GROBID) and environment keys
-citeguard doctor
+citesieve doctor
 
 # Explicitly build/update the optional local ACL Anthology SQLite FTS5 index
-citeguard index update
+citesieve index update
 ```
 
 ### 2. Local Web Workbench
 
 ```bash
-citeguard serve --port 8765
+citesieve serve --port 8765
 ```
 
 Open `http://127.0.0.1:8765`:
@@ -131,10 +131,10 @@ Add to `.pre-commit-config.yaml` to audit modified BibTeX entries automatically 
 
 ```yaml
 repos:
-  - repo: https://github.com/XUJay111/citeguard
+  - repo: https://github.com/XUJay111/citesieve
     rev: v0.2.0
     hooks:
-      - id: citeguard-changed
+      - id: citesieve-changed
 ```
 
 ### 4. GitHub Action (CI Paper Guard)
@@ -144,11 +144,11 @@ name: Citation Audit
 on: [pull_request]
 
 jobs:
-  citeguard:
+  citesieve:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: XUJay111/citeguard@v0.2.0
+      - uses: XUJay111/citesieve@v0.2.0
         with:
           path: main.tex
           lang: en
@@ -159,13 +159,13 @@ jobs:
 
 ### 5. MCP Server & Coding Agent Skill
 
-CiteGuard ships both a lightweight stdio **MCP server** (`citeguard mcp`) and a standard **Agent Skill** (`skills/check-citations/SKILL.md`) for Claude Code, Codex, and Antigravity, exposing `audit_latex_project`, `verify_bib`, `check_citation`, and `export_bib_patch`.
+CiteSieve ships both a lightweight stdio **MCP server** (`citesieve mcp`) and a standard **Agent Skill** (`skills/check-citations/SKILL.md`) for Claude Code, Codex, and Antigravity, exposing `audit_latex_project`, `verify_bib`, `check_citation`, and `export_bib_patch`.
 
 ---
 
 ## Security, Privacy & Contributing
 
-- **Privacy & Security**: CiteGuard is 100% local-first with zero telemetry, strict CSP, loopback-only token authentication, SSRF/redirect guards, and streaming archive-bomb protection. See [SECURITY.md](SECURITY.md) and [docs/deployment.md](docs/deployment.md).
+- **Privacy & Security**: CiteSieve is 100% local-first with zero telemetry, strict CSP, loopback-only token authentication, SSRF/redirect guards, and streaming archive-bomb protection. See [SECURITY.md](SECURITY.md) and [docs/deployment.md](docs/deployment.md).
 - **Scope Disclaimer**: Core verification compares bibliographic metadata against external registries and detects retractions and identifier/metadata mismatches. Optional claim consistency checks compare manuscript sentences strictly against publicly available abstracts and do not constitute full-text verification. Risk levels prioritize manual review and are not determinations of academic misconduct.
 - **Contributing**: Contributions, new source adapters, and adversarial edge-case reports are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md).
 
@@ -175,4 +175,4 @@ CiteGuard ships both a lightweight stdio **MCP server** (`citeguard mcp`) and a 
 
 Licensed under the [MIT License](LICENSE).
 
-CiteGuard was originally derived from [`Altman-conquer/bibtex-verifier`](https://github.com/Altman-conquer/bibtex-verifier) (MIT License, Copyright (c) 2025 BibTeX Verifier Contributors, commits `5b4961e` and `32df9cf`). Subsequent architecture refactoring, layered concurrency, hallucination risk triage, format-preserving BibTeX patching, bilingual reporting, local web workbench, and MCP integration were developed independently. See [NOTICE](NOTICE) for details.
+CiteSieve was originally derived from [`Altman-conquer/bibtex-verifier`](https://github.com/Altman-conquer/bibtex-verifier) (MIT License, Copyright (c) 2025 BibTeX Verifier Contributors, commits `5b4961e` and `32df9cf`). Subsequent architecture refactoring, layered concurrency, hallucination risk triage, format-preserving BibTeX patching, bilingual reporting, local web workbench, and MCP integration were developed independently. See [NOTICE](NOTICE) for details.

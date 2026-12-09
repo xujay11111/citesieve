@@ -1,11 +1,11 @@
-"""Offline tests for surgical span-based citeguard.project.bib_patch."""
+"""Offline tests for surgical span-based citesieve.project.bib_patch."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from citeguard.core.loader import inspect_bib
-from citeguard.project.bib_patch import apply_bib_patch, build_bib_patch
+from citesieve.core.loader import inspect_bib
+from citesieve.project.bib_patch import apply_bib_patch, build_bib_patch
 
 SAMPLE_BIB = (
     "% Header comment that MUST stay untouched\n"

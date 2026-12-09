@@ -1,4 +1,4 @@
-"""Offline tests for citeguard.project.arxiv_source (spec parsing, tar safety, .bib/.bbl/.pdf priority)."""
+"""Offline tests for citesieve.project.arxiv_source (spec parsing, tar safety, .bib/.bbl/.pdf priority)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
-from citeguard import sources
-from citeguard.project.arxiv_source import fetch_arxiv_paper, parse_arxiv_spec
+from citesieve import sources
+from citesieve.project.arxiv_source import fetch_arxiv_paper, parse_arxiv_spec
 
 
 def _make_targz(files: dict[str, bytes | str], *, extra_members: list[tarfile.TarInfo] | None = None) -> bytes:
@@ -120,7 +120,7 @@ def test_fetch_arxiv_paper_prefers_bib_then_bbl_then_single_tex_then_pdf() -> No
     }
     with (
         patch.object(sources, "fetch_bytes", side_effect=fake_fetch),
-        patch("citeguard.project.arxiv_source.preview_input", return_value=dict(fake_pdf_preview)),
+        patch("citesieve.project.arxiv_source.preview_input", return_value=dict(fake_pdf_preview)),
     ):
         res_pdf = fetch_arxiv_paper("arxiv:2401.99999")
     assert called_urls == [

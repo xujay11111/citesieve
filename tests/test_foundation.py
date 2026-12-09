@@ -1,9 +1,9 @@
-"""Smoke tests for the CiteGuard foundation package (version, i18n, models)."""
+"""Smoke tests for the CiteSieve foundation package (version, i18n, models)."""
 
 from __future__ import annotations
 
-import citeguard
-from citeguard.i18n import (
+import citesieve
+from citesieve.i18n import (
     DEFAULT_LANG,
     SUPPORTED_LANGS,
     category_label,
@@ -12,7 +12,7 @@ from citeguard.i18n import (
     status_label,
     t,
 )
-from citeguard.models import (
+from citesieve.models import (
     CHECK_STATES,
     ENTRY_STATUSES,
     FOLLOW_UP_OUTCOMES,
@@ -27,7 +27,7 @@ from citeguard.models import (
 
 
 def test_version_and_constants() -> None:
-    assert citeguard.__version__ == "0.2.0"
+    assert citesieve.__version__ == "0.2.0"
     assert SCHEMA_VERSION == 2
     assert ENTRY_STATUSES == ("OK", "WARNING", "ERROR", "NOT_FOUND", "UNVERIFIED")
     assert RISK_LEVELS == ("high", "medium", "low", "unknown", "none")

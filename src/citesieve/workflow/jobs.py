@@ -1,0 +1,1267 @@
+"""Pure-Python concurrent AuditJobs manager with atomic UTF-8 snapshots and 6-format export."""
+
+from __future__ import annotations
+
+import copy
+import json
+import tempfile
+import threading
+import time
+import uuid
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from citesieve import __version__, core, sources
+from citesieve.i18n import normalize_lang
+from citesieve.models import ENTRY_STATUSES, RISK_LEVELS, SCHEMA_VERSION
+from citesieve.project.bib_patch import build_bib_patch
+from citesieve.workflow.claims import check_claims as run_claim_checks
+from citesieve.workflow.followup import (
+    follow_up_constraints,
+    needs_follow_up,
+    review_reference,
+    unverified_follow_up,
+)
+from citesieve.workflow.pipeline import unverified_reference, verify_entries
+from citesieve.workflow.report import report_html, report_json, report_markdown
+from citesieve.workflow.revisions import build_revision_changes, revision_draft
+
+JOB_RETENTION_SECONDS: int = 86_400
+MAX_JOBS: int = 50
+MAX_ACTIVE_JOBS: int = 4
+SNAPSHOT_INTERVAL: float = 2.0
+PROGRESS_INTERVAL: float = 0.4
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def validate_entries(entries: Any) -> list[dict[str, Any]]:
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 500:
+        raise ValueError("entries must be a list of 1 to 500 bibliography objects")
+    keys: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or any(not isinstance(k, str) for k in entry):
+            raise ValueError("Each entry must be a JSON object with string keys")
+        for k, v in entry.items():
+            if not k.startswith("_") and not isinstance(v, str):
+                raise ValueError(f"Entry field '{k}' must be a string")
+        key = str(entry.get("ID") or "").strip()
+        if not key or key in keys:
+            raise ValueError(f"Each entry requires a unique non-empty ID (invalid: {key!r})")
+        keys.add(key)
+        if not any(str(entry.get(f) or "").strip() for f in ("title", "doi", "url", "eprint")):
+            raise ValueError(f"Entry '{key}' lacks a verifiable title, DOI, arXiv eprint, or URL")
+    return copy.deepcopy(entries)
+
+
+def validate_diagnostics(diagnostics: Any) -> list[dict[str, Any]]:
+    if diagnostics is None:
+        return []
+    if not isinstance(diagnostics, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("code"), str)
+        or not isinstance(item.get("message"), str)
+        for item in diagnostics
+    ):
+        raise ValueError("diagnostics must be a list of {code, message, severity} objects")
+    return copy.deepcopy(diagnostics)
+
+
+def render_entries_bibtex(entries: list[dict[str, Any]]) -> str:
+    """Synthesize clean BibTeX from entry dicts when original raw_bib was not supplied."""
+    blocks: list[str] = []
+    skip_fields = {"ID", "ENTRYTYPE"}
+    for entry in entries:
+        etype = str(entry.get("ENTRYTYPE") or "misc").strip() or "misc"
+        key = str(entry.get("ID") or "ref").strip()
+        field_lines = []
+        for k, v in entry.items():
+            if k.startswith("_") or k in skip_fields:
+                continue
+            val = str(v or "").strip()
+            if val:
+                field_lines.append(f"  {k} = {{{val}}},")
+        body = "\n".join(field_lines)
+        blocks.append(f"@{etype}{{{key},\n{body}\n}}" if body else f"@{etype}{{{key},\n}}")
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def make_report(
+    entries: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    diagnostics: list[dict[str, Any]],
+    *,
+    complete: bool,
+    cache_hits: int,
+    filename: str,
+    lang: str = "zh",
+    execution_status: str = "completed",
+    follow_up_enabled: bool = False,
+    revision: dict[str, Any] | None = None,
+    input_files: list[str] | None = None,
+    unused_entries: int = 0,
+    used_keys: int | None = None,
+    source_kind: str | None = None,
+    claim_checks: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Construct the canonical Report JSON schema defined in docs/architecture.md Section 6."""
+    lang = normalize_lang(lang)
+    has_errors = any(d.get("severity") == "error" for d in diagnostics)
+    extraction_review = any(bool(e.get("_extraction_review")) for e in entries)
+    input_complete = bool(complete and not has_errors and not extraction_review)
+
+    raw_counts = Counter(str(r.get("status") or "UNVERIFIED") for r in results)
+    counts = {st: int(raw_counts.get(st, 0)) for st in ENTRY_STATUSES}
+
+    annotated = core.annotate_results(results, lang=lang)
+    risk_counts = {lvl: int(annotated.get(lvl, 0)) for lvl in RISK_LEVELS}
+
+    raw_failures = sources.summarize_source_failures(results, lang=lang)
+    failure_items = (
+        list(raw_failures.get("items") or [])
+        if isinstance(raw_failures, dict)
+        else list(raw_failures or [])
+    )
+
+    duplicates = core.find_duplicate_entries(entries, results, lang=lang)
+
+    report: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "lang": lang,
+        "run": {
+            "checked_at": _utc_now(),
+            "tool_version": __version__,
+            "selected_input": filename,
+            "input_files": list(input_files) if input_files is not None else [filename],
+            "scope": "bibliography_metadata",
+            "claim_support_checked": bool(claim_checks and claim_checks.get("checked_count")),
+            "completed": bool(complete),
+            "cache_hits": int(cache_hits),
+            "execution_status": execution_status,
+        },
+        "coverage": {
+            "input_complete": input_complete,
+            "bibliography_entries": len(entries),
+            "checked_entries": len(results),
+            "unverified_entries": counts.get("UNVERIFIED", 0),
+            "extraction_review_required": extraction_review,
+            "unused_entries": int(unused_entries),
+            "used_keys": used_keys,
+        },
+        "summary": {
+            "counts": counts,
+            "risk_counts": risk_counts,
+            "duplicate_groups": len(duplicates),
+            "needs_review": bool(
+                not input_complete
+                or any(r.get("status") != "OK" or r.get("retracted") for r in results)
+            ),
+        },
+        "diagnostics": diagnostics,
+        "source_failures": failure_items,
+        "duplicates": duplicates,
+        "references": results,
+    }
+    if claim_checks is not None:
+        report["claim_checks"] = copy.deepcopy(claim_checks)
+    if source_kind:
+        report["run"]["source_kind"] = source_kind
+    if revision:
+        report["run"]["revision"] = copy.deepcopy(revision)
+    if follow_up_enabled:
+        targets = [r for r in results if r.get("status") != "OK"]
+        checked = [r for r in targets if (r.get("follow_up") or {}).get("completed")]
+        fu_counts = dict(Counter(r["follow_up"]["outcome"] for r in checked))
+        report["follow_up"] = {
+            "enabled": True,
+            "target_entries": len(targets),
+            "checked_entries": len(checked),
+            "counts": fu_counts,
+            "remaining_entries": len(targets) - len(checked),
+            "completed": bool(complete and len(checked) == len(targets)),
+        }
+    return report
+
+
+class JobSnapshots:
+    """Atomic, owner-only (0o700) UTF-8 JSON snapshots that never regress versions."""
+
+    def __init__(self, state_dir: Path | None, prefix: str = "job-") -> None:
+        self.state_dir = Path(state_dir) if state_dir is not None else None
+        self.prefix = prefix
+        self._lock = threading.Lock()
+        self._written: dict[str, tuple[int, float]] = {}
+
+    def path(self, job_id: str) -> Path:
+        assert self.state_dir is not None
+        name = job_id if job_id.startswith(self.prefix) else self.prefix + job_id
+        return self.state_dir / f"{name}.json"
+
+    def due(self, job_id: str, *, force: bool = False) -> bool:
+        if self.state_dir is None:
+            return False
+        last = self._written.get(job_id)
+        return force or last is None or (time.monotonic() - last[1]) >= SNAPSHOT_INTERVAL
+
+    def write(self, job_id: str, version: int, encoded: str) -> None:
+        if self.state_dir is None:
+            return
+        with self._lock:
+            if self._written.get(job_id, (-1, 0.0))[0] >= version:
+                return
+            temp_path: Path | None = None
+            try:
+                self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                try:
+                    self.state_dir.chmod(0o700)
+                except OSError:
+                    pass
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    dir=self.state_dir,
+                    delete=False,
+                    encoding="utf-8",
+                    prefix=".tmp-job-",
+                    suffix=".json",
+                ) as handle:
+                    temp_path = Path(handle.name)
+                    handle.write(encoded)
+                temp_path.replace(self.path(job_id))
+                self._written[job_id] = (version, time.monotonic())
+            except OSError:
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
+                raise
+
+    def delete(self, job_id: str) -> None:
+        self._written.pop(job_id, None)
+        if self.state_dir is not None:
+            try:
+                self.path(job_id).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def load(self) -> list[tuple[Path, dict[str, Any]]]:
+        if self.state_dir is None or not self.state_dir.is_dir():
+            return []
+        files = sorted(
+            self.state_dir.glob(f"{self.prefix}*.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        loaded: list[tuple[Path, dict[str, Any]]] = []
+        for p in files:
+            try:
+                loaded.append((p, json.loads(p.read_text(encoding="utf-8"))))
+            except (OSError, ValueError):
+                continue
+        return loaded
+
+
+def _build_runtime(
+    settings: dict[str, Any] | None,
+    *,
+    cache_dir: Path | None,
+    source_coordinator: sources.SourceCoordinator | None,
+) -> tuple[sources.Runtime, bool, str]:
+    cfg = settings if isinstance(settings, dict) else {}
+    for key in ("email", "openalex_key", "semantic_scholar_key", "github_token"):
+        if key in cfg and not isinstance(cfg[key], str):
+            raise ValueError(f"Setting '{key}' must be a string")
+    follow_up = cfg.get("follow_up", True)
+    if not isinstance(follow_up, bool):
+        raise ValueError("Setting 'follow_up' must be a boolean")
+    use_cache = cfg.get("cache", cfg.get("cache_enabled", True))
+    if not isinstance(use_cache, bool):
+        raise ValueError("Setting 'cache' must be a boolean")
+    lang = normalize_lang(cfg.get("lang"))
+    rt = sources.Runtime(
+        openalex_key=str(cfg.get("openalex_key") or ""),
+        semantic_scholar_key=str(cfg.get("semantic_scholar_key") or ""),
+        github_token=str(cfg.get("github_token") or ""),
+        email=str(cfg.get("email") or ""),
+        cache_dir=cache_dir if use_cache else None,
+        source_coordinator=source_coordinator,
+    )
+    return rt, follow_up, lang
+
+
+class AuditJobs:
+    """Pure-Python concurrent audit job manager with atomic snapshots and 6-format exports."""
+
+    ACTIVE: frozenset[str] = frozenset({"queued", "running"})
+
+    def __init__(
+        self,
+        cache_dir: Path | None = None,
+        *,
+        state_dir: Path | None = None,
+        source_coordinator: sources.SourceCoordinator | None = None,
+        max_workers: int = 4,
+    ) -> None:
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self._lock = threading.RLock()
+        self.max_workers = max(1, int(max_workers))
+        self.pool = ThreadPoolExecutor(
+            max_workers=max(2, MAX_ACTIVE_JOBS),
+            thread_name_prefix="citesieve-job",
+        )
+        self.cache_dir = Path(cache_dir) if cache_dir is not None else None
+        self.source_coordinator = source_coordinator or sources.SourceCoordinator()
+        self.snapshots = JobSnapshots(state_dir, "job-")
+        self._restore()
+
+    def _serialize_snapshot_locked(self, job: dict[str, Any]) -> tuple[int, str]:
+        job["version"] += 1
+        version = job["version"]
+        record = {
+            "id": job["id"],
+            "status": job["status"],
+            "filename": job["filename"],
+            "lang": job["lang"],
+            "created": job["created"],
+            "created_at": job["created_at"],
+            "updated_at": job["updated_at"],
+            "progress": dict(job["progress"]),
+            "entries": job["entries"],
+            "raw_bib": job["raw_bib"],
+            "patched_bib": job.get("patched_bib"),
+            "latest_diff": job.get("latest_diff", ""),
+            "follow_up_enabled": job["follow_up_enabled"],
+            "citation_contexts": job.get("citation_contexts") or {},
+            "acknowledgements": job["acknowledgements"],
+            "report": job["report"],
+            "error": job.get("error"),
+        }
+        return version, json.dumps(record, ensure_ascii=False)
+
+    def _write_snapshot(self, job_id: str, version: int, encoded: str) -> None:
+        try:
+            self.snapshots.write(job_id, version, encoded)
+        except OSError:
+            pass
+
+    def _apply_acknowledgements(self, job: dict[str, Any]) -> None:
+        acks = job["acknowledgements"]
+        for ref in job["report"].get("references", []):
+            key = ref.get("key")
+            ack_info = acks.get(key) if isinstance(key, str) else None
+            if ack_info and ack_info.get("acknowledged"):
+                ref["acknowledged"] = True
+            else:
+                ref.pop("acknowledged", None)
+
+    def _publish(
+        self,
+        job: dict[str, Any],
+        results: list[dict[str, Any]],
+        diagnostics: list[dict[str, Any]],
+        *,
+        complete: bool,
+        cache_hits: int,
+        phase: str,
+        force: bool = False,
+    ) -> None:
+        write_payload: tuple[int, str] | None = None
+        with self._lock:
+            if not force and (time.monotonic() - job["published"]) < PROGRESS_INTERVAL:
+                return
+            job["updated_at"] = _utc_now()
+            job["progress"] = {
+                "checked": len(results),
+                "total": len(job["entries"]),
+                "phase": phase,
+            }
+            job["report"] = make_report(
+                job["entries"],
+                copy.deepcopy(results),
+                copy.deepcopy(diagnostics),
+                complete=complete,
+                cache_hits=cache_hits,
+                filename=job["filename"],
+                lang=job["lang"],
+                execution_status=job["status"],
+                follow_up_enabled=job["follow_up_enabled"],
+                revision=job.get("revision_context"),
+                source_kind=job.get("source_kind"),
+                claim_checks=job.get("claim_checks"),
+            )
+            self._apply_acknowledgements(job)
+            job["published"] = time.monotonic()
+            if self.snapshots.due(job["id"], force=force or job["status"] not in self.ACTIVE):
+                write_payload = self._serialize_snapshot_locked(job)
+        if write_payload is not None:
+            self._write_snapshot(job["id"], write_payload[0], write_payload[1])
+
+    def start(self, payload: dict[str, Any]) -> str:
+        """Start a new background audit job and return its job_id."""
+        if not isinstance(payload, dict):
+            raise ValueError("Job payload must be a JSON object")
+        entries = validate_entries(payload.get("entries"))
+        diagnostics = validate_diagnostics(payload.get("diagnostics", []))
+        settings = payload.get("settings") or {}
+        rt, follow_up_enabled, lang = _build_runtime(
+            settings,
+            cache_dir=self.cache_dir,
+            source_coordinator=self.source_coordinator,
+        )
+        if payload.get("lang"):
+            lang = normalize_lang(str(payload["lang"]))
+        filename = str(payload.get("filename") or "references.bib")[:200]
+        raw_bib = payload.get("raw_bib")
+        if raw_bib is not None and not isinstance(raw_bib, str):
+            raise ValueError("raw_bib must be a string or null")
+        revision_context = copy.deepcopy(payload.get("revision_context"))
+
+        with self._lock:
+            # Evict expired jobs
+            now = time.time()
+            for key in list(self.jobs):
+                if (
+                    self.jobs[key]["status"] not in self.ACTIVE
+                    and (now - self.jobs[key]["created"]) > JOB_RETENTION_SECONDS
+                ):
+                    del self.jobs[key]
+                    self.snapshots.delete(key)
+            while len(self.jobs) >= MAX_JOBS:
+                removable = [
+                    j for j in self.jobs.values() if j["status"] not in self.ACTIVE
+                ]
+                if not removable:
+                    break
+                oldest_id = min(removable, key=lambda j: j["created"])["id"]
+                del self.jobs[oldest_id]
+                self.snapshots.delete(oldest_id)
+            active_count = sum(1 for j in self.jobs.values() if j["status"] in self.ACTIVE)
+            if active_count >= MAX_ACTIVE_JOBS or len(self.jobs) >= MAX_JOBS:
+                raise ValueError("Maximum concurrent audit jobs reached; wait or cancel an active job")
+
+            job_id = uuid.uuid4().hex
+            now_iso = _utc_now()
+            job: dict[str, Any] = {
+                "id": job_id,
+                "status": "queued",
+                "filename": filename,
+                "source_kind": str(payload.get("source_kind") or "") or None,
+                "lang": lang,
+                "created": now,
+                "created_at": now_iso,
+                "updated_at": now_iso,
+                "entries": entries,
+                "diagnostics": diagnostics,
+                "raw_bib": raw_bib,
+                "patched_bib": None,
+                "latest_diff": "",
+                "follow_up_enabled": follow_up_enabled,
+                "revision_context": revision_context,
+                "citation_contexts": copy.deepcopy(payload.get("citation_contexts") or {}),
+                "claim_checks": None,
+                "settings": copy.deepcopy(settings) if isinstance(settings, dict) else {},
+                "acknowledgements": {},
+                "progress": {"checked": 0, "total": len(entries), "phase": "queued"},
+                "report": {},
+                "error": None,
+                "version": 0,
+                "published": 0.0,
+                "cancel": threading.Event(),
+            }
+            self.jobs[job_id] = job
+            self._publish(
+                job,
+                [],
+                diagnostics,
+                complete=False,
+                cache_hits=0,
+                phase="queued",
+                force=True,
+            )
+
+        self.pool.submit(self._run_audit, job_id, rt)
+        return job_id
+
+    def _run_audit(self, job_id: str, rt: sources.Runtime) -> None:
+        with self._lock:
+            job = self.jobs[job_id]
+            job["status"] = "running"
+            entries = copy.deepcopy(job["entries"])
+            diagnostics = copy.deepcopy(job["diagnostics"])
+            lang = job["lang"]
+            follow_up_enabled = job["follow_up_enabled"]
+            cancel_event = job["cancel"]
+
+        results_lock = threading.Lock()
+        partial_results: list[dict[str, Any]] = []
+        final_status = "failed"
+        error_msg: str | None = None
+
+        try:
+            with sources.use_runtime(rt):
+                def _on_result(res: dict[str, Any]) -> None:
+                    if not res.get("evidence_id"):
+                        res["evidence_id"] = f"{job_id}:{res['key']}"
+                    with results_lock:
+                        partial_results.append(res)
+                        snapshot_list = list(partial_results)
+                    self._publish(
+                        job,
+                        snapshot_list,
+                        diagnostics,
+                        complete=False,
+                        cache_hits=rt.cache_hits,
+                        phase="verifying",
+                    )
+
+                results = verify_entries(
+                    entries,
+                    max_workers=self.max_workers,
+                    cancelled=cancel_event.is_set,
+                    on_result=_on_result,
+                    lang=lang,
+                )
+                by_entry = {e["ID"]: e for e in entries}
+                for res in results:
+                    if not res.get("evidence_id"):
+                        res["evidence_id"] = f"{job_id}:{res['key']}"
+                    src_entry = by_entry.get(res["key"], {})
+                    res.setdefault("source_page", src_entry.get("_source_page"))
+                    res.setdefault("raw_reference", src_entry.get("_raw_reference", ""))
+                    res.setdefault(
+                        "manuscript_locations",
+                        list(src_entry.get("_citation_locations") or []),
+                    )
+
+                if follow_up_enabled and not cancel_event.is_set() and len(results) == len(entries):
+                    self._publish(
+                        job,
+                        results,
+                        diagnostics,
+                        complete=False,
+                        cache_hits=rt.cache_hits,
+                        phase="follow_up",
+                        force=True,
+                    )
+                    for idx, res in enumerate(results):
+                        if cancel_event.is_set():
+                            break
+                        if not needs_follow_up(res):
+                            continue
+                        try:
+                            results[idx] = review_reference(
+                                by_entry[res["key"]],
+                                res,
+                                cancelled=cancel_event.is_set,
+                                evidence_prefix=job_id,
+                                lang=lang,
+                            )
+                        except Exception as exc:
+                            results[idx] = unverified_follow_up(res, exc, lang=lang)
+                        self._publish(
+                            job,
+                            results,
+                            diagnostics,
+                            complete=False,
+                            cache_hits=rt.cache_hits,
+                            phase="follow_up",
+                        )
+
+                complete = len(results) == len(entries) and not cancel_event.is_set()
+                final_status = "completed" if complete else "cancelled"
+                if not complete:
+                    diagnostics.append(
+                        {
+                            "code": "RUN_INTERRUPTED",
+                            "severity": "warning",
+                            "message": "Audit stopped before completion; partial evidence retained.",
+                        }
+                    )
+        except Exception as exc:
+            error_msg = str(exc)
+            results = list(partial_results)
+            for entry in entries:
+                if not any(r["key"] == entry["ID"] for r in results):
+                    results.append(unverified_reference(entry, exc, lang=lang))
+            diagnostics.append(
+                {
+                    "code": "RUN_FAILED",
+                    "severity": "error",
+                    "message": f"Audit interrupted by unexpected error: {type(exc).__name__}",
+                }
+            )
+            final_status = "failed"
+        finally:
+            with self._lock:
+                job["status"] = final_status
+                job["error"] = error_msg
+                job["diagnostics"] = diagnostics
+            self._publish(
+                job,
+                results,
+                diagnostics,
+                complete=(final_status == "completed"),
+                cache_hits=rt.cache_hits,
+                phase=final_status,
+                force=True,
+            )
+
+    def _run_followup_job(
+        self,
+        job_id: str,
+        target_keys: list[str],
+        rt: sources.Runtime,
+    ) -> None:
+        with self._lock:
+            job = self.jobs[job_id]
+            entries = copy.deepcopy(job["entries"])
+            results = copy.deepcopy(job["report"].get("references") or [])
+            diagnostics = copy.deepcopy(job["diagnostics"])
+            lang = job["lang"]
+            cancel_event = job["cancel"]
+            cancel_event.clear()
+
+        by_entry = {e["ID"]: e for e in entries}
+        target_set = set(target_keys)
+        final_status = "completed"
+        try:
+            with sources.use_runtime(rt):
+                for idx, res in enumerate(results):
+                    if cancel_event.is_set():
+                        final_status = "cancelled"
+                        break
+                    if res["key"] not in target_set:
+                        continue
+                    constraints = follow_up_constraints(res)
+                    if constraints:
+                        res["follow_up_constraints"] = constraints
+                    prev_fu = res.get("follow_up")
+                    if prev_fu:
+                        res["follow_up_history"] = (
+                            list(res.get("follow_up_history") or []) + [prev_fu]
+                        )[-3:]
+                    try:
+                        results[idx] = review_reference(
+                            by_entry[res["key"]],
+                            res,
+                            cancelled=cancel_event.is_set,
+                            evidence_prefix=job_id,
+                            lang=lang,
+                        )
+                    except Exception as exc:
+                        results[idx] = unverified_follow_up(res, exc, lang=lang)
+                    self._publish(
+                        job,
+                        results,
+                        diagnostics,
+                        complete=False,
+                        cache_hits=rt.cache_hits,
+                        phase="follow_up",
+                    )
+        except Exception as exc:
+            with self._lock:
+                job["error"] = str(exc)
+            final_status = "failed"
+        finally:
+            with self._lock:
+                job["status"] = final_status
+                job["follow_up_enabled"] = True
+            self._publish(
+                job,
+                results,
+                diagnostics,
+                complete=(final_status == "completed"),
+                cache_hits=rt.cache_hits,
+                phase=final_status,
+                force=True,
+            )
+
+    def get(self, job_id: str) -> dict[str, Any]:
+        """Return the locked JobSnapshot dict for job_id."""
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            report = copy.deepcopy(job["report"])
+            lang = job["lang"]
+            plan = (
+                revision_draft(job["id"], job["entries"], report, lang=lang)["plan"]
+                if report
+                else {}
+            )
+            rev_ctx = job.get("revision_context") or {}
+            parent_job_id = str(rev_ctx.get("parent_id") or "") or None
+            return {
+                "id": job["id"],
+                "parent_job_id": parent_job_id,
+                "status": job["status"],
+                "filename": job["filename"],
+                "created_at": job["created_at"],
+                "updated_at": job["updated_at"],
+                "progress": dict(job["progress"]),
+                "report": report,
+                "review_plan": plan,
+                "acknowledgements": copy.deepcopy(job["acknowledgements"]),
+                "error": job.get("error"),
+            }
+
+    def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        """List recent audit jobs ordered newest first."""
+        with self._lock:
+            ordered = sorted(
+                self.jobs.values(),
+                key=lambda item: item["created"],
+                reverse=True,
+            )[: max(1, int(limit))]
+            return [
+                {
+                    "id": j["id"],
+                    "status": j["status"],
+                    "filename": j["filename"],
+                    "created_at": j["created_at"],
+                    "updated_at": j["updated_at"],
+                    "progress": dict(j["progress"]),
+                }
+                for j in ordered
+            ]
+
+    def cancel(self, job_id: str) -> dict[str, Any]:
+        """Request cancellation of a job."""
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            job["cancel"].set()
+            if job["status"] == "queued":
+                job["status"] = "cancelled"
+            status = job["status"]
+        return {"id": job_id, "cancelled": True, "status": status}
+
+    def continue_followup(
+        self,
+        job_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Trigger follow-up verification for unresolved or explicitly targeted keys."""
+        req = payload if isinstance(payload, dict) else {}
+        requested_keys = req.get("keys")
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            if job["status"] in self.ACTIVE:
+                raise ValueError("Job is already running")
+            refs = job["report"].get("references") or []
+            if requested_keys is not None:
+                if not isinstance(requested_keys, list) or not all(
+                    isinstance(k, str) for k in requested_keys
+                ):
+                    raise ValueError("keys must be a list of strings")
+                known_keys = {r["key"] for r in refs}
+                target_keys = [k for k in requested_keys if k in known_keys]
+            else:
+                target_keys = [r["key"] for r in refs if r.get("status") != "OK"]
+
+            if not target_keys:
+                return {"id": job_id, "status": job["status"], "target_keys": []}
+
+            rt, _, _ = _build_runtime(
+                job.get("settings"),
+                cache_dir=self.cache_dir,
+                source_coordinator=self.source_coordinator,
+            )
+            job["status"] = "running"
+            job["updated_at"] = _utc_now()
+            job["progress"]["phase"] = "follow_up"
+
+        self.pool.submit(self._run_followup_job, job_id, target_keys, rt)
+        return {"id": job_id, "status": "running", "target_keys": target_keys}
+
+    def revise(self, job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Preview or apply surgical .bib revisions, optionally launching a child audit job."""
+        if not isinstance(payload, dict):
+            raise ValueError("Revision payload must be a JSON object")
+        mode = str(payload.get("mode") or "preview").strip().lower()
+        if mode not in {"preview", "apply"}:
+            raise ValueError("mode must be 'preview' or 'apply'")
+        selections = payload.get("selections") or []
+        rerun = bool(payload.get("rerun", False))
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            entries = copy.deepcopy(job["entries"])
+            report = copy.deepcopy(job["report"])
+            lang = job["lang"]
+            filename = job["filename"]
+            raw_bib = job["raw_bib"] or render_entries_bibtex(entries)
+            settings = copy.deepcopy(job.get("settings") or {})
+
+        revised_entries, changes = build_revision_changes(
+            entries, report, selections, lang=lang
+        )
+        bib_patch = build_bib_patch(raw_bib, changes, filename=filename)
+
+        child_job_id: str | None = None
+        if mode == "apply":
+            write_payload: tuple[int, str] | None = None
+            with self._lock:
+                job = self.jobs[job_id]
+                job["patched_bib"] = bib_patch["patched_bib"]
+                job["latest_diff"] = bib_patch["unified_diff"]
+                job["updated_at"] = _utc_now()
+                if self.snapshots.state_dir is not None:
+                    write_payload = self._serialize_snapshot_locked(job)
+            if write_payload is not None:
+                self._write_snapshot(job_id, write_payload[0], write_payload[1])
+
+            if rerun:
+                with self._lock:
+                    parent_job = self.jobs[job_id]
+                    parent_contexts = copy.deepcopy(parent_job.get("citation_contexts") or {})
+                    parent_source_kind = parent_job.get("source_kind")
+                child_payload = {
+                    "filename": filename,
+                    "source_kind": parent_source_kind,
+                    "entries": revised_entries,
+                    "diagnostics": [
+                        copy.deepcopy(d)
+                        for d in (report.get("diagnostics") or [])
+                        if d.get("code") != "RUN_INTERRUPTED"
+                    ],
+                    "raw_bib": bib_patch["patched_bib"],
+                    "citation_contexts": parent_contexts,
+                    "settings": settings,
+                    "lang": lang,
+                    "revision_context": {
+                        "parent_id": job_id,
+                        "changes": changes,
+                        "changed_entries": len({c["key"] for c in changes}),
+                        "parent_statuses": {
+                            r["key"]: r.get("status")
+                            for r in (report.get("references") or [])
+                        },
+                    },
+                }
+                child_job_id = self.start(child_payload)
+
+        return {
+            "id": job_id,
+            "mode": mode,
+            "changes": changes,
+            "bib_patch": bib_patch,
+            "child_job_id": child_job_id,
+        }
+
+    def acknowledge(self, job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist a human review confirmation mark for a citation key."""
+        if not isinstance(payload, dict):
+            raise ValueError("Acknowledge payload must be a JSON object")
+        key = str(payload.get("key") or "").strip()
+        if not key:
+            raise ValueError("key is required")
+        acknowledged = payload.get("acknowledged")
+        if not isinstance(acknowledged, bool):
+            raise ValueError("acknowledged must be a boolean")
+        note = str(payload.get("note") or "")[:1000]
+
+        write_payload: tuple[int, str] | None = None
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            known_keys = {e["ID"] for e in job["entries"]}
+            if key not in known_keys:
+                raise KeyError(key)
+            now_iso = _utc_now()
+            job["acknowledgements"][key] = {
+                "acknowledged": acknowledged,
+                "note": note,
+                "updated_at": now_iso,
+            }
+            job["updated_at"] = now_iso
+            self._apply_acknowledgements(job)
+            acks_copy = copy.deepcopy(job["acknowledgements"])
+            if self.snapshots.state_dir is not None:
+                write_payload = self._serialize_snapshot_locked(job)
+
+        if write_payload is not None:
+            self._write_snapshot(job_id, write_payload[0], write_payload[1])
+
+        return {
+            "id": job_id,
+            "key": key,
+            "acknowledged": acknowledged,
+            "note": note,
+            "acknowledgements": acks_copy,
+        }
+
+    def enrich(self, job_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Plan safe additive .bib enrichment and return surgical changes + bib_patch."""
+        req = payload if isinstance(payload, dict) else {}
+        venue_style = str(req.get("venue_style") or "preserve").strip().lower()
+        if venue_style not in {"preserve", "short", "full"}:
+            raise ValueError("venue_style must be 'preserve', 'short', or 'full'")
+        requested_keys = req.get("keys")
+        if requested_keys is not None and (
+            not isinstance(requested_keys, list)
+            or not all(isinstance(k, str) for k in requested_keys)
+        ):
+            raise ValueError("keys must be a list of strings")
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            entries = copy.deepcopy(job["entries"])
+            results = copy.deepcopy(job["report"].get("references") or [])
+            lang = normalize_lang(req.get("lang") or job["lang"])
+            filename = job["filename"]
+            raw_bib = job["raw_bib"] or render_entries_bibtex(entries)
+
+        if requested_keys is not None:
+            key_set = set(requested_keys)
+            target_entries = [e for e in entries if e.get("ID") in key_set]
+            target_results = [r for r in results if r.get("key") in key_set]
+        else:
+            target_entries = entries
+            target_results = results
+
+        changes = core.plan_enrichment_changes(
+            target_entries,
+            target_results,
+            venue_style=venue_style,
+            lang=lang,
+        )
+        bib_patch = build_bib_patch(raw_bib, changes, filename=filename)
+        return {
+            "id": job_id,
+            "venue_style": venue_style,
+            "changes": changes,
+            "bib_patch": bib_patch,
+        }
+
+    def check_claims(
+        self,
+        job_id: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        allow_private_provider: bool = False,
+    ) -> dict[str, Any]:
+        """Run optional Phase 2 citation-claim consistency checks on a job's references."""
+        req = payload if isinstance(payload, dict) else {}
+        requested_keys = req.get("keys")
+        if requested_keys is not None and (
+            not isinstance(requested_keys, list)
+            or not all(isinstance(k, str) for k in requested_keys)
+        ):
+            raise ValueError("keys must be a list of strings")
+        extra_contexts = req.get("contexts")
+        if extra_contexts is not None and not isinstance(extra_contexts, dict):
+            raise ValueError("contexts must be an object mapping citation keys to context lists")
+        provider = req.get("provider")
+        if provider is not None and not isinstance(provider, dict):
+            raise ValueError("provider must be a JSON object")
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            results = copy.deepcopy(job["report"].get("references") or [])
+            stored_contexts = copy.deepcopy(job.get("citation_contexts") or {})
+            lang = normalize_lang(req.get("lang") or job["lang"])
+            settings = copy.deepcopy(job.get("settings") or {})
+
+        merged_contexts: dict[str, list[dict[str, Any]]] = dict(stored_contexts)
+        if isinstance(extra_contexts, dict):
+            for k, v in extra_contexts.items():
+                if isinstance(v, list):
+                    merged_contexts[str(k)] = list(v)
+
+        rt, _, _ = _build_runtime(
+            settings,
+            cache_dir=self.cache_dir,
+            source_coordinator=self.source_coordinator,
+        )
+        with sources.use_runtime(rt):
+            outcome = run_claim_checks(
+                merged_contexts,
+                results,
+                provider=provider,
+                keys=requested_keys,
+                allow_private_provider=allow_private_provider,
+                lang=lang,
+            )
+
+        write_payload: tuple[int, str] | None = None
+        with self._lock:
+            job = self.jobs[job_id]
+            existing = job.get("claim_checks")
+            if (
+                requested_keys is not None
+                and isinstance(existing, dict)
+                and isinstance(existing.get("items"), list)
+            ):
+                replaced_set = set(requested_keys)
+                kept_items = [
+                    copy.deepcopy(it)
+                    for it in existing["items"]
+                    if isinstance(it, dict) and str(it.get("key") or "") not in replaced_set
+                ]
+                merged_items = kept_items + copy.deepcopy(outcome.get("items") or [])
+                merged_checks = {
+                    **copy.deepcopy(outcome),
+                    "checked_count": len(merged_items),
+                    "verdict_counts": dict(
+                        Counter(str(it.get("verdict") or "UNVERIFIED") for it in merged_items)
+                    ),
+                    "items": merged_items,
+                }
+            else:
+                merged_checks = copy.deepcopy(outcome)
+
+            job["claim_checks"] = merged_checks
+            if isinstance(job.get("report"), dict) and job["report"]:
+                job["report"]["claim_checks"] = copy.deepcopy(merged_checks)
+                job["report"].setdefault("run", {})["claim_support_checked"] = bool(
+                    merged_checks.get("checked_count")
+                )
+            job["updated_at"] = _utc_now()
+            if self.snapshots.state_dir is not None:
+                write_payload = self._serialize_snapshot_locked(job)
+        if write_payload is not None:
+            self._write_snapshot(job_id, write_payload[0], write_payload[1])
+        return outcome
+
+    def compare_jobs(self, parent_id: str, child_id: str) -> dict[str, Any]:
+        """Compare risk convergence between a parent audit job and a revised child audit job."""
+        with self._lock:
+            parent = self.jobs.get(parent_id)
+            if parent is None:
+                raise KeyError(parent_id)
+            child = self.jobs.get(child_id)
+            if child is None:
+                raise KeyError(child_id)
+            p_report = copy.deepcopy(parent["report"])
+            c_report = copy.deepcopy(child["report"])
+            lang = child["lang"]
+
+        p_refs = {str(r.get("key") or ""): r for r in (p_report.get("references") or [])}
+        c_refs = {str(r.get("key") or ""): r for r in (c_report.get("references") or [])}
+
+        def _lvl(ref: dict[str, Any] | None) -> str:
+            if not ref:
+                return "none"
+            if ref.get("retracted"):
+                return "high"
+            return str((ref.get("hallucination_risk") or {}).get("level") or "unknown")
+
+        before_counts = {lvl: 0 for lvl in RISK_LEVELS}
+        after_counts = {lvl: 0 for lvl in RISK_LEVELS}
+        for ref in p_refs.values():
+            lvl = _lvl(ref)
+            before_counts[lvl] = before_counts.get(lvl, 0) + 1
+        for ref in c_refs.values():
+            lvl = _lvl(ref)
+            after_counts[lvl] = after_counts.get(lvl, 0) + 1
+
+        delta_counts = {lvl: after_counts[lvl] - before_counts[lvl] for lvl in RISK_LEVELS}
+
+        risky = {"high", "medium", "unknown"}
+        severe = {"high", "medium"}
+        clean = {"none", "low"}
+
+        resolved_keys: list[str] = []
+        remaining_risk_keys: list[str] = []
+        new_risk_keys: list[str] = []
+
+        for key in sorted(set(p_refs) | set(c_refs)):
+            p_lvl = _lvl(p_refs.get(key)) if key in p_refs else None
+            c_lvl = _lvl(c_refs.get(key)) if key in c_refs else None
+            if p_lvl in risky and (c_lvl in clean or c_lvl is None):
+                resolved_keys.append(key)
+            if c_lvl in severe:
+                remaining_risk_keys.append(key)
+                if p_lvl not in severe:
+                    new_risk_keys.append(key)
+
+        if lang == "zh":
+            summary = (
+                f"较上一轮：高危 {before_counts['high']}→{after_counts['high']} · "
+                f"中危 {before_counts['medium']}→{after_counts['medium']} · "
+                f"已解决 {len(resolved_keys)} 条"
+            )
+        else:
+            summary = (
+                f"Delta vs parent: High {before_counts['high']}→{after_counts['high']} · "
+                f"Medium {before_counts['medium']}→{after_counts['medium']} · "
+                f"Resolved {len(resolved_keys)}"
+            )
+
+        return {
+            "parent_job_id": parent_id,
+            "child_job_id": child_id,
+            "before_total": len(p_refs),
+            "after_total": len(c_refs),
+            "before_risk_counts": before_counts,
+            "after_risk_counts": after_counts,
+            "delta_risk_counts": delta_counts,
+            "resolved_keys": resolved_keys,
+            "remaining_risk_keys": remaining_risk_keys,
+            "new_risk_keys": new_risk_keys,
+            "summary": summary,
+        }
+
+    def export(
+        self,
+        job_id: str,
+        fmt: str,
+        *,
+        lang: str = "zh",
+    ) -> tuple[bytes, str, str]:
+        """Export job results in any of the 6 formats: md, html, json, csv, bib, patch."""
+        fmt_norm = fmt.strip().lower()
+        lang_norm = normalize_lang(lang)
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            report = copy.deepcopy(job["report"])
+            entries = copy.deepcopy(job["entries"])
+            raw_bib = job["raw_bib"] or render_entries_bibtex(entries)
+            patched_bib = job.get("patched_bib")
+            latest_diff = job.get("latest_diff", "")
+            filename = job["filename"]
+
+        report["run"]["execution_status"] = job["status"]
+        stem = Path(filename).stem or "citesieve"
+
+        if fmt_norm == "md":
+            content = report_markdown(report, lang=lang_norm).encode("utf-8")
+            return content, "text/markdown; charset=utf-8", f"{stem}-report.md"
+        if fmt_norm == "html":
+            content = report_html(report, lang=lang_norm).encode("utf-8")
+            return content, "text/html; charset=utf-8", f"{stem}-report.html"
+        if fmt_norm == "json":
+            content = report_json(report).encode("utf-8")
+            return content, "application/json; charset=utf-8", f"{stem}-report.json"
+        if fmt_norm == "csv":
+            plan = core.build_review_plan(report, lang=lang_norm)
+            content = core.review_plan_csv(plan, lang=lang_norm).encode("utf-8")
+            return content, "text/csv; charset=utf-8", f"{stem}-review.csv"
+        if fmt_norm == "bib":
+            bib_text = patched_bib if patched_bib is not None else raw_bib
+            return bib_text.encode("utf-8"), "application/x-bibtex; charset=utf-8", f"{stem}-revised.bib"
+        if fmt_norm == "patch":
+            diff_text = latest_diff
+            if not diff_text and patched_bib is None:
+                # Auto-generate preview diff from safe recommendations if user hasn't revised yet
+                plan = core.build_review_plan(report, lang=lang_norm)
+                auto_changes = []
+                for item in list(plan.get("items") or []) + list(plan.get("partial_appendix") or []):
+                    for rec in item.get("recommendations") or []:
+                        auto_changes.append(
+                            {
+                                "key": item["key"],
+                                "field": rec["field"],
+                                "from": rec.get("from", ""),
+                                "to": rec["to"],
+                                "reason": rec.get("reason", ""),
+                                "evidence_ids": rec.get("evidence_ids", []),
+                                "source_urls": rec.get("source_urls", []),
+                            }
+                        )
+                if auto_changes:
+                    diff_text = build_bib_patch(raw_bib, auto_changes, filename=filename)["unified_diff"]
+            return diff_text.encode("utf-8"), "text/x-diff; charset=utf-8", f"{stem}.patch"
+
+        raise ValueError(f"Unsupported export format: {fmt!r} (expected md|html|json|csv|bib|patch)")
+
+    def _restore(self) -> None:
+        now = time.time()
+        for path, record in self.snapshots.load():
+            try:
+                job_id = str(record["id"])
+                if path != self.snapshots.path(job_id):
+                    continue
+                if len(self.jobs) >= MAX_JOBS or (now - float(record["created"])) > JOB_RETENTION_SECONDS:
+                    self.snapshots.delete(job_id)
+                    continue
+                entries = validate_entries(record["entries"])
+                report = record["report"]
+                if not isinstance(report, dict) or not isinstance(report.get("references"), list):
+                    continue
+                status = str(record["status"])
+                if status in self.ACTIVE:
+                    status = "cancelled"
+                    report.setdefault("run", {})["completed"] = False
+                    report["run"]["execution_status"] = "cancelled"
+                    report.setdefault("coverage", {})["input_complete"] = False
+                    report.setdefault("summary", {})["needs_review"] = True
+                    report.setdefault("diagnostics", []).append(
+                        {
+                            "code": "RUN_INTERRUPTED",
+                            "severity": "warning",
+                            "message": "Server restarted while job was active; completed results retained.",
+                        }
+                    )
+                elif status not in {"completed", "cancelled", "failed"}:
+                    continue
+                self.jobs[job_id] = {
+                    "id": job_id,
+                    "status": status,
+                    "filename": str(record.get("filename") or "references.bib"),
+                    "lang": normalize_lang(record.get("lang")),
+                    "created": float(record["created"]),
+                    "created_at": str(record.get("created_at") or _utc_now()),
+                    "updated_at": str(record.get("updated_at") or _utc_now()),
+                    "entries": entries,
+                    "diagnostics": list(report.get("diagnostics") or []),
+                    "raw_bib": record.get("raw_bib"),
+                    "patched_bib": record.get("patched_bib"),
+                    "latest_diff": str(record.get("latest_diff") or ""),
+                    "follow_up_enabled": bool(record.get("follow_up_enabled", True)),
+                    "revision_context": copy.deepcopy(report.get("run", {}).get("revision")),
+                    "citation_contexts": copy.deepcopy(record.get("citation_contexts") or {}),
+                    "claim_checks": copy.deepcopy(report.get("claim_checks")),
+                    "settings": {},
+                    "acknowledgements": dict(record.get("acknowledgements") or {}),
+                    "progress": dict(
+                        record.get("progress")
+                        or {
+                            "checked": len(report.get("references") or []),
+                            "total": len(entries),
+                            "phase": status,
+                        }
+                    ),
+                    "report": report,
+                    "error": record.get("error"),
+                    "version": 0,
+                    "published": 0.0,
+                    "cancel": threading.Event(),
+                }
+                self._apply_acknowledgements(self.jobs[job_id])
+            except (ValueError, KeyError, TypeError):
+                continue
+
+    def close(self) -> None:
+        with self._lock:
+            for job in self.jobs.values():
+                job["cancel"].set()
+        self.pool.shutdown(wait=True)
+
+
+__all__ = [
+    "AuditJobs",
+    "JOB_RETENTION_SECONDS",
+    "JobSnapshots",
+    "MAX_ACTIVE_JOBS",
+    "MAX_JOBS",
+    "make_report",
+    "render_entries_bibtex",
+    "validate_diagnostics",
+    "validate_entries",
+]

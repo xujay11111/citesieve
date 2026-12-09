@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
-from citeguard import sources
-from citeguard.workflow.server import create_server
+from citesieve import sources
+from citesieve.workflow.server import create_server
 
 
 def _request(
@@ -84,11 +84,11 @@ def test_workbench_server_full_lifecycle_and_security(tmp_path: Path) -> None:
         assert isinstance(token, str) and len(token) >= 20
         assert boot["supported_langs"] == ["zh", "en"]
         assert "capabilities" in boot
-        auth_headers = {"X-CiteGuard-Token": token}
+        auth_headers = {"X-CiteSieve-Token": token}
 
-        # 4. Static assets served from src/citeguard/web/
+        # 4. Static assets served from src/citesieve/web/
         st_idx, _, raw_idx = _request(port, "GET", "/")
-        assert st_idx == 200 and b"CiteGuard" in raw_idx
+        assert st_idx == 200 and b"CiteSieve" in raw_idx
         st_js, _, _ = _request(port, "GET", "/app.js")
         assert st_js == 200
         st_css, _, _ = _request(port, "GET", "/style.css")
@@ -220,7 +220,7 @@ def test_workbench_server_full_lifecycle_and_security(tmp_path: Path) -> None:
 
             # 10. GET /api/jobs/<id>/export/<fmt> (endpoint #9 — ALL 6 formats!)
             for fmt, expected_marker in (
-                ("md", b"# CiteGuard Citation Verification Report"),
+                ("md", b"# CiteSieve Citation Verification Report"),
                 ("html", b"<!DOCTYPE html>"),
                 ("json", b'"schema_version": 2'),
                 ("csv", b"he2016"),
@@ -325,7 +325,7 @@ def test_workbench_server_full_lifecycle_and_security(tmp_path: Path) -> None:
             "extraction_review_required": False,
             "raw_bib": None,
         }
-        with patch("citeguard.project.arxiv_source.fetch_arxiv_paper", return_value=fake_arxiv_preview):
+        with patch("citesieve.project.arxiv_source.fetch_arxiv_paper", return_value=fake_arxiv_preview):
             st, _, raw = _request(
                 port,
                 "POST",
@@ -350,7 +350,7 @@ def test_workbench_server_full_lifecycle_and_security(tmp_path: Path) -> None:
 
         # Upstream fetch failure -> 502
         with patch(
-            "citeguard.project.arxiv_source.fetch_arxiv_paper",
+            "citesieve.project.arxiv_source.fetch_arxiv_paper",
             side_effect=sources.ApiRequestError("arXiv unreachable"),
         ):
             st, _, raw = _request(

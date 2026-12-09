@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from citeguard.project.bbl import inspect_bbl, parse_bbl
-from citeguard.project.intake import preview_input
-from citeguard.project.latex import collect_latex_project
+from citesieve.project.bbl import inspect_bbl, parse_bbl
+from citesieve.project.intake import preview_input
+from citesieve.project.latex import collect_latex_project
 
 NATBIB_BBL = r"""
 \begin{thebibliography}{10}
@@ -181,7 +181,7 @@ def test_collect_latex_project_auto_falls_back_to_bbl(tmp_path: Path) -> None:
 
 def test_bbl_strips_trailing_year_and_keeps_platform_blurbs_out_of_journal() -> None:
     """Live 2612.13684v1 regressions: flexislm2026 trailing year and qwen_audio_realtime_2026 platform blurb."""
-    from citeguard.workflow.pipeline import is_non_paper_url_entry
+    from citesieve.workflow.pipeline import is_non_paper_url_entry
 
     live_bbl = r"""
     \begin{thebibliography}{2}

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-import citeguard.core as core
-from citeguard.core.compare.venues import canonical_venue_display
-from citeguard.core.duplicates import find_duplicate_entries
-from citeguard.core.enrich import plan_enrichment_changes
-from citeguard.project.bib_patch import build_bib_patch
+import citesieve.core as core
+from citesieve.core.compare.venues import canonical_venue_display
+from citesieve.core.duplicates import find_duplicate_entries
+from citesieve.core.enrich import plan_enrichment_changes
+from citesieve.project.bib_patch import build_bib_patch
 
 
 def test_find_duplicate_entries_by_doi_arxiv_and_title_author() -> None:

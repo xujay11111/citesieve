@@ -1,6 +1,6 @@
-# CiteGuard Architecture & Cross-Module Contracts (`v0.2.0`)
+# CiteSieve Architecture & Cross-Module Contracts (`v0.2.0`)
 
-This document is the authoritative contract between CiteGuard's five subsystems:
+This document is the authoritative contract between CiteSieve's five subsystems:
 `core`, `sources`, `project`, `workflow`, and `web`. Every implementation and
 external contribution MUST adhere to the module boundaries, function signatures,
 and JSON schemas below.
@@ -11,46 +11,46 @@ and JSON schemas below.
 
 ```text
 Layer 0 (stdlib only):
-  citeguard.models   — shared constants, dataclasses, TypedDicts
-  citeguard.i18n     — zh/en catalog and t(key, lang="zh", **kwargs)
+  citesieve.models   — shared constants, dataclasses, TypedDicts
+  citesieve.i18n     — zh/en catalog and t(key, lang="zh", **kwargs)
 
 Layer 1 (stdlib + bibtexparser + rapidfuzz):
-  citeguard.core     — BibTeX span loader, CJK & western author/title/venue normalizers,
+  citesieve.core     — BibTeX span loader, CJK & western author/title/venue normalizers,
                        field comparison, hallucination risk triage, duplicate detector,
                        auto-enrichment planner, review plan & flat CSV/MD generation
                        (MUST NOT import sources, project, or workflow)
 
 Layer 2 (Layer 0 + isolated I/O):
-  citeguard.sources  — Thread-safe Runtime, SourceCoordinator (BoundedSemaphore),
+  citesieve.sources  — Thread-safe Runtime, SourceCoordinator (BoundedSemaphore),
                        SSRF/HTTP-308 hardened HTTP, 11 scholarly/biomed/book/software/
                        web adapters, abstract aggregator, source health checks
                        (MUST NOT import core, project, or workflow)
-  citeguard.project  — LaTeX project collector, native .bbl parser, safe streaming ZIP/tar
+  citesieve.project  — LaTeX project collector, native .bbl parser, safe streaming ZIP/tar
                        extractors, arXiv/OpenReview/PDF URL fetchers, optional GROBID
                        TEI-XML client, citation context extractor, span-based .bib patcher
 
 Layer 3 (orchestration):
-  citeguard.workflow — Tiered concurrent verify_reference/verify_entries (with batch arXiv
+  citesieve.workflow — Tiered concurrent verify_reference/verify_entries (with batch arXiv
                        pre-fetch), parallel follow-up review_reference, grounded Phase-2
                        claim checker, batch leaderboard, AuditJobs, Markdown/HTML/JSON
                        reporters, Rich CLI, local HTTP workbench server, stdio MCP server
 
 Layer 4 (browser UI):
-  citeguard.web      — Zero-CDN, strict-CSP vanilla HTML/CSS/JS bilingual workbench
+  citesieve.web      — Zero-CDN, strict-CSP vanilla HTML/CSS/JS bilingual workbench
                        consuming /api/*
 ```
 
 ### Global Invariants
 
 1. **No Pi RPC / No Node Subprocess**: Verification, follow-up, claim checking, batch auditing, and workbench jobs run purely in Python.
-2. **Thread-Safe Context Propagation**: Any `ThreadPoolExecutor` worker touching `sources` MUST execute via `citeguard.sources.run_in_context(...)` / `submit_in_context(...)` (`contextvars.copy_context()`).
-3. **Bilingual by Default**: Machine issue/diagnostic codes stay stable ASCII (`TITLE_MISMATCH`, `RETRACTED`, `PRIMARY_REGISTRY_UNAVAILABLE`, `GROUNDING_FAILED`, etc.); rendered labels/messages accept `lang: str = "zh"` (`"zh"` or `"en"`) via `citeguard.i18n.t(...)`.
+2. **Thread-Safe Context Propagation**: Any `ThreadPoolExecutor` worker touching `sources` MUST execute via `citesieve.sources.run_in_context(...)` / `submit_in_context(...)` (`contextvars.copy_context()`).
+3. **Bilingual by Default**: Machine issue/diagnostic codes stay stable ASCII (`TITLE_MISMATCH`, `RETRACTED`, `PRIMARY_REGISTRY_UNAVAILABLE`, `GROUNDING_FAILED`, etc.); rendered labels/messages accept `lang: str = "zh"` (`"zh"` or `"en"`) via `citesieve.i18n.t(...)`.
 4. **Clean Numeric Formatting**: Similarity percentages in user-facing messages and reports MUST be formatted to at most 1 decimal place (`{score:.1f}%`), never raw Python floats.
 5. **UTF-8 Everywhere**: All text file reads/writes explicitly pass `encoding="utf-8"` (with `errors="replace"` for untrusted LaTeX/user text where appropriate).
 
 ---
 
-## 2. Shared Models (`citeguard.models`) & Localization (`citeguard.i18n`)
+## 2. Shared Models (`citesieve.models`) & Localization (`citesieve.i18n`)
 
 - `SCHEMA_VERSION = 2`
 - `ENTRY_STATUSES = ("OK", "WARNING", "ERROR", "NOT_FOUND", "UNVERIFIED")`
@@ -68,7 +68,7 @@ Layer 4 (browser UI):
 
 ---
 
-## 3. Core Contract (`citeguard.core`)
+## 3. Core Contract (`citesieve.core`)
 
 Internal layout:
 - `core/loader.py`: `BibInput`, `load_bib`, `inspect_bib`, `resolve_inheritance`, `mask_bib_comments`
@@ -183,9 +183,9 @@ def review_plan_csv(plan: dict[str, Any], *, lang: str = "zh") -> str: ...
 
 ---
 
-## 4. Sources Contract (`citeguard.sources`)
+## 4. Sources Contract (`citesieve.sources`)
 
-Internal layout (strictly independent of `citeguard.core`):
+Internal layout (strictly independent of `citesieve.core`):
 - `sources/runtime.py`: `Runtime`, `SourceCoordinator`, `use_runtime`, `current_runtime`, `run_in_context`, `bind_context`, `submit_in_context`, `source_slot`, UTF-8 atomic disk cache (`cache_get`, `cache_set`, `cache_key` stripping `api_key`)
 - `sources/http.py`: `ApiRequestError`, `SourceNotFound`, `private_address_reason`, `http_get`, `fetch_text`, `fetch_text_with_url`, `fetch_bytes`
 - `sources/registries.py`: `fetch_crossref_doi`, `search_crossref_title`, `fetch_datacite_doi`, `search_datacite_title`, `fetch_openalex_doi`, `search_openalex_title`, `reconstruct_openalex_abstract`, `strip_jats_xml`
@@ -205,7 +205,7 @@ Internal layout (strictly independent of `citeguard.core`):
 
 ---
 
-## 5. Project Contract (`citeguard.project`)
+## 5. Project Contract (`citesieve.project`)
 
 Internal layout:
 - `project/latex.py`: `collect_latex_project` (with automatic `.bbl` fallback when no `.bib` exists), `active_tex`, `extract_cited_keys`, `list_tex_candidates`
@@ -240,7 +240,7 @@ Returns:
 
 ---
 
-## 6. Workflow Contract (`citeguard.workflow`)
+## 6. Workflow Contract (`citesieve.workflow`)
 
 Internal layout:
 - `workflow/pipeline.py`: `verify_reference`, `verify_entries` (single-call `fetch_arxiv_batch` pre-fetch, non-paper URL fast path, Open Library book routing, Tier 1 concurrent + Tier 2 fallback incl. Europe PMC)
@@ -296,15 +296,15 @@ Internal layout:
 
 ---
 
-## 7. Web Workbench REST API Contract (`citeguard.web` ↔ `workflow.server`)
+## 7. Web Workbench REST API Contract (`citesieve.web` ↔ `workflow.server`)
 
 ### Security & Transport Rules
 
 - Localhost binding only by default (`127.0.0.1`).
 - `local_request()` validates `Host ∈ {"127.0.0.1", "localhost", "::1"}` and `Origin` (if present) equals `http://<Host>`, executed inside `try/except` with `BrokenPipeError` suppressed cleanly.
-- All mutating endpoints (`POST`) and job-scoped / health `GET` endpoints require header `X-CiteGuard-Token: <token>` from `GET /api/bootstrap`.
+- All mutating endpoints (`POST`) and job-scoped / health `GET` endpoints require header `X-CiteSieve-Token: <token>` from `GET /api/bootstrap`.
 - Strict CSP (`default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'`), `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`.
-- Static assets: `GET /` (`index.html`), `GET /app.js`, `GET /style.css` served from `src/citeguard/web/`.
+- Static assets: `GET /` (`index.html`), `GET /app.js`, `GET /style.css` served from `src/citesieve/web/`.
 
 ### Locked Endpoints (14 Routes)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CiteGuard Cross-Discipline Benchmark Runner (offline, collect, and live modes).
+"""CiteSieve Cross-Discipline Benchmark Runner (offline, collect, and live modes).
 
 Modes:
   --mode offline  Fast (<5s) offline replay of adversarial_hallucinations.jsonl
@@ -35,15 +35,15 @@ _REPO_SRC = _REPO_ROOT / "src"
 if str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
-from citeguard import sources  # noqa: E402
-from citeguard.models import RISK_LEVELS, RISK_ORDER  # noqa: E402
-from citeguard.project.arxiv_source import fetch_arxiv_paper  # noqa: E402
-from citeguard.workflow.followup import (  # noqa: E402
+from citesieve import sources  # noqa: E402
+from citesieve.models import RISK_LEVELS, RISK_ORDER  # noqa: E402
+from citesieve.project.arxiv_source import fetch_arxiv_paper  # noqa: E402
+from citesieve.workflow.followup import (  # noqa: E402
     needs_follow_up,
     review_reference,
     unverified_follow_up,
 )
-from citeguard.workflow.pipeline import verify_entries, verify_reference  # noqa: E402
+from citesieve.workflow.pipeline import verify_entries, verify_reference  # noqa: E402
 
 DEFAULT_ADVERSARIAL_PATH = _REPO_ROOT / "benchmarks" / "adversarial_hallucinations.jsonl"
 
@@ -382,7 +382,7 @@ def render_summary_markdown(metrics: dict[str, Any], *, mode: str) -> str:
         return "N/A" if val is None else f"{val * 100:.1f}%"
 
     lines = [
-        f"# CiteGuard Benchmark Summary (`{mode}`)",
+        f"# CiteSieve Benchmark Summary (`{mode}`)",
         "",
         "| Metric | Value |",
         "| --- | ---: |",
@@ -540,7 +540,7 @@ def run_collect_mode(
         raise ValueError("papers_spec must be a JSON list of {arxiv_id, discipline} objects")
 
     rng = random.Random(seed)
-    cache_dir = (Path.home() / ".cache" / "citeguard" / "metadata") if use_cache else None
+    cache_dir = (Path.home() / ".cache" / "citesieve" / "metadata") if use_cache else None
     sampled_cases: list[dict[str, Any]] = []
 
     with sources.use_runtime(sources.Runtime(cache_dir=cache_dir)):
@@ -629,7 +629,7 @@ def run_live_mode(
     use_cache: bool = True,
 ) -> dict[str, Any]:
     cases = load_jsonl(dataset_path)
-    cache_dir = (Path.home() / ".cache" / "citeguard" / "metadata") if use_cache else None
+    cache_dir = (Path.home() / ".cache" / "citesieve" / "metadata") if use_cache else None
     rows, _raw, total_s = _run_live_entries(
         cases, workers=workers, follow_up=follow_up, cache_dir=cache_dir
     )
@@ -647,7 +647,7 @@ def run_live_mode(
 
 def _print_rich_summary(metrics: dict[str, Any], mode: str) -> None:
     console = Console()
-    table = Table(title=f"CiteGuard Benchmark ({mode})", show_header=True)
+    table = Table(title=f"CiteSieve Benchmark ({mode})", show_header=True)
     table.add_column("Category", style="bold")
     table.add_column("Total", justify="right")
     table.add_column("high", justify="right")
@@ -681,7 +681,7 @@ def _print_rich_summary(metrics: dict[str, Any], mode: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="CiteGuard Cross-Discipline Benchmark Runner")
+    parser = argparse.ArgumentParser(description="CiteSieve Cross-Discipline Benchmark Runner")
     parser.add_argument("--mode", choices=["offline", "collect", "live"], default="offline")
     parser.add_argument("--dataset", default=str(DEFAULT_ADVERSARIAL_PATH), help="JSONL dataset path")
     parser.add_argument("--real-snapshot", default="", help="Optional real_snapshot.jsonl for offline replay")

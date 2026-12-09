@@ -84,7 +84,7 @@ def test_offline_mode_executes_all_100_cases_and_writes_reports(tmp_path: Path) 
     loaded_metrics = json.loads(metrics_file.read_text(encoding="utf-8"))
     assert loaded_metrics["total_cases"] == 100
     summary_text = summary_file.read_text(encoding="utf-8")
-    assert "# CiteGuard Benchmark Summary (`offline`)" in summary_text
+    assert "# CiteSieve Benchmark Summary (`offline`)" in summary_text
     assert "`retracted_paper`" in summary_text
     assert "`realistic_fabrication`" in summary_text
 

@@ -14,23 +14,23 @@ from typing import Any
 
 import pytest
 
-from citeguard.sources import cs as cs_mod
-from citeguard.sources import health as health_mod
-from citeguard.sources import http as http_mod
-from citeguard.sources import software as software_mod
-from citeguard.sources import web as web_mod
-from citeguard.sources.cs import (
+from citesieve.sources import cs as cs_mod
+from citesieve.sources import health as health_mod
+from citesieve.sources import http as http_mod
+from citesieve.sources import software as software_mod
+from citesieve.sources import web as web_mod
+from citesieve.sources.cs import (
     search_acl_anthology,
     search_dblp,
     search_openreview,
     search_semantic_scholar,
     update_acl_index,
 )
-from citeguard.sources.health import check_sources_health, summarize_source_failures
-from citeguard.sources.http import ApiRequestError, SourceNotFound
-from citeguard.sources.runtime import Runtime, SourceCoordinator, use_runtime
-from citeguard.sources.software import parse_cff, readme_citations, repository_records
-from citeguard.sources.web import extract_page_records, fetch_pdf_front_matter, webpage_metadata
+from citesieve.sources.health import check_sources_health, summarize_source_failures
+from citesieve.sources.http import ApiRequestError, SourceNotFound
+from citesieve.sources.runtime import Runtime, SourceCoordinator, use_runtime
+from citesieve.sources.software import parse_cff, readme_citations, repository_records
+from citesieve.sources.web import extract_page_records, fetch_pdf_front_matter, webpage_metadata
 
 # ── OpenReview v2 -> v1 fallback tests ────────────────────────────────────────
 
@@ -131,7 +131,7 @@ def test_openreview_v2_strong_match_skips_v1(monkeypatch: pytest.MonkeyPatch) ->
 def test_acl_anthology_zero_network_when_missing_and_fts5_search(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("CITEGUARD_ACL_INDEX", raising=False)
+    monkeypatch.delenv("CITESIEVE_ACL_INDEX", raising=False)
 
     # Guard against ANY accidental network call during search_acl_anthology
     def forbidden_network(*args: Any, **kwargs: Any) -> Any:
@@ -355,14 +355,14 @@ def test_github_token_header_and_sha1_verification(monkeypatch: pytest.MonkeyPat
     captured_headers: list[dict[str, str]] = []
 
     cff_text = """cff-version: 1.2.0
-title: CiteGuard CLI
+title: CiteSieve CLI
 version: 0.1.0
 date-released: 2026-01-15
 authors:
   - given-names: Alice
     family-names: Smith
 """
-    cff_payload = _git_blob_payload("CITATION.cff", cff_text, repo="org/citeguard")
+    cff_payload = _git_blob_payload("CITATION.cff", cff_text, repo="org/citesieve")
 
     def fake_fetch_text_with_url(
         url: str, headers: dict[str, str] | None = None, **kwargs: Any
@@ -378,10 +378,10 @@ authors:
 
     rt = Runtime(github_token="")
     with use_runtime(rt):
-        records = repository_records("https://github.com/org/citeguard")
+        records = repository_records("https://github.com/org/citesieve")
 
     assert len(records) == 1
-    assert records[0]["title"] == "CiteGuard CLI"
+    assert records[0]["title"] == "CiteSieve CLI"
     assert records[0]["authors"] == ["Alice Smith"]
     assert records[0]["year"] == "2026"
     assert records[0]["software_version"] == "0.1.0"
@@ -400,7 +400,7 @@ authors:
 
     monkeypatch.setattr(software_mod, "fetch_text_with_url", fake_tampered)
     with use_runtime(Runtime()):
-        tampered_records = repository_records("https://github.com/org/citeguard")
+        tampered_records = repository_records("https://github.com/org/citesieve")
     assert tampered_records == []
 
 
@@ -472,7 +472,7 @@ def test_fetch_pdf_front_matter_missing_pypdf_diagnostic(
         raise ImportError("No module named 'pypdf'")
 
     monkeypatch.setattr(web_mod.importlib, "import_module", raise_missing)
-    with pytest.raises(ApiRequestError, match=r"citeguard\[pdf\]"):
+    with pytest.raises(ApiRequestError, match=r"citesieve\[pdf\]"):
         fetch_pdf_front_matter("https://example.org/paper.pdf")
 
 
@@ -485,7 +485,7 @@ def test_check_sources_health_and_failure_summary(
     monkeypatch.setenv("OPENALEX_API_KEY", "oa-key")
     monkeypatch.delenv("SEMANTIC_SCHOLAR_API_KEY", raising=False)
     monkeypatch.setenv("GITHUB_TOKEN", "gh-token")
-    monkeypatch.delenv("CITEGUARD_ACL_INDEX", raising=False)
+    monkeypatch.delenv("CITESIEVE_ACL_INDEX", raising=False)
 
     rt = Runtime(cache_dir=tmp_path)
     health = check_sources_health(timeout=0.0, runtime=rt, probe=False)
@@ -550,21 +550,21 @@ def test_readme_citations_only_extracts_instructed_blocks() -> None:
 ## Citation
 If you use this software, please cite:
 ```bibtex
-@software{citeguard2026,
-  title = {CiteGuard},
+@software{citesieve2026,
+  title = {CiteSieve},
   author = {Alice Smith and Bob Lee},
   year = {2026},
-  url = {https://github.com/org/citeguard}
+  url = {https://github.com/org/citesieve}
 }
 ```
 """
     records = readme_citations(
         readme,
-        repository="org/citeguard",
-        url="https://github.com/org/citeguard/blob/main/README.md",
+        repository="org/citesieve",
+        url="https://github.com/org/citesieve/blob/main/README.md",
     )
     assert len(records) == 1
-    assert records[0]["title"] == "CiteGuard"
+    assert records[0]["title"] == "CiteSieve"
     assert records[0]["citation_role"] == "software"
 
 

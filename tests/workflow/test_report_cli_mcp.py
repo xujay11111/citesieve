@@ -11,17 +11,17 @@ from unittest.mock import patch
 
 import pytest
 
-from citeguard import sources
-from citeguard.workflow.cli import main as cli_main
-from citeguard.workflow.jobs import make_report
-from citeguard.workflow.mcp_server import (
+from citesieve import sources
+from citesieve.workflow.cli import main as cli_main
+from citesieve.workflow.jobs import make_report
+from citesieve.workflow.mcp_server import (
     create_mcp_server,
     tool_audit_latex_project,
     tool_check_citation,
     tool_export_bib_patch,
     tool_verify_bib,
 )
-from citeguard.workflow.report import report_html, report_markdown
+from citesieve.workflow.report import report_html, report_markdown
 
 
 def _sample_report() -> dict:
@@ -304,7 +304,7 @@ def test_mcp_tool_handlers_and_missing_extra_error(tmp_path: Path) -> None:
 
     # Graceful error when optional mcp extra is missing
     with patch.dict(sys.modules, {"mcp": None, "mcp.server": None, "mcp.server.fastmcp": None}):
-        with pytest.raises(RuntimeError, match="citeguard\\[mcp\\]"):
+        with pytest.raises(RuntimeError, match="citesieve\\[mcp\\]"):
             create_mcp_server()
 
 
@@ -364,7 +364,7 @@ def test_qa_regressions_source_failures_identifier_doi_html_nowrap_cli_doctor_an
         rc_mcp = cli_main(["mcp"])
     assert rc_mcp == 2
     err_out = capsys.readouterr().err
-    assert "citeguard[mcp]" in err_out
+    assert "citesieve[mcp]" in err_out
 
     # 3. CLI doctor marks acl_anthology status='ready' as OK and shows latency_ms/error
     fake_health = {
@@ -386,7 +386,7 @@ def test_qa_regressions_source_failures_identifier_doi_html_nowrap_cli_doctor_an
     assert "OK" in acl_line and "WARN" not in acl_line
 
     # 4. AuditJobs accepts cache_enabled setting and enriches review_plan options via revision_draft
-    from citeguard.workflow.jobs import _build_runtime
+    from citesieve.workflow.jobs import _build_runtime
 
     rt_disabled, _, _ = _build_runtime(
         {"cache_enabled": False}, cache_dir=Path("/tmp/unused"), source_coordinator=None
@@ -426,7 +426,7 @@ def test_cli_non_tty_prints_plain_progress_lines_every_10_entries(
             "original_fields": entry,
         }
 
-    with patch("citeguard.workflow.pipeline.verify_reference", side_effect=fake_verify):
+    with patch("citesieve.workflow.pipeline.verify_reference", side_effect=fake_verify):
         rc = cli_main(
             ["check", str(bib), "--lang", "en", "--no-cache", "--no-followup", "--workers", "1"]
         )
@@ -491,8 +491,8 @@ def test_cli_concurrent_followup_propagates_runtime_and_preserves_order(
         }
 
     with (
-        patch("citeguard.workflow.pipeline.verify_reference", side_effect=fake_verify),
-        patch("citeguard.workflow.cli.review_reference", side_effect=fake_review),
+        patch("citesieve.workflow.pipeline.verify_reference", side_effect=fake_verify),
+        patch("citesieve.workflow.cli.review_reference", side_effect=fake_review),
     ):
         rc = cli_main(
             [
@@ -519,7 +519,7 @@ def test_cli_concurrent_followup_propagates_runtime_and_preserves_order(
 def test_cli_check_accepts_arxiv_spec_and_bbl_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`citeguard check` seamlessly accepts arxiv:<id> and standalone .bbl files and sets source_kind."""
+    """`citesieve check` seamlessly accepts arxiv:<id> and standalone .bbl files and sets source_kind."""
     bbl_file = tmp_path / "refs.bbl"
     bbl_file.write_text(
         "\\begin{thebibliography}{1}\n"
@@ -569,7 +569,7 @@ def test_cli_check_accepts_arxiv_spec_and_bbl_file(
         "extraction_review_required": False,
     }
     with (
-        patch("citeguard.workflow.cli.fetch_arxiv_paper", return_value=fake_fetched),
+        patch("citesieve.workflow.cli.fetch_arxiv_paper", return_value=fake_fetched),
         patch.object(sources, "fetch_arxiv_batch", return_value={"2606.07080": arx_rec}),
     ):
         rc_arx = cli_main(["check", "arxiv:2612.13684v1", "--no-cache", "--no-followup", "--json"])

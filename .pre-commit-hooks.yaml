@@ -1,7 +1,7 @@
-- id: citeguard-changed
-  name: CiteGuard Changed Citations Check
+- id: citesieve-changed
+  name: CiteSieve Changed Citations Check
   description: Verify BibTeX entries added or modified in git diff and fail on high-risk or retracted citations.
-  entry: citeguard check --changed-only --fail-on high
+  entry: citesieve check --changed-only --fail-on high
   language: python
   files: \.bib$
   pass_filenames: true

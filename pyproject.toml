@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "citeguard"
+name = "citesieve"
 version = "0.2.0"
 description = "Evidence-linked citation verification, hallucination triage, and format-preserving BibTeX auditing for academic papers."
 readme = "README.md"
@@ -44,19 +44,19 @@ mcp = ["mcp>=1.0"]
 dev = ["pytest>=8.0", "ruff>=0.8"]
 
 [project.urls]
-Homepage = "https://github.com/XUJay111/citeguard"
-Repository = "https://github.com/XUJay111/citeguard"
-Issues = "https://github.com/XUJay111/citeguard/issues"
+Homepage = "https://github.com/XUJay111/citesieve"
+Repository = "https://github.com/XUJay111/citesieve"
+Issues = "https://github.com/XUJay111/citesieve/issues"
 
 [project.scripts]
-citeguard = "citeguard.workflow.cli:main"
+citesieve = "citesieve.workflow.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["citeguard*"]
+include = ["citesieve*"]
 
 [tool.setuptools.package-data]
-citeguard = ["web/*"]
+citesieve = ["web/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

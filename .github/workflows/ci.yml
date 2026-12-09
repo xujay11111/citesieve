@@ -70,5 +70,5 @@ jobs:
         run: |
           python -m venv /tmp/smoke-venv
           /tmp/smoke-venv/bin/pip install dist/*.whl
-          /tmp/smoke-venv/bin/citeguard --version
-          /tmp/smoke-venv/bin/python -c "import citeguard; from citeguard.workflow import verify_reference, create_server; print(citeguard.__version__)"
+          /tmp/smoke-venv/bin/citesieve --version
+          /tmp/smoke-venv/bin/python -c "import citesieve; from citesieve.workflow import verify_reference, create_server; print(citesieve.__version__)"

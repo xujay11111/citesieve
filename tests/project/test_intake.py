@@ -1,4 +1,4 @@
-"""Offline tests for citeguard.project.intake (ZIP safety, preview, grounded LLM)."""
+"""Offline tests for citesieve.project.intake (ZIP safety, preview, grounded LLM)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from citeguard.project.intake import (
+from citesieve.project.intake import (
     MAX_PROJECT_BYTES,
     MAX_REQUEST_BYTES,
     extract_project_zip,
@@ -61,7 +61,7 @@ def test_streaming_zip_bomb_spoofed_file_size_aborts_and_cleans_up(tmp_path: Pat
             return super().open(name, mode=mode, pwd=pwd)
 
     target = tmp_path / "extracted_bomb"
-    with patch("citeguard.project.intake.zipfile.ZipFile", _SpoofedSizeZipFile):
+    with patch("citesieve.project.intake.zipfile.ZipFile", _SpoofedSizeZipFile):
         with pytest.raises(ValueError, match="maximum decompressed size"):
             extract_project_zip(real_zip, target, max_bytes=128 * 1024)
     assert not target.exists()
@@ -237,7 +237,7 @@ def test_llm_extract_ssrf_blocking_and_grounding() -> None:
 
 def test_pdf_static_title_splitter_preserves_dots_and_splits_glued_venue() -> None:
     """Real-paper regressions from arXiv:2612.13684v1 (ref-034 dots.tts, ref-055 glued Science Advances)."""
-    from citeguard.project.intake import literal_fields
+    from citesieve.project.intake import literal_fields
 
     # ref-034 with author prefix: dots.tts MUST NOT truncate to "dots"
     ref34_authored = literal_fields(
@@ -282,7 +282,7 @@ def test_pdf_appendix_boundary_defragmentation_and_degenerate_fragment_filter() 
     """Live 2612.13658v1 PDF regressions: stop at supplementary headings, rejoin word-per-line, drop garbage."""
     import base64
 
-    from citeguard.project.intake import (
+    from citesieve.project.intake import (
         _extract_reference_section_from_text,
         _is_fragmented_pdf_section,
         split_references,
@@ -351,7 +351,7 @@ def test_pdf_appendix_boundary_defragmentation_and_degenerate_fragment_filter() 
     ]
     b64_dummy = base64.b64encode(b"%PDF-1.4 dummy").decode("ascii")
     with patch(
-        "citeguard.project.intake._extract_pdf_references",
+        "citesieve.project.intake._extract_pdf_references",
         return_value=(noisy_section, fake_pages, fake_notes),
     ):
         prev = preview_input(

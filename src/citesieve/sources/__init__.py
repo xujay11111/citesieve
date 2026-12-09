@@ -1,0 +1,117 @@
+"""External metadata source adapters, runtime state, caching, and health checks."""
+
+from __future__ import annotations
+
+from citesieve.sources._text import strip_api_key_from_url
+from citesieve.sources.abstracts import fetch_abstract_for_result
+from citesieve.sources.arxiv import (
+    arxiv_history_metadata,
+    fetch_arxiv_batch,
+    fetch_arxiv_metadata,
+    search_arxiv_candidates,
+)
+from citesieve.sources.biomed import fetch_europe_pmc_doi, fetch_pmid, search_europe_pmc
+from citesieve.sources.books import search_openlibrary_books
+from citesieve.sources.cs import (
+    SUPPLEMENTARY_SOURCES,
+    acl_index_path,
+    search_acl_anthology,
+    search_dblp,
+    search_openreview,
+    search_semantic_scholar,
+    update_acl_index,
+)
+from citesieve.sources.health import check_sources_health, summarize_source_failures
+from citesieve.sources.http import (
+    ApiRequestError,
+    SourceNotFound,
+    fetch_bytes,
+    fetch_text,
+    fetch_text_with_url,
+    http_get,
+    private_address_reason,
+)
+from citesieve.sources.registries import (
+    fetch_crossref_doi,
+    fetch_datacite_doi,
+    fetch_openalex_doi,
+    reconstruct_openalex_abstract,
+    search_crossref_title,
+    search_datacite_title,
+    search_openalex_title,
+    strip_jats_xml,
+)
+from citesieve.sources.runtime import (
+    Runtime,
+    SourceCoordinator,
+    bind_context,
+    cache_get,
+    cache_key,
+    cache_set,
+    current_runtime,
+    run_in_context,
+    source_slot,
+    submit_in_context,
+    use_runtime,
+)
+from citesieve.sources.software import repository_records, repository_records_with_trace
+from citesieve.sources.web import (
+    extract_page_records,
+    fetch_pdf_front_matter,
+    same_document_url,
+    webpage_metadata,
+)
+
+__all__ = [
+    "ApiRequestError",
+    "Runtime",
+    "SUPPLEMENTARY_SOURCES",
+    "SourceCoordinator",
+    "SourceNotFound",
+    "acl_index_path",
+    "arxiv_history_metadata",
+    "bind_context",
+    "cache_get",
+    "cache_key",
+    "cache_set",
+    "check_sources_health",
+    "current_runtime",
+    "extract_page_records",
+    "fetch_abstract_for_result",
+    "fetch_arxiv_batch",
+    "fetch_arxiv_metadata",
+    "fetch_bytes",
+    "fetch_crossref_doi",
+    "fetch_datacite_doi",
+    "fetch_europe_pmc_doi",
+    "fetch_openalex_doi",
+    "fetch_pdf_front_matter",
+    "fetch_pmid",
+    "fetch_text",
+    "fetch_text_with_url",
+    "http_get",
+    "private_address_reason",
+    "reconstruct_openalex_abstract",
+    "repository_records",
+    "repository_records_with_trace",
+    "run_in_context",
+    "same_document_url",
+    "search_acl_anthology",
+    "search_arxiv_candidates",
+    "search_crossref_title",
+    "search_datacite_title",
+    "search_dblp",
+    "search_europe_pmc",
+    "search_openalex_title",
+    "search_openlibrary_books",
+    "search_openreview",
+    "search_semantic_scholar",
+    "source_slot",
+    "strip_api_key_from_url",
+    "strip_jats_xml",
+    "submit_in_context",
+    "summarize_source_failures",
+    "update_acl_index",
+    "use_runtime",
+    "webpage_metadata",
+]

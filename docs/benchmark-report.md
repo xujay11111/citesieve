@@ -1,6 +1,6 @@
-# CiteGuard Benchmark Report (`v0.1.0` → `v0.2-dev`)
+# CiteSieve Benchmark Report (`v0.1.0` → `v0.2-dev`)
 
-CiteGuard is evaluated transparently across **both high-difficulty adversarial hallucinations and uncurated real multi-discipline papers**, with **zero `OK`-prefilter circularity**.
+CiteSieve is evaluated transparently across **both high-difficulty adversarial hallucinations and uncurated real multi-discipline papers**, with **zero `OK`-prefilter circularity**.
 
 ## 1. Methodology & Anti-Bias Guarantees
 
@@ -64,7 +64,7 @@ End-to-end audit of a real 77-reference arXiv paper with **zero API keys** and *
 4. Fast-path skipping of Pass 2 follow-up on already-matched benign `WARNING` entries (`AUTHORS_INCOMPLETE` / `et al.`, `VENUE_DIFFERENCE`, benign ±1y preprint drift) and concurrent Pass 2 expanded title search.
 
 > [!NOTE]
-> **Latency Transparency**: On completely uncached, zero-API-key runs of 77+ references, arXiv's polite 3-second request window and unauthenticated OpenAlex/Semantic Scholar rate limits keep cold wall-clock time around ~1m52s. Configuring a free `OPENALEX_API_KEY` (or keeping CiteGuard's default local disk metadata cache enabled) reduces runtime well under 60 seconds.
+> **Latency Transparency**: On completely uncached, zero-API-key runs of 77+ references, arXiv's polite 3-second request window and unauthenticated OpenAlex/Semantic Scholar rate limits keep cold wall-clock time around ~1m52s. Configuring a free `OPENALEX_API_KEY` (or keeping CiteSieve's default local disk metadata cache enabled) reduces runtime well under 60 seconds.
 
 ---
 
@@ -72,7 +72,7 @@ End-to-end audit of a real 77-reference arXiv paper with **zero API keys** and *
 
 Evaluated offline on the exact same 100 high-difficulty adversarial cases (`benchmarks/adversarial_hallucinations.jsonl`) using `scripts/compare_upstream.py`:
 
-| Category | Cases | CiteGuard (`high`/`medium`) | Upstream `bibtex-verifier` (`ERROR`/`NOT_FOUND`) |
+| Category | Cases | CiteSieve (`high`/`medium`) | Upstream `bibtex-verifier` (`ERROR`/`NOT_FOUND`) |
 | --- | ---: | ---: | ---: |
 | `realistic_fabrication` | 18 | **100.0%** (18/18) | 100.0% (18/18) |
 | `real_author_fake_sequel` | 18 | **100.0%** (18/18) | 100.0% (18/18) |
@@ -90,9 +90,9 @@ Real-world CLI end-to-end validation across new Wave 1–3 workflows (including 
 
 | Workflow | Real Target | Verified Outcome |
 | --- | --- | --- |
-| `citeguard check --check-claims` | `arxiv:2612.13673v1` (51 refs, 81 in-text citation contexts) | **0 `high` / 0 `medium` / 0 `ERROR`**; live abstract coverage doubled (`22.2%` → **`40.7%`**) across `arxiv_title`, `openreview_title`, `arxiv`, and `crossref` with per-key cached abstract lookup. |
-| `citeguard enrich` | `arxiv:2612.13614v1/refs.bib` (16 entries) | `refs.enriched_v2.patch`: **21 surgical changes**, **16/16 valid `.bib`** entries, **0 bogus `@misc` `journal` fields**, **0 false version-duplicate merges**, and **0 format corruption**. |
-| `citeguard batch` | 3 multi-discipline papers (69 total refs) | **0 `high`** across all 3 papers; fail-fast Open Library timeouts and clean risk-ranked HTML, Markdown, and CSV leaderboards. |
+| `citesieve check --check-claims` | `arxiv:2612.13673v1` (51 refs, 81 in-text citation contexts) | **0 `high` / 0 `medium` / 0 `ERROR`**; live abstract coverage doubled (`22.2%` → **`40.7%`**) across `arxiv_title`, `openreview_title`, `arxiv`, and `crossref` with per-key cached abstract lookup. |
+| `citesieve enrich` | `arxiv:2612.13614v1/refs.bib` (16 entries) | `refs.enriched_v2.patch`: **21 surgical changes**, **16/16 valid `.bib`** entries, **0 bogus `@misc` `journal` fields**, **0 false version-duplicate merges**, and **0 format corruption**. |
+| `citesieve batch` | 3 multi-discipline papers (69 total refs) | **0 `high`** across all 3 papers; fail-fast Open Library timeouts and clean risk-ranked HTML, Markdown, and CSV leaderboards. |
 
 ---
 
@@ -124,5 +124,5 @@ PYTHONPATH=src python scripts/benchmark_runner.py \
   --out-dir tmp/bench-collect
 
 # 5. Live single-paper audit directly by arXiv ID
-citeguard check arxiv:2612.13684v1 --no-cache
+citesieve check arxiv:2612.13684v1 --no-cache
 ```

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from citeguard.core.compare import compare_entry, normalize_title, title_word_difference
-from citeguard.core.names import author_checks, parse_author, same_person, split_authors
-from citeguard.core.risk import assess_risk
+from citesieve.core.compare import compare_entry, normalize_title, title_word_difference
+from citesieve.core.names import author_checks, parse_author, same_person, split_authors
+from citesieve.core.risk import assess_risk
 
 
 def test_split_authors_cjk_delimiters_without_breaking_western_commas() -> None:

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to CiteGuard are documented in this file.
+All notable changes to CiteSieve are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Direct Remote Paper Intake & Native `.bbl` Parser**:
   - Native multi-dialect `.bbl` parser (`biblatex`, `natbib`, `plain`/`unsrt`/`abbrv`/`IEEEtran`/`ACM`) with automatic `.bbl` fallback in LaTeX projects lacking `.bib` files.
   - Direct `arxiv:<id>` / arXiv URL auto-fetching (`e-print` `.bib` → `.bbl` → `.tex` → PDF fallback) with streaming tar-bomb/tar-slip protection.
-  - Direct `openreview:<id>` / OpenReview URL and public PDF URL intake, plus optional self-hosted **GROBID** TEI-XML PDF reference parser (`--grobid-url` / `CITEGUARD_GROBID_URL`) with seamless fallback to static PDF extraction.
+  - Direct `openreview:<id>` / OpenReview URL and public PDF URL intake, plus optional self-hosted **GROBID** TEI-XML PDF reference parser (`--grobid-url` / `CITESIEVE_GROBID_URL`) with seamless fallback to static PDF extraction.
 - **Expanded Scholarly Sources & Abstract Aggregator**:
   - **Europe PMC / PubMed** adapter (`search_europe_pmc`, `fetch_pmid`) with biomedical retraction detection and abstracts.
   - **Open Library** books adapter (`search_openlibrary_books`) supporting ISBN and title/author book queries.
@@ -19,13 +19,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - Added Chinese/CJK author list delimiters (`、`, `，`, `；`), CJK compound surname handling (`欧阳`, `司马`, `上官`, `诸葛`, etc.), and whitespace-free Hanzi title normalization.
 - **Duplicate Citation Detection & One-Click `.bib` Auto-Enrichment**:
   - Automatic duplicate entry grouping by DOI, versionless arXiv ID, or high-similarity title + year/first-author (`find_duplicate_entries`), surfaced across Markdown/HTML reports and the Web Workbench.
-  - Safe additive `.bib` auto-enrichment (`citeguard enrich`, `POST /api/jobs/<id>/enrich`) backfilling missing DOI/arXiv/pages/volume/publisher and normalizing venue names (`preserve` / `short` / `full`) while preserving original comments and formatting.
+  - Safe additive `.bib` auto-enrichment (`citesieve enrich`, `POST /api/jobs/<id>/enrich`) backfilling missing DOI/arXiv/pages/volume/publisher and normalizing venue names (`preserve` / `short` / `full`) while preserving original comments and formatting.
 - **Optional Grounded Claim-Consistency Check (`--check-claims`)**:
   - Extracts in-text `.tex` citation contexts (`extract_citation_contexts`) and compares claims against public abstracts via deterministic lexical/numeric overlap or optional quote-grounded HTTP LLM verification (downgrading ungrounded quotes to `UNVERIFIED` / `GROUNDING_FAILED`), without altering bibliography risk ratings.
 - **Batch Auditing, Revision Convergence & Ecosystem**:
-  - `citeguard batch` multi-paper leaderboard (sorted by retracted/high/medium counts; HTML/MD/CSV/JSON).
+  - `citesieve batch` multi-paper leaderboard (sorted by retracted/high/medium counts; HTML/MD/CSV/JSON).
   - Revision convergence delta API (`GET /api/jobs/<parent>/compare/<child>`) and Workbench convergence summary.
-  - Pre-commit hook configuration (`.pre-commit-hooks.yaml` — `citeguard-changed`).
+  - Pre-commit hook configuration (`.pre-commit-hooks.yaml` — `citesieve-changed`).
   - Transparent 100-case adversarial benchmark (`benchmarks/adversarial_hallucinations.jsonl`), multi-discipline live collection runner (`scripts/benchmark_runner.py`), upstream head-to-head script (`scripts/compare_upstream.py`), and [docs/benchmark-report.md](docs/benchmark-report.md).
 - **Web Workbench Wave 3 Upgrades**:
   - Unified Step 1 quick-import bar (arXiv / OpenReview / PDF URL) + `.bbl` upload + Step 2 `source_kind` badges.
@@ -41,7 +41,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [0.1.0] - 2026-12-09
 
-Initial standalone open-source release of **CiteGuard**, re-architected from `bibtex-verifier` (`Altman-conquer/bibtex-verifier` commits `5b4961e` and `32df9cf`) into a zero-config, pure-Python, bilingual academic citation auditing suite.
+Initial standalone open-source release of **CiteSieve**, re-architected from `bibtex-verifier` (`Altman-conquer/bibtex-verifier` commits `5b4961e` and `32df9cf`) into a zero-config, pure-Python, bilingual academic citation auditing suite.
 
 ### Architecture & Engine
 - **Pure-Python Layered Architecture**: Strict acyclic layering across `models`, `i18n`, `core`, `sources`, `project`, `workflow`, and `web`. Removed the heavy Node.js / Pi RPC subprocess runtime so verification runs locally in pure Python with zero external runtime setup.
@@ -69,12 +69,12 @@ Initial standalone open-source release of **CiteGuard**, re-architected from `bi
 - **Environment Credential Fallback & Host Isolation**: Fixed `Runtime.credential_for(host)` so empty runtime strings properly fall back to `OPENALEX_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, and `GITHUB_TOKEN`, with per-`(host, credential)` cooldown isolation and stripped `api_key` disk cache keys.
 - **SSRF & Redirect Hardening**: Per-call `urllib` openers validating `http`/`https` schemes and blocking private/loopback/link-local (`169.254.0.0/16`) addresses on every request and redirect hop, with bounded chunked reads.
 - **Streaming ZIP-Bomb Protection & Hardened LaTeX Collector**: 64 KB chunked decompression accounting actual extracted bytes, symlink/path-traversal rejection, explicit citation-command whitelist ignoring `\newcommand`/`\renewcommand`/`\Declare*`, and `encoding="utf-8", errors="replace"` reads.
-- **Optional Local ACL Anthology Index**: Replaced silent startup downloads with an explicit `citeguard index update` SQLite FTS5 builder.
+- **Optional Local ACL Anthology Index**: Replaced silent startup downloads with an explicit `citesieve index update` SQLite FTS5 builder.
 
 ### Web Workbench, Reporting & Ecosystem
 - **Deep Web Workbench Redesign**:
   - Replaced the 230px fixed sidebar and 10-layer banner wall with a 56px sticky topbar, clickable bidirectional 3-step stepper (`Import → Review → Triage`), auto-collapsing step panels putting the first reference card `< 320px` from top, bilingual `中 / EN` toggle, and source-health pill.
   - Single-axis 5-card hallucination triage bar (`high` / `medium` / `low` / `unknown` / `none`) with default risk-descending sort, multi-field search (title/key/authors/DOI/arXiv/year), benign `±1` year preprint drift toggle, manual review sign-off (`/ack`), 4-column structured Field Diff table, deduplicated release records, interactive `.zip` main-`.tex` selector, editable preview rows (add/delete/merge), live `.bib` patch diff preview, and full mobile vertical-card responsiveness.
-  - Zero external CDN dependencies, CJK sans-serif font stack, and `X-CiteGuard-Token` session protection.
+  - Zero external CDN dependencies, CJK sans-serif font stack, and `X-CiteSieve-Token` session protection.
 - **Bilingual Reports & Flat CSV**: Added self-contained single-file HTML report (zero CDN, print-ready), restructured Markdown report (single H1, executive summary on top, zero Python `repr()`), and formula-injection-safe flat CSV review plan.
-- **Unified CLI, GitHub Action, MCP Server & Agent Skill**: Shipped `citeguard` Rich CLI (`check`, `serve`, `mcp`, `doctor`, `index update`, `--changed-only`), reusable `action.yml`, optional stdio MCP server (`citeguard mcp`), and thin standard Agent Skill (`skills/check-citations/SKILL.md`).
+- **Unified CLI, GitHub Action, MCP Server & Agent Skill**: Shipped `citesieve` Rich CLI (`check`, `serve`, `mcp`, `doctor`, `index update`, `--changed-only`), reusable `action.yml`, optional stdio MCP server (`citesieve mcp`), and thin standard Agent Skill (`skills/check-citations/SKILL.md`).
