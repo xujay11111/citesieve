@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -257,51 +258,94 @@ def _cmd_check(args: argparse.Namespace) -> int:
     )
 
     results: list[dict[str, Any]] = []
+    plain_progress = (not console.is_terminal) and (not json_stdout)
     with sources.use_runtime(rt):
         if entries:
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[progress.description]{task.description}"),
-                BarColumn(),
-                TaskProgressColumn(),
-                console=console,
-                transient=True,
-            ) as progress:
-                task_id = progress.add_task(
-                    "Verifying..." if lang == "en" else "核验中...",
-                    total=len(entries),
-                )
+            total_entries = len(entries)
+            if plain_progress:
+                done_lock = threading.Lock()
+                done_count = 0
+
+                def _on_plain_result(_r: dict[str, Any]) -> None:
+                    nonlocal done_count
+                    with done_lock:
+                        done_count += 1
+                        cur = done_count
+                    if cur % 10 == 0 or cur == total_entries:
+                        msg = (
+                            f"[Pass 1] Verified {cur}/{total_entries} entries"
+                            if lang == "en"
+                            else f"[初检] 已核验 {cur}/{total_entries} 条"
+                        )
+                        print(msg, flush=True)
+
                 results = verify_entries(
                     entries,
                     title_threshold=args.title_threshold,
                     author_threshold=args.author_threshold,
                     max_workers=max(1, args.workers),
-                    on_result=lambda _r: progress.advance(task_id, 1),
+                    on_result=_on_plain_result,
                     lang=lang,
                 )
+            else:
+                with Progress(
+                    SpinnerColumn(),
+                    TextColumn("[progress.description]{task.description}"),
+                    BarColumn(),
+                    TaskProgressColumn(),
+                    console=console,
+                    transient=True,
+                ) as progress:
+                    task_id = progress.add_task(
+                        "Verifying..." if lang == "en" else "核验中...",
+                        total=total_entries,
+                    )
+                    results = verify_entries(
+                        entries,
+                        title_threshold=args.title_threshold,
+                        author_threshold=args.author_threshold,
+                        max_workers=max(1, args.workers),
+                        on_result=lambda _r: progress.advance(task_id, 1),
+                        lang=lang,
+                    )
 
             if not args.no_followup:
                 by_key = {e["ID"]: e for e in entries}
                 targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
                 if targets:
-                    with Progress(
-                        SpinnerColumn(),
-                        TextColumn("[progress.description]{task.description}"),
-                        BarColumn(),
-                        TaskProgressColumn(),
-                        console=console,
-                        transient=True,
-                    ) as progress:
-                        fu_task = progress.add_task(
-                            "Follow-up..." if lang == "en" else "二轮补查中...",
-                            total=len(targets),
-                        )
-                        for idx in targets:
+                    total_fu = len(targets)
+                    if plain_progress:
+                        for fu_done, idx in enumerate(targets, 1):
                             res = results[idx]
                             results[idx] = review_reference(
                                 by_key[res["key"]], res, lang=lang
                             )
-                            progress.advance(fu_task, 1)
+                            if fu_done % 10 == 0 or fu_done == total_fu:
+                                msg = (
+                                    f"[Follow-up] Reviewed {fu_done}/{total_fu} unresolved entries"
+                                    if lang == "en"
+                                    else f"[二轮补查] 已复核 {fu_done}/{total_fu} 条"
+                                )
+                                print(msg, flush=True)
+                    else:
+                        with Progress(
+                            SpinnerColumn(),
+                            TextColumn("[progress.description]{task.description}"),
+                            BarColumn(),
+                            TaskProgressColumn(),
+                            console=console,
+                            transient=True,
+                        ) as progress:
+                            fu_task = progress.add_task(
+                                "Follow-up..." if lang == "en" else "二轮补查中...",
+                                total=total_fu,
+                            )
+                            for idx in targets:
+                                res = results[idx]
+                                results[idx] = review_reference(
+                                    by_key[res["key"]], res, lang=lang
+                                )
+                                progress.advance(fu_task, 1)
 
     report = make_report(
         entries,

@@ -479,6 +479,30 @@ def split_references(text: str) -> list[str]:
     return blocks
 
 
+_TITLE_VENUE_SPLIT_RE = re.compile(
+    r"(?:"
+    # 1. Standard period + whitespace before known venue/identifier starters
+    r"\.\s+(?="
+    r"In(?=[A-Z\d :])|(?i:InProc(?:eedings)?\b|arXiv\b|ACM\b|Communications\b|"
+    r"Proceedings\b|Advances\b|IEEE\b|International\b|Transactions\b|Official\b|"
+    r"URL(?=https?://|\b)|doi\b|Research\s+Report\b|(?:The\s+)?(?:International\s+)?Journal\b)"
+    r"|10\.\d{4,9}/|(?i:https?://)|(?:19|20)\d{2}\b"
+    # Case-sensitive capitalized institution + Technical Report (never matches lowercase 'dots.tts Technical Report')
+    r"|(?:[A-Z][\w-]*\s+){1,5}(?:Technical|Techni-\s*cal)\s+Report\b"
+    # Capitalized journal followed by volume(issue), e.g. 'Science Advances, 9(13)'
+    r"|[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){0,5},[ \t]*\d+\(\d+\)"
+    r")"
+    # 2. PDF glued period before capitalized venue/journal with no space:
+    #    e.g. 'naturalistic conversation.Science Advances, 9(13):eadf3197, 2023.'
+    #    NEVER matches word.lowercase like 'dots.tts', 'Node.js', or 'v2.5'!
+    r"|(?<=[a-z]{2})\.(?=[A-Z][a-z]+[^\n]*?(?:,[ \t]*(?:\d+\(\d+\)|(?:19|20)\d{2}\b)"
+    r"|\b(?:Proceedings|Journal|Advances|Science|Nature|Transactions|IEEE|ACM|arXiv|URL|doi)\b))"
+    # 3. Glued period directly before explicit arXiv/DOI/URL/InProceedings token
+    r"|(?<=[a-z0-9])\.(?=(?i:InProc(?:eedings)?\b|arXiv\b|URLhttps?://|https?://|doi:|10\.\d{4,9}/))"
+    r")"
+)
+
+
 def literal_fields(raw: str, index: int) -> dict[str, Any]:
     dois = _literal_dois(raw)
     quoted = re.search(r'[“"]([^”"]{4,})[”"]', raw)
@@ -490,19 +514,12 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
     title = (
         quoted.group(1).strip()
         if quoted
-        else re.split(
-            r"\.\s*(?=In(?=[A-Z\d :])|In\b|InProc(?:eedings)?\b|arXiv\b|ACM\b|Communications\b|"
-            r"Proceedings\b|Advances\b|IEEE\b|International\b|Transactions\b|Official\b|"
-            r"URL(?=https?://|\b)|doi\b|10\.\d{4,9}/|https?://|(?:19|20)\d{2}\b|"
-            r"(?:[A-Z][\w-]*\s+){0,5}(?:Technical|Techni-\s*cal)\b|Research Report|"
-            r"(?:The\s+)?(?:International\s+)?Journal\b)",
-            rest,
-            maxsplit=1,
-            flags=re.I,
-        )[0]
-        .strip()
-        .rstrip(".")
+        else _TITLE_VENUE_SPLIT_RE.split(rest, maxsplit=1)[0].strip().rstrip(".")
     )
+    # If rest itself starts with an identifier/URL (e.g. 'arXiv:2606.07080'), avoid
+    # using the identifier line as the title when prefix holds the actual title.
+    if title and re.match(r"^(?:arXiv(?:\s+preprint)?[\s:]|https?://|doi\s*:|10\.\d{4,9}/)", title, re.I):
+        title = ""
     dated_commas = list(
         re.finditer(
             r",\s*(?:(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+)?"
@@ -531,7 +548,23 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
         or year_text
     )
     year = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", year_src)
-    if not title and not dois and len(raw.splitlines()) == 1:
+    authors = _literal_authors(prefix)
+    single_truncated = re.fullmatch(r"([A-Z][\w-]{2,})\s+et\s+al\.?", prefix)
+    if not authors and single_truncated:
+        authors = single_truncated[1] + " and others"
+    if not authors and re.fullmatch(r"[A-Z][\w-]{2,}", prefix):
+        authors = "{" + prefix + "}"
+
+    if not authors and not title and prefix and not explicit_date and not quoted:
+        title = prefix.strip().rstrip(".")
+    elif (
+        not authors
+        and not explicit_date
+        and not quoted
+        and re.fullmatch(r"[A-Z]\w*(?:\s+[a-z]\w*)+", prefix)
+    ):
+        title = (prefix + ". " + title).strip(". ")
+    elif not title and not dois and len(raw.splitlines()) == 1:
         title = raw.strip()
 
     entry: dict[str, Any] = {
@@ -541,20 +574,8 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
         "_raw_reference": raw,
         "_extraction_review": True,
     }
-    authors = _literal_authors(prefix)
-    single_truncated = re.fullmatch(r"([A-Z][\w-]{2,})\s+et\s+al\.?", prefix)
-    if not authors and single_truncated:
-        authors = single_truncated[1] + " and others"
-    if not authors and re.fullmatch(r"[A-Z][\w-]{2,}", prefix):
-        authors = "{" + prefix + "}"
     if authors:
         entry["author"] = authors
-    elif (
-        not explicit_date
-        and not quoted
-        and re.fullmatch(r"[A-Z]\w*(?:\s+[a-z]\w*)+", prefix)
-    ):
-        entry["title"] = (prefix + ". " + title).strip(". ")
 
     identifiers = _literal_arxiv_ids(raw)
     if len(identifiers) == 1:

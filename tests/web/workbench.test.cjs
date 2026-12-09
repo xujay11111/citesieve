@@ -309,8 +309,48 @@ describe("CiteGuard Web Workbench — Pure Logic", () => {
     assert.equal(ui.fieldLabel("journal", "zh"), "期刊");
     assert.equal(ui.fieldLabel("booktitle", "en"), "Booktitle");
     assert.equal(ui.fieldLabel("ENTRYTYPE", "zh"), "条目类型");
+    assert.equal(ui.fieldLabel("retraction", "zh"), "撤稿状态");
+    assert.equal(ui.fieldLabel("retraction", "en"), "Retraction");
     assert.equal(ui.fieldLabel("custom_field", "zh"), "custom_field");
     assert.doesNotMatch(ui.fieldLabel("custom_field", "en"), /^field\./);
+  });
+
+  it("localizes retraction field label and boolean values in 4-column Field Diff rows (zh and en)", () => {
+    const retractedRef = {
+      key: "retracted2023",
+      status: "ERROR",
+      retracted: true,
+      bib_title: "Retracted Study",
+      checks: {
+        title: { state: "matched", input_value: "Retracted Study", source_value: "Retracted Study" },
+        retraction: {
+          state: "mismatch",
+          input_value: false,
+          source_value: "Retraction Note: Data integrity issues",
+        },
+      },
+    };
+
+    const zhRow = ui.buildFieldDiffRows(retractedRef, "zh").find((r) => r.field === "retraction");
+    assert.equal(zhRow.label, "撤稿状态");
+    assert.equal(zhRow.inputValue, "未撤稿");
+    assert.equal(zhRow.sourceValue, "Retraction Note: Data integrity issues");
+    assert.equal(zhRow.stateLabel, "不一致");
+
+    const enRow = ui.buildFieldDiffRows(retractedRef, "en").find((r) => r.field === "retraction");
+    assert.equal(enRow.label, "Retraction");
+    assert.equal(enRow.inputValue, "Not retracted");
+    assert.equal(enRow.sourceValue, "Retraction Note: Data integrity issues");
+    assert.equal(enRow.stateLabel, "Mismatch");
+
+    const boolTrueRef = {
+      key: "ret_true",
+      checks: { retraction: { state: "mismatch", input_value: false, source_value: true } },
+    };
+    const zhTrue = ui.buildFieldDiffRows(boolTrueRef, "zh").find((r) => r.field === "retraction");
+    const enTrue = ui.buildFieldDiffRows(boolTrueRef, "en").find((r) => r.field === "retraction");
+    assert.equal(zhTrue.sourceValue, "已撤稿");
+    assert.equal(enTrue.sourceValue, "Retracted");
   });
 });
 

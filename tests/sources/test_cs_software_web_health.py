@@ -698,3 +698,53 @@ def test_check_sources_health_with_mocked_probes(
     assert report["sources"]["semantic_scholar"]["status"] == "rate_limited"
     assert report["sources"]["dblp"]["status"] == "unreachable"
 
+
+def test_openreview_health_probe_uses_search_endpoint_and_v1_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_openreview_requests: list[tuple[str, str, dict[str, str]]] = []
+
+    class _FakeFallbackProbeOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 5.0) -> Any:
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            if "openreview.net" in req.full_url:
+                seen_openreview_requests.append((req.get_method(), req.full_url, hdrs))
+            if "api2.openreview.net" in req.full_url:
+                raise urllib.error.HTTPError(
+                    req.full_url, 403, "Forbidden", email.message.Message(), io.BytesIO(b"")
+                )
+
+            class _OkResp:
+                status = 200
+
+                def read(self, amt: int = -1) -> bytes:
+                    return b'{"notes": []}'
+
+                def __enter__(self) -> _OkResp:
+                    return self
+
+                def __exit__(self, *args: Any) -> None:
+                    return None
+
+            return _OkResp()
+
+    monkeypatch.setattr(health_mod, "build_opener", lambda **kwargs: _FakeFallbackProbeOpener())
+
+    rt = Runtime(cache_dir=tmp_path)
+    report = check_sources_health(timeout=2.0, runtime=rt, probe=True)
+
+    assert len(seen_openreview_requests) == 2
+    v2_method, v2_url, v2_hdrs = seen_openreview_requests[0]
+    v1_method, v1_url, v1_hdrs = seen_openreview_requests[1]
+    assert v2_method == "GET"
+    assert v2_url.startswith("https://api2.openreview.net/notes/search?")
+    assert v2_hdrs.get("accept") == "application/json"
+    assert v1_method == "GET"
+    assert v1_url.startswith("https://api.openreview.net/notes/search?")
+    assert v1_hdrs.get("accept") == "application/json"
+
+    or_status = report["sources"]["openreview"]
+    assert or_status["reachable"] is True
+    assert or_status["status"] == "ok"
+    assert or_status["probed_url"] == v1_url
+

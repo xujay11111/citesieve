@@ -30,6 +30,91 @@ _ARXIV_OLD_RE = re.compile(
     r"\b([a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)\b"
 )
 
+_NON_PAPER_ENTRYTYPES: frozenset[str] = frozenset(
+    {"software", "online", "webpage", "manual"}
+)
+_NON_PAPER_EXACT_HOSTS: frozenset[str] = frozenset(
+    {
+        "github.com",
+        "www.github.com",
+        "gitlab.com",
+        "www.gitlab.com",
+        "bitbucket.org",
+        "huggingface.co",
+        "www.huggingface.co",
+        "hf.co",
+        "openai.com",
+        "www.openai.com",
+        "anthropic.com",
+        "www.anthropic.com",
+        "deepmind.google",
+        "ai.google.dev",
+        "modelcontextprotocol.io",
+        "www.modelcontextprotocol.io",
+        "artificialanalysis.ai",
+        "www.artificialanalysis.ai",
+        "pypi.org",
+        "npmjs.com",
+        "www.npmjs.com",
+        "crates.io",
+        "kaggle.com",
+        "www.kaggle.com",
+        "pytorch.org",
+        "tensorflow.org",
+    }
+)
+_NON_PAPER_HOST_SUFFIXES: tuple[str, ...] = (
+    ".github.io",
+    ".gitlab.io",
+    ".readthedocs.io",
+    ".readthedocs.org",
+    ".gitbook.io",
+)
+_NON_PAPER_HOST_PREFIXES: tuple[str, ...] = (
+    "docs.",
+    "doc.",
+    "developer.",
+    "developers.",
+    "platform.",
+    "blog.",
+    "wiki.",
+)
+_NON_PAPER_PATH_RE = re.compile(
+    r"/(?:blog|blogs|docs|doc|documentation|news|models|datasets|spaces|releases|wiki)(?:[/?#]|$)",
+    re.I,
+)
+
+
+def is_non_paper_url_entry(entry: dict[str, Any]) -> bool:
+    """Return True if entry is a non-paper software/model/doc/blog URL resource (no DOI/arXiv/venue)."""
+    url = str(entry.get("url") or "").strip()
+    if not url:
+        return False
+    if str(entry.get("doi") or "").strip() or entry_arxiv_id(entry):
+        return False
+    if str(entry.get("journal") or "").strip() or str(entry.get("booktitle") or "").strip():
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return False
+
+    entry_type = str(entry.get("ENTRYTYPE") or "").strip().lower()
+    if entry_type in _NON_PAPER_ENTRYTYPES:
+        return True
+    if core.github_repository(url):
+        return True
+    host = parsed.hostname.lower()
+    if host in _NON_PAPER_EXACT_HOSTS:
+        return True
+    if host.endswith(_NON_PAPER_HOST_SUFFIXES) or host.startswith(_NON_PAPER_HOST_PREFIXES):
+        return True
+    if _NON_PAPER_PATH_RE.search(parsed.path or ""):
+        return True
+    return False
+
 
 def _submit_with_runtime(
     executor: ThreadPoolExecutor,
@@ -490,16 +575,16 @@ def _verify_reference_impl(
 
     url = str(entry.get("url") or "").strip()
     is_github = bool(url and core.github_repository(url))
+    non_paper_url = is_non_paper_url_entry(entry)
     web_reference = bool(
-        url
-        and not (entry.get("journal") or entry.get("booktitle"))
-        and (
-            str(entry.get("ENTRYTYPE") or "").lower()
-            in {"online", "misc", "software", "webpage", "manual"}
-            or is_github
+        non_paper_url
+        or (
+            url
+            and not (entry.get("journal") or entry.get("booktitle"))
+            and str(entry.get("ENTRYTYPE") or "").lower() == "misc"
+            and not doi
+            and not arxiv_id
         )
-        and not doi
-        and not arxiv_id
     )
 
     if data is None and web_reference and not is_cancelled():
@@ -522,7 +607,19 @@ def _verify_reference_impl(
 
     # ── Phase 2: Layered Concurrent Title Search ─────────────────────────────
     title = str(entry.get("title") or "").strip()
-    if data is None and title and not is_cancelled():
+    if data is None and non_paper_url:
+        with trace_lock:
+            trace.append(
+                {
+                    "source": "academic_title_search",
+                    "query": title,
+                    "outcome": "skipped",
+                    "reason": "non_paper_url_resource",
+                    "elapsed_ms": 0,
+                    "cached": False,
+                }
+            )
+    elif data is None and title and not is_cancelled():
         author_hint = str(entry.get("author") or "").strip()
 
         def assess(candidate: dict[str, Any]) -> tuple[list[dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]] | None]:
@@ -1004,6 +1101,7 @@ __all__ = [
     "SUPPLEMENTARY_SOURCES",
     "candidate_identity",
     "entry_arxiv_id",
+    "is_non_paper_url_entry",
     "record_arxiv_id",
     "unverified_reference",
     "verify_entries",

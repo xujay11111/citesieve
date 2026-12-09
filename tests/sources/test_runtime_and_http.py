@@ -53,11 +53,19 @@ class _FakeResponse:
         self._buf = io.BytesIO(body)
         self._url = url
         self.status = status
+        self.code = status
+        self.msg = "OK"
         self._chunk_size = chunk_size
         msg = email.message.Message()
         for k, v in (headers or {"Content-Type": "application/json; charset=utf-8"}).items():
             msg[k] = v
         self.headers = msg
+
+    def info(self) -> email.message.Message:
+        return self.headers
+
+    def close(self) -> None:
+        self._buf.close()
 
     def read(self, amt: int = -1) -> bytes:
         if self._chunk_size is not None and (amt < 0 or amt > self._chunk_size):
@@ -303,6 +311,74 @@ def test_redirect_strips_auth_headers_across_hosts() -> None:
     header_keys = {k.casefold() for k in redirected.headers}
     assert "authorization" not in header_keys
     assert "x-api-key" not in header_keys
+
+
+def test_http_308_permanent_redirect_follows_safe_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    visited_urls: list[str] = []
+
+    class _Fake308HTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            visited_urls.append(req.full_url)
+            if req.full_url == "https://modelcontextprotocol.io":
+                # Return a real 308 response so stdlib HTTPErrorProcessor dispatches http_error_308
+                return _FakeResponse(
+                    b"",
+                    url=req.full_url,
+                    status=308,
+                    headers={"Location": "/introduction"},
+                )
+            if req.full_url == "https://modelcontextprotocol.io/introduction":
+                return _FakeResponse(
+                    b"<html><head><title>Model Context Protocol</title></head></html>",
+                    url=req.full_url,
+                    headers={"Content-Type": "text/html; charset=utf-8"},
+                )
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    safe_redirect = http_mod._SafeRedirectHandler(allow_private=False)
+    opener = urllib.request.build_opener(_Fake308HTTPSHandler(), safe_redirect)
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: opener)
+
+    html = fetch_text("https://modelcontextprotocol.io")
+    assert "Model Context Protocol" in html
+    assert visited_urls == [
+        "https://modelcontextprotocol.io",
+        "https://modelcontextprotocol.io/introduction",
+    ]
+
+
+@pytest.mark.parametrize(
+    "redirect_target",
+    [
+        "http://127.0.0.1/secret",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.1/internal",
+        "ftp://example.org/pub/file",
+        "file:///etc/passwd",
+    ],
+)
+def test_http_308_permanent_redirect_blocks_unsafe_targets(
+    redirect_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CITEGUARD_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
+
+    class _FakeUnsafe308Handler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            headers = email.message.Message()
+            headers["Location"] = redirect_target
+            return self.parent.error(
+                "https", req, io.BytesIO(b""), 308, "Permanent Redirect", headers
+            )
+
+    safe_redirect = http_mod._SafeRedirectHandler(allow_private=False)
+    opener = urllib.request.build_opener(_FakeUnsafe308Handler(), safe_redirect)
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: opener)
+
+    with pytest.raises(ApiRequestError):
+        fetch_text("https://modelcontextprotocol.io")
 
 
 def test_max_bytes_enforced_in_http_get_and_fetch_text(monkeypatch: pytest.MonkeyPatch) -> None:

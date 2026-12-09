@@ -21,6 +21,32 @@ _DOI_PATTERN = re.compile(r"(?:doi:\s*)?10\.\d{4,9}/\S+", re.I)
 _EMAIL_PATTERN = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 _GLUED_RUN_PATTERN = re.compile(r"[A-Za-z0-9]{22,}")
 
+# Trailing venue/citation signals for PDF glued-suffix detection.
+_GLUED_VENUE_SIGNAL = re.compile(
+    r"(?:"
+    r"\b(?:proceedings|proc\.?|conference|conf\.?|journal|transactions|trans\.?|"
+    r"advances|letters|review|reviews|symposium|workshop|press|publisher|lab|labs|"
+    r"institute|university|arxiv|preprint|biorxiv|medrxiv|corr|technical\s+report|"
+    r"tech\.?\s*rep\.?|vol\.?|volume|no\.?|pp\.?|pages|issn|isbn|doi|blog|"
+    r"neurips|nips|iclr|icml|cvpr|iccv|eccv|acl|emnlp|naacl|eacl|tacl|aaai|ijcai|"
+    r"siggraph|icra|iros|corl|kdd|www|sigir|chi|osdi|sosp|nsdi|tpami|jmlr|pnas|"
+    r"nature|science|cell|lancet|ieee|acm|springer|elsevier|wiley|mlr|pmlr)\b"
+    r"|\b\d+\s*\(\d+\)"
+    r"|\b(?:19|20)\d{2}\b"
+    r")",
+    re.I,
+)
+_SEQUEL_SUFFIX_PATTERN = re.compile(
+    r"^(?:"
+    r"(?:part|chapter|section|book|volume|vol\.?)\s*(?:\d+|[ivx]+)\b"
+    r"|(?:version|ver\.?|edition|ed\.?)\s*\d+(?:\.\d+)*\b"
+    r"|v\d+(?:\.\d+)*\b"
+    r"|(?:revisited|redux|sequel|extended(?:\s+version)?|continued)\b"
+    r"|(?:\d+(?:\.\d+)*|[ivx]{2,})$"
+    r")",
+    re.I,
+)
+
 
 def strip_thousands_commas(text: str) -> str:
     """Remove thousands-separator commas inside numbers while preserving other commas."""
@@ -136,9 +162,89 @@ def is_pdf_glued_title(title: str) -> bool:
     return False
 
 
+def _extract_glued_tail(bib_title: str, api_title: str) -> str | None:
+    """Return the raw trailing text after `api_title` inside `bib_title`, or None."""
+    api_tokens = normalize_title(api_title).split()
+    if len(api_tokens) < 4:
+        return None
+    norm_bib = normalize_title(bib_title)
+    api_prefix = " ".join(api_tokens)
+    if not norm_bib.startswith(api_prefix + " "):
+        return None
+
+    work = unicodedata.normalize("NFKC", bib_title)
+    work = re.sub(r"(?<=\w)-\s+(?=\w)", "", work)
+    work = expand_latex_commands(work)
+    while True:
+        unbraced = re.sub(r"\{([^{}]*)\}", r"\1", work)
+        if unbraced == work:
+            break
+        work = unbraced
+    work = re.sub(r"\\[a-zA-Z]+\s*", " ", work)
+    work = strip_thousands_commas(work)
+
+    matches = list(re.finditer(r"[^\W_]+", work))
+    if len(matches) <= len(api_tokens):
+        return None
+    if [m.group(0).lower() for m in matches[: len(api_tokens)]] != api_tokens:
+        return None
+    return work[matches[len(api_tokens) - 1].end() :]
+
+
+def is_title_with_glued_suffix(bib_title: str, api_title: str) -> bool:
+    """Return True ONLY when `bib_title` is `api_title` (>=4 words) plus a glued venue/citation suffix.
+
+    Strictly rejects negations, mid-title changes, and fabricated sequels (e.g. 'Part 2',
+    'Revisited', 'v2', 'Without ...').
+    """
+    if not isinstance(bib_title, str) or not isinstance(api_title, str):
+        return False
+    raw_tail = _extract_glued_tail(bib_title, api_title)
+    if raw_tail is None:
+        return False
+
+    trimmed = raw_tail.lstrip()
+    if not trimmed:
+        return False
+
+    # Require an explicit boundary separator (period/sentence-end or venue delimiter).
+    has_period_sep = trimmed[0] in {".", "?", "!"}
+    has_delim_sep = trimmed[0] in {",", ";", "(", "[", "—", "–"} or bool(
+        re.match(r"^\s+In\s+(?:Proceedings|Proc\.?|Advances)\b", raw_tail)
+    )
+    if not (has_period_sep or has_delim_sep):
+        return False
+
+    tail_text = re.sub(r'^[\s.?!,;:\'"()\[\]—–-]+', "", trimmed).strip()
+    if not tail_text or not re.search(r"[A-Za-z]", tail_text):
+        return False
+
+    tail_words = normalize_title(tail_text).split()
+    if not tail_words:
+        return False
+    if any(word in _NEGATIONS for word in tail_words):
+        return False
+    if _SEQUEL_SUFFIX_PATTERN.match(tail_text):
+        return False
+
+    if has_period_sep:
+        # After a sentence-ending period, accept known venue/citation metadata OR
+        # title-cased multi-word venue/publisher strings (e.g. "Thinking Machines Lab: Connectionism").
+        if _GLUED_VENUE_SIGNAL.search(tail_text):
+            return True
+        return bool(
+            re.match(r"^[A-Z]", tail_text)
+            and (":" in tail_text or "," in tail_text or len(tail_words) >= 2)
+        )
+
+    # For comma/parenthetical/In-proceedings separators, require an explicit venue/citation signal.
+    return bool(_GLUED_VENUE_SIGNAL.search(tail_text))
+
+
 __all__ = [
     "extract_title_numbers",
     "is_pdf_glued_title",
+    "is_title_with_glued_suffix",
     "normalize_title",
     "strip_thousands_commas",
     "title_spacing_variant",

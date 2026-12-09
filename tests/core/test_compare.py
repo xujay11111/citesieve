@@ -12,6 +12,7 @@ from citeguard.core.compare import (
     extract_arxiv_id,
     github_repository,
     is_pdf_glued_title,
+    is_title_with_glued_suffix,
     normalize_doi,
     normalize_title,
     normalize_venue,
@@ -285,3 +286,96 @@ def test_compare_entry_book_editors_doi_mismatch_and_software_version() -> None:
     sw_res = compare_entry(sw, api_data=sw_api, source="github_citation", match_score=100, lang="en")
     assert sw_res["checks"]["software_version"]["state"] == "needs_review"
     assert any(i["code"] == "SOFTWARE_VERSION_MISMATCH" for i in sw_res["issue_details"])
+
+
+def test_is_title_with_glued_suffix_accepts_pdf_venues_and_rejects_hallucinations() -> None:
+    # Real PDF glued trailing venue cases (arXiv:2612.13684v1 ref-060 & ref-055)
+    assert is_title_with_glued_suffix(
+        "Interaction models for collaborative agents . Thinking Machines Lab: Connectionism",
+        "Interaction models for collaborative agents",
+    )
+    assert is_title_with_glued_suffix(
+        "The CANDOR corpus: Insights from a large multimodal dataset of naturalistic conversation.Science Advances, 9(13)",
+        "The CANDOR corpus: Insights from a large multimodal dataset of naturalistic conversation",
+    )
+    assert is_title_with_glued_suffix(
+        "Scaling Vision Transformers to Large Datasets (NeurIPS 2024)",
+        "Scaling Vision Transformers to Large Datasets",
+    )
+
+    # Short api_title (< 4 normalized words) MUST be rejected
+    assert not is_title_with_glued_suffix(
+        "Deep Learning. Science Advances, 9(13)",
+        "Deep Learning",
+    )
+    # Negations, mid-title number swaps, and fabricated sequels MUST be rejected
+    assert not is_title_with_glued_suffix(
+        "Learning Representations without Contrastive Loss",
+        "Learning Representations with Contrastive Loss",
+    )
+    assert not is_title_with_glued_suffix(
+        "Attention Is All You Need Without Self-Attention",
+        "Attention Is All You Need",
+    )
+    assert not is_title_with_glued_suffix(
+        "GPT-5 Technical Report for Multimodal Reasoning. Science Advances, 9(13)",
+        "GPT-4 Technical Report for Multimodal Reasoning",
+    )
+    assert not is_title_with_glued_suffix(
+        "Deep Residual Learning for Image Recognition: Part 2",
+        "Deep Residual Learning for Image Recognition",
+    )
+    assert not is_title_with_glued_suffix(
+        "Deep Residual Learning for Image Recognition. Part 2",
+        "Deep Residual Learning for Image Recognition",
+    )
+    assert not is_title_with_glued_suffix(
+        "Deep Residual Learning for Image Recognition. Revisited",
+        "Deep Residual Learning for Image Recognition",
+    )
+    assert not is_title_with_glued_suffix(
+        "Deep Residual Learning for Image Recognition v2",
+        "Deep Residual Learning for Image Recognition",
+    )
+
+
+def test_compare_entry_pdf_glued_suffix_emits_needs_review_not_mismatch() -> None:
+    entry = {
+        "ID": "ref055",
+        "ENTRYTYPE": "article",
+        "title": "The CANDOR corpus: Insights from a large multimodal dataset of naturalistic conversation.Science Advances, 9(13)",
+        "author": "Andrew Reece and Gus Cooney",
+        "year": "2023",
+        "_extraction_review": True,
+    }
+    api_data = {
+        "title": "The CANDOR corpus: Insights from a large multimodal dataset of naturalistic conversation",
+        "authors": ["Andrew Reece", "Gus Cooney"],
+        "year": "2023",
+    }
+    res = compare_entry(entry, api_data=api_data, source="crossref", match_score=90, lang="en")
+    assert res["status"] == "WARNING"
+    assert res["checks"]["title"]["state"] == "needs_review"
+    assert res["original_fields"].get("_extraction_review") is True
+    codes = {i["code"] for i in res["issue_details"]}
+    assert "PDF_TITLE_SUFFIX_GLUED" in codes
+    assert "TITLE_MISMATCH" not in codes
+
+    # Mid-title negation corruption MUST still be TITLE_MISMATCH error
+    bad_entry = {
+        "ID": "neg1",
+        "ENTRYTYPE": "article",
+        "title": "Learning Representations without Contrastive Loss",
+        "author": "Alice Smith",
+        "year": "2024",
+        "_extraction_review": True,
+    }
+    bad_api = {
+        "title": "Learning Representations with Contrastive Loss",
+        "authors": ["Alice Smith"],
+        "year": "2024",
+    }
+    bad_res = compare_entry(bad_entry, api_data=bad_api, source="crossref_title", match_score=93, lang="en")
+    assert bad_res["status"] == "ERROR"
+    assert bad_res["checks"]["title"]["state"] == "mismatch"
+    assert any(i["code"] == "TITLE_MISMATCH" for i in bad_res["issue_details"])

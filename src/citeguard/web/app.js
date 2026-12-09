@@ -128,6 +128,10 @@ const I18N = {
     "field.ENTRYTYPE": "条目类型",
     "field.eprint": "预印本编号",
     "field.archiveprefix": "预印本平台",
+    "field.retraction": "撤稿状态",
+    "field.retracted": "撤稿状态",
+    "retraction.false": "未撤稿",
+    "retraction.true": "已撤稿",
     "field.empty": "未提供",
     "triage.disclaimer":
       "说明：仅核对外部书目数据库元数据，不判定正文论断支持关系；风险分级用于排序人工复核优先级，不构成学术不端认定。",
@@ -348,6 +352,10 @@ const I18N = {
     "field.ENTRYTYPE": "Entry Type",
     "field.eprint": "ePrint",
     "field.archiveprefix": "Archive Prefix",
+    "field.retraction": "Retraction",
+    "field.retracted": "Retraction",
+    "retraction.false": "Not retracted",
+    "retraction.true": "Retracted",
     "field.empty": "—",
     "triage.disclaimer":
       "Note: Metadata verification only; does not verify in-text claim support. Risk levels prioritize manual review and are not misconduct findings.",
@@ -726,6 +734,19 @@ function filterReferences(
   });
 }
 
+function formatCheckValue(field, value, lang = "zh") {
+  const normField = String(field || "").trim().toLowerCase();
+  if (normField === "retraction" || normField === "retracted") {
+    if (value === false || (typeof value === "string" && value.trim().toLowerCase() === "false")) {
+      return getText("retraction.false", lang);
+    }
+    if (value === true || (typeof value === "string" && value.trim().toLowerCase() === "true")) {
+      return getText("retraction.true", lang);
+    }
+  }
+  return formatFieldValue(value, lang);
+}
+
 function buildFieldDiffRows(ref, lang = "zh") {
   const checks = ref?.checks || {};
   const orig = ref?.original_fields || {};
@@ -845,8 +866,8 @@ function buildFieldDiffRows(ref, lang = "zh") {
     rows.push({
       field: key,
       label: fieldLabel(key, lang),
-      inputValue: formatFieldValue(check.input_value, lang),
-      sourceValue: formatFieldValue(check.source_value, lang),
+      inputValue: formatCheckValue(key, check.input_value, lang),
+      sourceValue: formatCheckValue(key, check.source_value, lang),
       state,
       stateLabel: getText(`check.${state}`, lang),
     });

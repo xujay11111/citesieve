@@ -15,6 +15,7 @@ from citeguard.core.compare.identifiers import (
 from citeguard.core.compare.title import (
     extract_title_numbers,
     is_pdf_glued_title,
+    is_title_with_glued_suffix,
     normalize_title,
     strip_thousands_commas,
     title_spacing_variant,
@@ -31,6 +32,7 @@ __all__ = [
     "extract_title_numbers",
     "github_repository",
     "is_pdf_glued_title",
+    "is_title_with_glued_suffix",
     "normalize_doi",
     "normalize_title",
     "normalize_venue",

@@ -233,3 +233,46 @@ def test_llm_extract_ssrf_blocking_and_grounding() -> None:
     assert entries[0]["year"] == "2022"  # ungrounded 2099 rejected
     assert entries[0]["doi"] == "10.1000/abc"  # ungrounded DOI rejected
     assert any(n["code"] == "UNGROUNDED_EXTRACTED_FIELD" for n in notes)
+
+
+def test_pdf_static_title_splitter_preserves_dots_and_splits_glued_venue() -> None:
+    """Real-paper regressions from arXiv:2612.13684v1 (ref-034 dots.tts, ref-055 glued Science Advances)."""
+    from citeguard.project.intake import literal_fields
+
+    # ref-034 with author prefix: dots.tts MUST NOT truncate to "dots"
+    ref34_authored = literal_fields(
+        "[34] RedNote HiLab. dots.tts Technical Report. arXiv preprint arXiv:2606.07080, 2026.",
+        34,
+    )
+    assert ref34_authored["title"] == "dots.tts Technical Report"
+    assert ref34_authored["eprint"] == "2606.07080"
+    assert ref34_authored["year"] == "2026"
+
+    # ref-034 without explicit author prefix
+    ref34_bare = literal_fields(
+        "[34] dots.tts Technical Report. arXiv:2606.07080, 2026.",
+        34,
+    )
+    assert ref34_bare["title"] == "dots.tts Technical Report"
+    assert ref34_bare["eprint"] == "2606.07080"
+
+    # Embedded dotted software/version tokens (Node.js, v2.5) stay intact
+    ref_node = literal_fields(
+        "[12] Jane Doe. Scaling Node.js v2.5 Event Loops. Proceedings of USENIX ATC, 2024.",
+        12,
+    )
+    assert ref_node["title"] == "Scaling Node.js v2.5 Event Loops"
+    assert ref_node["year"] == "2024"
+
+    # ref-055: glued period before capitalized journal/volume splits cleanly!
+    ref55 = literal_fields(
+        "[55] Andrew Reece, Gus Cooney, Peter Bull, et al. The CANDOR corpus: "
+        "Insights from a large multimodal dataset of naturalistic conversation."
+        "Science Advances, 9(13):eadf3197, 2023.",
+        55,
+    )
+    assert (
+        ref55["title"]
+        == "The CANDOR corpus: Insights from a large multimodal dataset of naturalistic conversation"
+    )
+    assert ref55["year"] == "2023"

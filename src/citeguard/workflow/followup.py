@@ -15,6 +15,7 @@ from citeguard import core, sources
 from citeguard.workflow.pipeline import (
     candidate_identity,
     entry_arxiv_id,
+    is_non_paper_url_entry,
     record_arxiv_id,
 )
 
@@ -230,26 +231,35 @@ def _collect_followup_sources(
     # 2. Inspect submitted URL directly (GitHub / PDF / Webpage)
     submitted_url = str(entry.get("url") or "").strip()
     identifier = entry_arxiv_id(entry)
+    non_paper_url = is_non_paper_url_entry(entry)
+    already_inspected_url = any(
+        isinstance(tr, dict)
+        and tr.get("source") in {"github", "webpage"}
+        and tr.get("outcome") in {"found", "no_match"}
+        for tr in (initial.get("source_trace") or [])
+    )
+
     if submitted_url and not cancelled():
         if core.github_repository(submitted_url):
-            repo_recs = lookup(
-                "github_follow_up",
-                lambda: sources.repository_records(
-                    submitted_url,
-                    cancelled=cancelled,
-                    version=str(entry.get("version") or ""),
-                ),
-            )
-            if repo_recs:
-                for rec in repo_recs:
-                    records.append({**copy.deepcopy(rec), "submitted_url": submitted_url})
-            elif not cancelled():
-                web_rec = lookup(
-                    "webpage_follow_up",
-                    lambda: sources.webpage_metadata(submitted_url),
+            if not (non_paper_url and already_inspected_url):
+                repo_recs = lookup(
+                    "github_follow_up",
+                    lambda: sources.repository_records(
+                        submitted_url,
+                        cancelled=cancelled,
+                        version=str(entry.get("version") or ""),
+                    ),
                 )
-                if web_rec:
-                    records.append({**copy.deepcopy(web_rec), "submitted_url": submitted_url})
+                if repo_recs:
+                    for rec in repo_recs:
+                        records.append({**copy.deepcopy(rec), "submitted_url": submitted_url})
+                elif not cancelled():
+                    web_rec = lookup(
+                        "webpage_follow_up",
+                        lambda: sources.webpage_metadata(submitted_url),
+                    )
+                    if web_rec:
+                        records.append({**copy.deepcopy(web_rec), "submitted_url": submitted_url})
             # Explicit GitHub repo citation without journal/booktitle/doi/arxiv shouldn't search scholarly registries
             if (
                 not (entry.get("journal") or entry.get("booktitle"))
@@ -274,12 +284,22 @@ def _collect_followup_sources(
                 if not entry.get("doi") and not identifier:
                     return records, trace
         else:
-            web_rec = lookup(
-                "webpage_follow_up",
-                lambda: sources.webpage_metadata(submitted_url),
-            )
-            if web_rec:
-                records.append({**copy.deepcopy(web_rec), "submitted_url": submitted_url})
+            if not (non_paper_url and already_inspected_url):
+                web_rec = lookup(
+                    "webpage_follow_up",
+                    lambda: sources.webpage_metadata(submitted_url),
+                )
+                if web_rec:
+                    records.append({**copy.deepcopy(web_rec), "submitted_url": submitted_url})
+            if non_paper_url:
+                trace.append(
+                    {
+                        "source": "expanded_title_search",
+                        "outcome": "skipped",
+                        "reason": "non_paper_url_resource",
+                    }
+                )
+                return records, trace
 
     # 3. Direct arXiv and DOI re-checks
     if identifier and not cancelled():

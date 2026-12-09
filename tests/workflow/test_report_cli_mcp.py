@@ -392,3 +392,45 @@ def test_qa_regressions_source_failures_identifier_doi_html_nowrap_cli_doctor_an
         {"cache_enabled": False}, cache_dir=Path("/tmp/unused"), source_coordinator=None
     )
     assert rt_disabled.cache_dir is None
+
+
+def test_cli_non_tty_prints_plain_progress_lines_every_10_entries(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """In non-TTY mode (without --json), CLI prints concise plain progress lines every 10 entries."""
+    bib_entries = [
+        f"@article{{k{i:02d}, title={{Paper Number {i}}}, author={{Author {i}}}, year={{2024}}}}\n"
+        for i in range(1, 13)
+    ]
+    bib = tmp_path / "twelve.bib"
+    bib.write_text("".join(bib_entries), encoding="utf-8")
+
+    def fake_verify(entry: dict, **_kw) -> dict:
+        return {
+            "key": entry["ID"],
+            "status": "OK",
+            "bib_title": entry["title"],
+            "bib_authors": entry["author"],
+            "bib_year": "2024",
+            "source": "crossref",
+            "match_score": 100,
+            "api_data": {"title": entry["title"], "authors": [entry["author"]], "year": "2024"},
+            "checks": {
+                "title": {"state": "matched", "input_value": entry["title"], "source_value": entry["title"]},
+                "authors": {"state": "matched", "input_value": entry["author"], "source_value": [entry["author"]]},
+                "year": {"state": "matched", "input_value": "2024", "source_value": "2024"},
+            },
+            "issues": [],
+            "issue_details": [],
+            "source_trace": [],
+            "original_fields": entry,
+        }
+
+    with patch("citeguard.workflow.pipeline.verify_reference", side_effect=fake_verify):
+        rc = cli_main(
+            ["check", str(bib), "--lang", "en", "--no-cache", "--no-followup", "--workers", "1"]
+        )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[Pass 1] Verified 10/12 entries" in out
+    assert "[Pass 1] Verified 12/12 entries" in out

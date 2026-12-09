@@ -39,8 +39,10 @@ _HEALTH_PROBES: dict[str, dict[str, str]] = {
     },
     "openreview": {
         "host": "api2.openreview.net",
-        "url": "https://api2.openreview.net/notes?limit=1",
-        "method": "HEAD",
+        "url": "https://api2.openreview.net/notes/search?term=attention&limit=1&source=forum",
+        "method": "GET",
+        "fallback_host": "api.openreview.net",
+        "fallback_url": "https://api.openreview.net/notes/search?term=attention&limit=1&source=forum",
     },
     "dblp": {
         "host": "dblp.org",
@@ -60,23 +62,26 @@ _HEALTH_PROBES: dict[str, dict[str, str]] = {
 }
 
 
-def _probe_single_source(
+def _probe_url_once(
     name: str,
-    spec: dict[str, str],
     *,
+    host: str,
+    url: str,
+    method: str,
     timeout: float,
     runtime: Runtime,
 ) -> dict[str, Any]:
-    host = spec["host"]
-    url = spec["url"]
-    method = spec["method"]
-    headers: dict[str, str] = {"User-Agent": DEFAULT_USER_AGENT}
+    headers: dict[str, str] = {
+        "User-Agent": DEFAULT_USER_AGENT,
+        "Accept": "application/json",
+    }
     cred = runtime.credential_for(host)
     if name == "semantic_scholar" and cred:
         headers["x-api-key"] = cred
-    elif name == "github" and cred:
-        headers["Authorization"] = f"Bearer {cred}"
+    elif name == "github":
         headers["Accept"] = "application/vnd.github+json"
+        if cred:
+            headers["Authorization"] = f"Bearer {cred}"
 
     started = time.monotonic()
     try:
@@ -122,6 +127,39 @@ def _probe_single_source(
             "status": "unreachable",
             "error": f"{type(exc).__name__}: {exc}"[:200],
         }
+
+
+def _probe_single_source(
+    name: str,
+    spec: dict[str, str],
+    *,
+    timeout: float,
+    runtime: Runtime,
+) -> dict[str, Any]:
+    primary = _probe_url_once(
+        name,
+        host=spec["host"],
+        url=spec["url"],
+        method=spec["method"],
+        timeout=timeout,
+        runtime=runtime,
+    )
+    fallback_url = spec.get("fallback_url")
+    fallback_host = spec.get("fallback_host")
+    if not primary["reachable"] and fallback_url and fallback_host:
+        remaining = max(1.0, float(timeout) - (primary.get("latency_ms") or 0) / 1000.0)
+        fallback = _probe_url_once(
+            name,
+            host=fallback_host,
+            url=fallback_url,
+            method=spec["method"],
+            timeout=remaining,
+            runtime=runtime,
+        )
+        if fallback["reachable"]:
+            fallback["probed_url"] = fallback_url
+            return fallback
+    return primary
 
 
 def check_sources_health(

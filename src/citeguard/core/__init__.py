@@ -15,6 +15,7 @@ from citeguard.core.compare.identifiers import (
 from citeguard.core.compare.title import (
     extract_title_numbers,
     is_pdf_glued_title,
+    is_title_with_glued_suffix,
     normalize_title,
     strip_thousands_commas,
     title_spacing_variant,
@@ -74,6 +75,7 @@ __all__ = [
     "given_name_variant",
     "inspect_bib",
     "is_pdf_glued_title",
+    "is_title_with_glued_suffix",
     "load_bib",
     "mask_bib_comments",
     "name_parts",

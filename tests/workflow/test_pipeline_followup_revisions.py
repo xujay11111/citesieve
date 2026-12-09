@@ -319,3 +319,82 @@ def test_version_patch_retains_canonical_entrytype_venue_and_pages() -> None:
     assert revised[0]["booktitle"] == "NeurIPS"
     assert revised[0]["ENTRYTYPE"] == "inproceedings"
     assert len(changes) == 3
+
+
+@pytest.mark.parametrize(
+    "url,entry_type",
+    [
+        ("https://huggingface.co/openai/whisper-large-v3", "article"),
+        ("https://docs.livekit.io/agents/overview/", "article"),
+        ("https://github.com/modelcontextprotocol/servers", "article"),
+        ("https://openai.com/blog/introducing-realtime-api", "article"),
+        ("https://modelcontextprotocol.io/introduction", "article"),
+        ("https://myproject.readthedocs.io/en/latest/", "misc"),
+        ("https://example.org/project-page", "software"),
+    ],
+)
+def test_non_paper_url_fast_path_skips_academic_waterfall_and_expanded_followup(
+    url: str,
+    entry_type: str,
+) -> None:
+    """Non-paper URL-only entries (no DOI/arXiv) MUST skip the 8-source academic waterfall in Pass 1 & Pass 2."""
+    entry = {
+        "ID": "webref01",
+        "ENTRYTYPE": entry_type,
+        "title": "Some Non-Paper Model or Docs Resource",
+        "author": "Some Team",
+        "year": "2025",
+        "url": url,
+    }
+
+    academic_calls: list[str] = []
+
+    def _forbid(name: str):
+        def _fn(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+            academic_calls.append(name)
+            return []
+
+        return _fn
+
+    web_calls = 0
+
+    def _fake_webpage(_u: str) -> dict[str, Any] | None:
+        nonlocal web_calls
+        web_calls += 1
+        return None  # Even when webpage lookup yields no_match, academic waterfall MUST NOT run!
+
+    repo_calls = 0
+
+    def _fake_repo(_u: str, **_kw: Any) -> list[dict[str, Any]]:
+        nonlocal repo_calls
+        repo_calls += 1
+        return []
+
+    with (
+        patch.object(sources, "repository_records", side_effect=_fake_repo),
+        patch.object(sources, "webpage_metadata", side_effect=_fake_webpage),
+        patch.object(sources, "search_crossref_title", side_effect=_forbid("crossref")),
+        patch.object(sources, "search_openalex_title", side_effect=_forbid("openalex")),
+        patch.object(sources, "search_arxiv_candidates", side_effect=_forbid("arxiv")),
+        patch.object(sources, "search_openreview", side_effect=_forbid("openreview")),
+        patch.object(sources, "search_datacite_title", side_effect=_forbid("datacite")),
+        patch.object(sources, "search_acl_anthology", side_effect=_forbid("acl")),
+        patch.object(sources, "search_dblp", side_effect=_forbid("dblp")),
+        patch.object(sources, "search_semantic_scholar", side_effect=_forbid("s2")),
+    ):
+        pass1 = verify_reference(entry, lang="en")
+        assert academic_calls == []
+        assert any(
+            tr["source"] == "academic_title_search" and tr["outcome"] == "skipped"
+            for tr in pass1["source_trace"]
+        )
+        calls_after_p1 = (web_calls, repo_calls)
+
+        # Follow-up pass ALSO skips all 8 academic searches AND avoids redundant URL fetch!
+        pass2 = review_reference(entry, pass1, lang="en")
+        assert academic_calls == []
+        assert (web_calls, repo_calls) == calls_after_p1
+        assert any(
+            tr["source"] == "expanded_title_search" and tr["outcome"] == "skipped"
+            for tr in pass2["follow_up"]["source_trace"]
+        )

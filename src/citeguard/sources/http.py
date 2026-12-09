@@ -152,8 +152,13 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         if self._redirect_count > self._max_redirects:
             raise ApiRequestError(f"Exceeded maximum redirect limit ({self._max_redirects})")
         resolved, new_host = self._validate_target(req, newurl)
-        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        # Python < 3.12 HTTPRedirectHandler.redirect_request only allows 301/302/303/307;
+        # map 308 Permanent Redirect to 307 semantics for GET/HEAD after our SSRF check.
+        effective_code = 307 if code == 308 else code
+        redirected = super().redirect_request(req, fp, effective_code, msg, headers, resolved)
         if redirected is not None:
+            if req.get_method() == "HEAD":
+                redirected.method = "HEAD"
             old_host = (urllib.parse.urlsplit(req.full_url).hostname or "").casefold()
             if new_host.casefold() != old_host:
                 for name in list(redirected.headers.keys()):

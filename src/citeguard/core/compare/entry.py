@@ -11,6 +11,7 @@ from citeguard.core.compare.identifiers import extract_arxiv_id, normalize_doi
 from citeguard.core.compare.title import (
     extract_title_numbers,
     is_pdf_glued_title,
+    is_title_with_glued_suffix,
     normalize_title,
     title_spacing_variant,
     title_word_difference,
@@ -64,6 +65,9 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "TITLE_MINOR_WORDS": (
             "标题与来源存在细微词语差异（{words}，相似度 {score:.1f}%），请对照原文确认。"
         ),
+        "PDF_TITLE_SUFFIX_GLUED": (
+            "标题末尾疑似粘连了 PDF 提取的发表场所或卷期信息（相似度 {score:.1f}%），建议清理尾缀后核对。"
+        ),
         "SOURCE_AUTHORS_MISSING_REQ": "来源元数据缺少作者，无法完成核验。",
         "SOURCE_AUTHORS_MISSING_OPT": "来源未提供作者，该字段未完成核验。",
         "INPUT_AUTHORS_MISSING": "BibTeX 中缺少作者字段。",
@@ -100,6 +104,10 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "TITLE_MINOR_WORDS": (
             "Minor title word difference ({words}; similarity {score:.1f}%); please verify."
+        ),
+        "PDF_TITLE_SUFFIX_GLUED": (
+            "Title appears to contain a glued trailing venue/citation suffix from PDF extraction "
+            "(similarity {score:.1f}%); clean the suffix and verify."
         ),
         "SOURCE_AUTHORS_MISSING_REQ": "Source metadata is missing authors; verification incomplete.",
         "SOURCE_AUTHORS_MISSING_OPT": "Source did not provide authors; field unverified.",
@@ -318,6 +326,19 @@ def _compare_title(
                 _msg("WEBPAGE_TITLE_DECORATION", lang),
                 title,
                 source_title,
+            )
+        )
+    elif source != "webpage" and is_title_with_glued_suffix(title, str(source_title)):
+        state = "needs_review"
+        issues.append(
+            _make_issue(
+                "PDF_TITLE_SUFFIX_GLUED",
+                "title",
+                "warning",
+                _msg("PDF_TITLE_SUFFIX_GLUED", lang, score=score),
+                title,
+                source_title,
+                similarity=round(score, 1),
             )
         )
     elif score < title_threshold or web_version_differs or numeric_conflict:
@@ -865,7 +886,12 @@ def _compare_software(
 def _original_fields_snapshot(entry: dict[str, Any]) -> dict[str, Any]:
     declared = entry.get("_declared_fields")
     source_dict = declared if isinstance(declared, dict) and declared else entry
-    return {k: v for k, v in source_dict.items() if not str(k).startswith("_")}
+    snapshot = {k: v for k, v in source_dict.items() if not str(k).startswith("_")}
+    if entry.get("_extraction_review") or (
+        isinstance(declared, dict) and declared.get("_extraction_review")
+    ):
+        snapshot["_extraction_review"] = True
+    return snapshot
 
 
 def compare_entry(

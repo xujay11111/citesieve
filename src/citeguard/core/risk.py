@@ -8,7 +8,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from citeguard.core.compare.identifiers import github_repository
-from citeguard.core.compare.title import is_pdf_glued_title, normalize_title
+from citeguard.core.compare.title import (
+    is_pdf_glued_title,
+    is_title_with_glued_suffix,
+    normalize_title,
+)
 from citeguard.i18n import normalize_lang, risk_label
 from citeguard.models import RISK_LEVELS
 
@@ -65,6 +69,13 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "AUTHOR_CONFLICT_NEUTRAL": "{prefix}题名一致或相近，但作者名单与来源存在冲突，请核对原始署名",
         "TITLE_MISMATCH_MED": "找到的最接近文献题名存在关键差异（否定词、编号或整体不同）",
         "DOI_MISMATCH_MED": "DOI 与找到的文献不一致",
+        "GITHUB_CITATION_TARGET": (
+            "GitHub 仓库的引用说明（CITATION.cff / README）推荐引用关联论文，题名或作者与软件条目本身不同；"
+            "请确认实际想引用的是软件仓库还是其推荐论文"
+        ),
+        "PDF_SUFFIX_GLUED_LOW": (
+            "题名末尾疑似粘连了 PDF 提取的发表场所或卷期信息，请清理尾缀并核对原文献"
+        ),
         "BIB_SLIP": "书目信息与来源存在差异：{codes}",
         "PENDING_CONSTRAINTS": "进一步复核仍有未解决的问题：{codes}",
         "INCOMPLETE_SEARCH": "核查未完成：{searched} 个来源完成检索，{failed} 个来源未能访问",
@@ -119,6 +130,15 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Closest matched record differs critically in title (negation, numbering, or overall text)"
         ),
         "DOI_MISMATCH_MED": "Submitted DOI differs from the matched publication",
+        "GITHUB_CITATION_TARGET": (
+            "GitHub repository citation metadata (CITATION.cff / README) recommends an associated paper "
+            "whose title or authors differ from the software entry; confirm whether you intend to cite "
+            "the software repository or its recommended paper"
+        ),
+        "PDF_SUFFIX_GLUED_LOW": (
+            "Title appears to have a trailing venue or volume suffix glued during PDF extraction; "
+            "clean the suffix and verify against the source"
+        ),
         "BIB_SLIP": "Bibliographic fields differ from source: {codes}",
         "PENDING_CONSTRAINTS": "Unresolved issues remain after follow-up: {codes}",
         "INCOMPLETE_SEARCH": (
@@ -211,6 +231,7 @@ def _identifier_and_retraction_reasons(
     registry: dict[Any, Any],
     via_identifier: bool,
     is_retracted: bool,
+    exempt_glued_title_mismatch: bool,
     lang: str,
 ) -> tuple[list[str], list[str]]:
     high: list[str] = []
@@ -223,7 +244,7 @@ def _identifier_and_retraction_reasons(
         high.append(_msg("ARXIV_MISMATCH", lang))
     if doi and registry.get("crossref") == "no_match" and registry.get("datacite") == "no_match":
         high.append(_msg("DOI_ABSENT", lang))
-    if via_identifier and "TITLE_MISMATCH" in codes:
+    if via_identifier and "TITLE_MISMATCH" in codes and not exempt_glued_title_mismatch:
         high.append(_msg("ID_TITLE_MISMATCH", lang))
     if "TITLE_MISMATCH" in secondary_codes:
         high.append(_msg("ARXIV_TITLE_MISMATCH", lang))
@@ -416,6 +437,68 @@ def _finalize_risk(
     return {"level": level, "label": risk_label(level, lang), "reasons": reasons}
 
 
+def _triage_matched_conflicts(
+    result: dict[str, Any],
+    *,
+    secondary: dict[str, Any],
+    api_data: dict[str, Any],
+    status: str,
+    codes: set[str],
+    distinctive: bool,
+    via_identifier: bool,
+    title_words: int,
+    is_github_citation: bool,
+    extraction_glued_suffix: bool,
+    lang: str,
+    high: list[str],
+    medium: list[str],
+) -> list[str]:
+    """Triage matched-record title/author/DOI/GitHub/PDF-suffix differences."""
+    low: list[str] = []
+    if is_github_citation and (
+        {"TITLE_MISMATCH", "AUTHOR_MISMATCH", "SOFTWARE_CITATION_TARGET_CHOICE"} & codes
+    ):
+        low.append(_msg("GITHUB_CITATION_TARGET", lang))
+    if "PDF_TITLE_SUFFIX_GLUED" in codes or (extraction_glued_suffix and "TITLE_MISMATCH" in codes):
+        low.append(_msg("PDF_SUFFIX_GLUED_LOW", lang))
+
+    for comparison, prefix in ((result, ""), (secondary, _msg("ARXIV_PREFIX", lang))):
+        if comparison and not (comparison is result and is_github_citation):
+            _triage_author_mismatch(
+                comparison,
+                prefix=prefix,
+                distinctive=distinctive,
+                via_identifier=via_identifier,
+                title_words=title_words,
+                lang=lang,
+                medium=medium,
+                low=low,
+            )
+
+    is_github_repo_fallback = api_data.get("metadata_route") == "github_repository_title"
+    if (
+        "TITLE_MISMATCH" in codes
+        and not via_identifier
+        and bool(result.get("api_data"))
+        and not is_github_repo_fallback
+        and not is_github_citation
+        and not extraction_glued_suffix
+    ):
+        medium.append(_msg("TITLE_MISMATCH_MED", lang))
+    if "DOI_MISMATCH" in codes and not high:
+        medium.append(_msg("DOI_MISMATCH_MED", lang))
+    if status in {"WARNING", "ERROR"} and not high and not medium and not low:
+        sep = "、" if lang == "zh" else ", "
+        low.append(
+            _msg(
+                "BIB_SLIP",
+                lang,
+                codes=sep.join(sorted(code for code in codes if code)[:4]),
+            )
+        )
+    return low
+
+
 def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
     """Return {'level': RiskLevel, 'label': str, 'reasons': list[str]} for one result."""
     resolved_lang = normalize_lang(lang)
@@ -454,6 +537,16 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
     secondary = result.get("arxiv_comparison") or {}
     secondary_codes = _issue_codes(secondary)
     is_retracted = bool(result.get("retracted")) or "RETRACTED" in codes
+    api_data = result.get("api_data") or {}
+    is_github_citation = (
+        result.get("source") == "github_citation"
+        or api_data.get("source") == "github_citation"
+    )
+    extraction_glued_suffix = (
+        bool(fields.get("_extraction_review") or result.get("_extraction_review"))
+        and bool(api_data.get("title"))
+        and is_title_with_glued_suffix(raw_title, str(api_data.get("title") or ""))
+    )
 
     high, medium = _identifier_and_retraction_reasons(
         codes=codes,
@@ -462,6 +555,7 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         registry=registry,
         via_identifier=via_identifier,
         is_retracted=is_retracted,
+        exempt_glued_title_mismatch=extraction_glued_suffix,
         lang=resolved_lang,
     )
     pending_constraints = _pending_followup_constraints(result, codes, secondary_codes, review)
@@ -495,40 +589,21 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
     high.extend(unmatched_high)
     medium.extend(unmatched_medium)
 
-    low: list[str] = []
-    for comparison, prefix in ((result, ""), (secondary, _msg("ARXIV_PREFIX", resolved_lang))):
-        if comparison:
-            _triage_author_mismatch(
-                comparison,
-                prefix=prefix,
-                distinctive=distinctive,
-                via_identifier=via_identifier,
-                title_words=title_words,
-                lang=resolved_lang,
-                medium=medium,
-                low=low,
-            )
-
-    api_data = result.get("api_data") or {}
-    is_github_repo_fallback = api_data.get("metadata_route") == "github_repository_title"
-    if (
-        "TITLE_MISMATCH" in codes
-        and not via_identifier
-        and bool(result.get("api_data"))
-        and not is_github_repo_fallback
-    ):
-        medium.append(_msg("TITLE_MISMATCH_MED", resolved_lang))
-    if "DOI_MISMATCH" in codes and not high:
-        medium.append(_msg("DOI_MISMATCH_MED", resolved_lang))
-    if status in {"WARNING", "ERROR"} and not high and not medium and not low:
-        sep = "、" if resolved_lang == "zh" else ", "
-        low.append(
-            _msg(
-                "BIB_SLIP",
-                resolved_lang,
-                codes=sep.join(sorted(code for code in codes if code)[:4]),
-            )
-        )
+    low = _triage_matched_conflicts(
+        result,
+        secondary=secondary,
+        api_data=api_data,
+        status=status,
+        codes=codes,
+        distinctive=distinctive,
+        via_identifier=via_identifier,
+        title_words=title_words,
+        is_github_citation=is_github_citation,
+        extraction_glued_suffix=extraction_glued_suffix,
+        lang=resolved_lang,
+        high=high,
+        medium=medium,
+    )
 
     return _finalize_risk(
         status=status,
