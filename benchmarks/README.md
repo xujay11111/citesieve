@@ -38,37 +38,30 @@ PYTHONPATH=src python scripts/benchmark_runner.py \
 
 Pass `--strict` to exit with status code `1` whenever any release exit criterion fails (useful for CI gates).
 
-To combine the 100 adversarial positives with a collected real-paper snapshot for joint Recall + FPR + Triage Burden evaluation:
+To combine the 100 adversarial positives with the committed 50-case fully-traced 5-discipline real-paper snapshot (`benchmarks/real_public_replay.jsonl`) for joint Recall + FPR + Triage Burden evaluation completely offline:
 
 ```bash
 PYTHONPATH=src python scripts/benchmark_runner.py \
   --mode offline \
   --dataset benchmarks/adversarial_hallucinations.jsonl \
-  --real-snapshot tmp/bench-collect/real_snapshot.jsonl \
-  --out-dir tmp/bench-combined
+  --real-snapshot benchmarks/real_public_replay.jsonl \
+  --strict
 ```
 
 ### 2. Collect Real Cross-Discipline Paper Benchmark (`--mode collect`)
 
-Create a JSON paper list (covering CV/Multimodal, NLP/LLM, Robotics/Embodied, Systems/Security, and BioMed/Physics/Math):
-
-```json
-[
-  {"arxiv_id": "2612.13684v1", "discipline": "nlp_llm"},
-  {"arxiv_id": "2401.12345v1", "discipline": "cv_multimodal"}
-]
-```
-
-Run live collection (saves `real_results.jsonl`, replayable `real_snapshot.jsonl`, and `summary.md`):
+Use the committed 10-paper 5-discipline public manifest [`benchmarks/papers_5disciplines.json`](papers_5disciplines.json) (CV/Multimodal, NLP/LLM, Robotics/Embodied, Systems/Security, and BioMed/Physics/Math):
 
 ```bash
 PYTHONPATH=src python scripts/benchmark_runner.py \
   --mode collect \
-  --papers-spec papers.json \
+  --papers-spec benchmarks/papers_5disciplines.json \
   --per-paper 25 \
   --workers 4 \
   --out-dir tmp/bench-collect
 ```
+
+`--mode collect` saves `real_results.jsonl`, `real_snapshot.jsonl` (including full `source_trace` and `api_errors` for faithful offline `UNVERIFIED` / circuit-breaker replay — note that legacy pre-`source_trace` snapshots replay missing adapters as `no_match`), `metrics.json`, and `summary.md`.
 
 ### 3. Live Dataset Evaluation (`--mode live`)
 

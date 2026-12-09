@@ -1,0 +1,67 @@
+% CiteGuard 10-second showcase bibliography
+% Demonstrates: clean verified, retracted paper, fake DOI, subtle title corruption,
+% partial coauthor swap, duplicate citation detection, safe auto-enrichment, and uncited filtering.
+
+@inproceedings{vaswani2017attention,
+  title = {Attention Is All You Need},
+  author = {Ashish Vaswani and Noam Shazeer and Niki Parmar and Jakob Uszkoreit and Llion Jones and Aidan N. Gomez and Lukasz Kaiser and Illia Polosukhin},
+  booktitle = {Advances in Neural Information Processing Systems},
+  year = {2017},
+  eprint = {1706.03762},
+  archiveprefix = {arXiv}
+}
+
+@article{mehra2020retracted,
+  title = {Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis},
+  author = {Mandeep R. Mehra and Sapan S. Desai and Frank Ruschitzka and Amit N. Patel},
+  journal = {The Lancet},
+  year = {2020},
+  doi = {10.1016/S0140-6736(20)31180-6}
+}
+
+@article{fake2025doi,
+  title = {Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review},
+  author = {Elena Vance and Marcus Thorne},
+  journal = {Nature Machine Intelligence},
+  year = {2025},
+  doi = {10.1038/s41586-099-99999-0}
+}
+
+@inproceedings{he2016unsupervised,
+  title = {Deep Residual Learning without Supervision for Image Recognition},
+  author = {Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun},
+  booktitle = {CVPR},
+  year = {2016},
+  doi = {10.1109/CVPR.2016.90}
+}
+
+@inproceedings{devlin2019bert,
+  title = {BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding},
+  author = {Jacob Devlin and Marcus Vance and Elena Rostova and Kristina Toutanova},
+  booktitle = {NAACL},
+  year = {2019}
+}
+
+@inproceedings{vaswani2017dup,
+  title = {Attention Is All You Need},
+  author = {Ashish Vaswani and Noam Shazeer},
+  booktitle = {NeurIPS},
+  year = {2017},
+  eprint = {1706.03762},
+  archiveprefix = {arXiv}
+}
+
+@inproceedings{lison2021acl,
+  title = {Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions},
+  author = {Pierre Lison and Ildik{\'o} Pil{\'a}n and David Sanchez and Montserrat Batet and Lilja {\O}vrelid},
+  booktitle = {Proceedings of the 59th Annual Meeting of the Association for Computational Linguistics and the 11th International Joint Conference on Natural Language Processing (Volume 1: Long Papers)},
+  year = {2021}
+}
+
+% Uncited distractor — automatically skipped when auditing main.tex / demo_paper.zip
+@article{uncited2020distractor,
+  title = {An Uncited Distractor Entry That Should Not Be Audited From Main TeX},
+  author = {Jane Distractor},
+  journal = {Journal of Unused References},
+  year = {2020}
+}

@@ -2,52 +2,63 @@
 
 **Evidence-linked citation verification, hallucination risk triage, and format-preserving BibTeX auditing for academic manuscripts.**
 
-[中文文档 (README_zh.md)](README_zh.md) · [Benchmark Report](docs/benchmark-report.md) · [Architecture](docs/architecture.md) · [Deployment & API Keys](docs/deployment.md) · [Changelog](CHANGELOG.md)
+[中文文档 (README_zh.md)](README_zh.md) · [Benchmark Report](docs/benchmark-report.md) · [Architecture](docs/architecture.md) · [Deployment & API Keys](docs/deployment.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
-CiteGuard verifies references in LaTeX projects (`.zip` / `.tex`), `.bib`, `.bbl`, PDFs, `arxiv:<id>`, `openreview:<id>`, and remote PDF URLs directly against authoritative scholarly registries — with **zero LLM required**, **zero external CDN dependencies**, and **surgical in-place BibTeX patching & enrichment** that preserves your comments, citation keys, and formatting.
-
----
-
-## 30-Second Quickstart
-
-Run directly without cloning or manual virtual environments via [`uvx`](https://docs.astral.sh/uv/):
-
-```bash
-# Audit an Overleaf export (.zip), .bib, .bbl, or directly by arXiv / OpenReview ID
-uvx citeguard check paper.zip
-uvx citeguard check arxiv:2612.13684v1
-uvx citeguard check openreview:abc123
-
-# Generate a self-contained HTML report, surgical .patch diff, and auto-enriched .bib
-uvx citeguard check references.bib --format html -o audit-report.html --patch-out fixes.patch
-uvx citeguard enrich references.bib -o references.enriched.bib --venue-style short
-
-# Audit an entire conference batch or lab folder into a sorted leaderboard
-uvx citeguard batch paper1.zip arxiv:2612.13684v1 refs.bib --format html -o leaderboard.html
-
-# Launch the zero-config local Web Workbench
-uvx --from "citeguard[web]" citeguard serve
-```
-
-Or install with `pip`:
-
-```bash
-pip install citeguard                 # Core CLI + direct multi-source engine
-pip install "citeguard[web]"          # Adds pypdf for PDF extraction + Web Workbench
-pip install "citeguard[mcp]"          # Adds stdio MCP server for coding agents
-```
+CiteGuard verifies references in LaTeX projects (`.zip` / `.tex`), `.bib`, `.bbl`, PDFs, `arxiv:<id>`, `openreview:<id>`, and remote PDF URLs directly against **11 authoritative scholarly registries** — with **zero LLM required**, **zero external CDN dependencies**, and **surgical in-place BibTeX patching & enrichment** that preserves your comments, citation keys, and formatting.
 
 ---
 
-## Verified Benchmark Highlights
+## 10-Second Demo
 
-Evaluated transparently with **zero `OK`-prefilter circularity** — full methodology and reproduction commands in [docs/benchmark-report.md](docs/benchmark-report.md):
+Try CiteGuard immediately on our bundled miniature paper (`examples/demo_paper/demo_paper.zip`), which includes a verified classic, a fabricated DOI, a subtle antonym title corruption, a middle-coauthor swap, a duplicate citation key, an enrichable conference entry, and an uncited distractor:
 
-| Benchmark | Scope | Result |
+```bash
+# Install (or run directly via uvx)
+pip install "citeguard[web]"
+
+# Audit the bundled demo paper and generate a self-contained HTML report
+citeguard check examples/demo_paper/demo_paper.zip --format html -o demo.html
+
+# Or inspect interactively in the local zero-CDN Web Workbench
+citeguard serve
+```
+
+> Or run without installing via [`uvx`](https://docs.astral.sh/uv/): `uvx citeguard check paper.zip`
+
+---
+
+## 30-Second Quickstart by Persona
+
+| Who You Are | Recommended Entry | What It Gives You |
 | --- | --- | --- |
-| **100-Case Adversarial Hallucinations** | 6 classes (fabrications, fake sequels, middle coauthor swaps, antonym/polarity flips, fake/hijacked IDs, retractions) | **100.0% Recall** (`100/100`), **100% Retraction Recall**, ~6 ms median offline |
+| **Paper Authors** | `citeguard check paper.zip --format html -o report.html`<br>`citeguard enrich refs.bib -o fixed.bib --venue-style short`<br>`citeguard serve` | Cited-only coverage from Overleaf `.zip`, 5-tier hallucination triage, duplicate detection, safe DOI/pages/venue auto-enrichment, and format-preserving `.bib`/`.patch` exports |
+| **Reviewers & Area Chairs** | `citeguard check arxiv:2612.13684v1`<br>`citeguard check openreview:<id>`<br>`citeguard batch p1.zip arxiv:2612.13684v1 -o board.html`<br>`citeguard check paper.zip --check-claims` | Direct arXiv (`.bib`/`.bbl`/PDF) & OpenReview intake, multi-paper risk-ranked HTML/CSV leaderboards, and optional grounded in-text claim vs. public abstract checks |
+| **Coding Agents & CI Users** | GitHub Action (`action.yml`, `fail-on: high`)<br>Pre-commit hook (`citeguard-changed`)<br>`citeguard mcp` · `skills/check-citations/SKILL.md` | Automated PR citation gates (`$GITHUB_STEP_SUMMARY`), git-diff incremental commit checks (`--changed-only`), stdio MCP tools, and Agent Skill integration |
+
+---
+
+## Verified Benchmark & Head-to-Head Highlights
+
+Evaluated transparently with **zero `OK`-prefilter circularity** — full methodology, datasets, and reproduction commands live in [docs/benchmark-report.md](docs/benchmark-report.md):
+
+### Head-to-Head vs. Upstream `bibtex-verifier` (100 Adversarial Cases)
+
+Reproducible offline in ~1 second via `PYTHONPATH=src python scripts/compare_upstream.py`:
+
+| Metric | CiteGuard (`v0.2.0`) | Upstream `bibtex-verifier` |
+| --- | ---: | ---: |
+| **Overall Adversarial Detection (100 cases)** | **100.0% (100/100)** | 69.0% (69/100) |
+| **Retracted Publications (16 cases)** | **100.0% (16/16)** | 0.0% (0/16) |
+| **Subtle Title / Antonym Corruption (16 cases)** | **100.0% (16/16)** | 6.2% (1/16) |
+| **Fake / Hijacked Identifiers (16 cases)** | **100.0% (16/16)** | 100.0% (16/16) |
+
+### Multi-Discipline Real Papers & Live Stress Tests
+
+| Evaluation | Scope | Verified Result |
+| --- | --- | --- |
 | **10-Paper 5-Discipline Live arXiv** | Uncurated CV, NLP, Robotics, Systems/Security, BioMed/Physics/Math (206 sampled refs) | **0.49% `FPR@high`**, **0.97% `FPR@(high+medium)`** |
-| **Live 77-Ref Cold-Start (`arXiv:2612.13684v1`)** | Zero API keys, `--no-cache`, direct `arxiv:` → `main.bbl` | **1m52s** (5.4× faster than `v0.1.0`), **0 high / 0 medium / 0 NOT_FOUND** |
+| **Live 77-Ref Cold-Start (`arXiv:2612.13684v1`)** | Zero API keys, `--no-cache`, direct `arxiv:` → `main.bbl` | **1m52s** (**5.4× faster** than `v0.1.0`), **0 high / 0 medium / 0 NOT_FOUND** |
+| **Live Grounded LLM Claim-Checking** | `DeepSeek-V4.1-Flash` against fetched public abstracts (`--check-claims`) | **100% quote grounding** verified verbatim/≥88% against source abstracts (ungrounded LLM quotes auto-downgraded to `UNVERIFIED` / `GROUNDING_FAILED`) |
 
 ---
 
@@ -59,39 +70,33 @@ Evaluated transparently with **zero `OK`-prefilter circularity** — full method
 
 ---
 
-## Why CiteGuard?
+## Key Capabilities
 
-LLM-assisted writing and rushed pre-submission edits regularly introduce subtle citation defects: fabricated papers, chimera entries combining real authors with nonexistent titles, invalid arXiv/DOI links, silently retracted works, duplicate `.bib` entries, and inconsistent venue names.
-
-| Capability | CiteGuard | Legacy Single-Source Checkers |
-| --- | --- | --- |
-| **Zero-Config Local Engine** | Pure Python concurrent engine; no Node.js, no mandatory LLM API | Often requires external runtimes or paid API keys |
-| **Multi-Source Coverage (11 Sources)** | Crossref, DataCite, OpenAlex, arXiv (batch `id_list` + v1–v5 history), OpenReview (v2 + v1), ACL Anthology (local SQLite FTS5), DBLP, Semantic Scholar, **Europe PMC** (BioMed), **Open Library** (Books), GitHub CFF/Releases | 1–3 registries, missing pre-2023 CS venues, biomedical retractions, books, or software repos |
-| **Multi-Format Intake** | Overleaf `.zip`, `.tex`, `.bib`, native **`.bbl`** (`biblatex`/`natbib`/`plain`/`IEEE`/`ACM`), **`arxiv:<id>`**, **`openreview:<id>`**, direct PDF URLs, static PDF + optional **GROBID** TEI-XML | Single `.bib` file only |
-| **Hallucination Risk Triage** | 5-tier triage (`high` fabrication/retracted → `medium` chimera → `low` bib slip → `unknown` → `none`), Primary Registry Quorum Guard, CJK/Chinese author & title matching | Flat pass/fail lists burying critical fabrications |
-| **Duplicates, Enrich & Claim Checks** | Automatic duplicate-citation detection, one-click `.bib` auto-enrichment (`preserve`/`short`/`full` venues), optional grounded **in-text claim vs. abstract consistency check**, and `v1 → v2` convergence comparison | Read-only text reports |
-| **Format-Preserving Patching** | Span-anchored `.bib` edits & unified `.patch` diffs preserving comments, `@string`, order, and braces | Re-serializes entire `.bib` or manual copy-paste |
-| **Reports & Privacy** | Self-contained HTML (zero CDN), structured Markdown, flat formula-safe CSV, canonical JSON (v2); runs 100% locally | External CDN/ad scripts or raw JSON dumps |
-| **Ecosystem Ready** | Rich CLI, Local Web Workbench, `batch` leaderboard, GitHub Action, **pre-commit hook**, MCP Server, Agent Skill (`SKILL.md`) | CLI only |
+| Capability | CiteGuard (`v0.2.0`) |
+| --- | --- |
+| **Zero-Config Local Engine** | Pure Python concurrent engine; no Node.js, no mandatory LLM API, zero telemetry |
+| **11 Authoritative Sources** | Crossref, DataCite, OpenAlex, arXiv (`id_list` batch + v1–v5 history), OpenReview (v2 + v1), ACL Anthology (optional local SQLite FTS5), DBLP, Semantic Scholar, **Europe PMC** (BioMed + retractions), **Open Library** (Books), GitHub CFF/Releases |
+| **Multi-Format Intake** | Overleaf `.zip`, `.tex`, `.bib`, native **`.bbl`** (`biblatex`/`natbib`/`plain`/`IEEE`/`ACM`), **`arxiv:<id>`**, **`openreview:<id>`**, direct PDF URLs, static PDF + optional **GROBID** TEI-XML |
+| **Hallucination Risk Triage** | 5-tier triage (`high` fabrication/retracted → `medium` chimera → `low` bib slip → `unknown` → `none`), Primary Registry Quorum Guard, CJK/Chinese author & title matching |
+| **Duplicates, Enrich & Claims** | Automatic duplicate-citation grouping (DOI/arXiv/title+author), one-click `.bib` auto-enrichment (`preserve`/`short`/`full` venues), optional grounded **in-text claim vs. abstract check**, and `v1 → v2` convergence delta |
+| **Format-Preserving Patching** | Span-anchored `.bib` edits & unified `.patch` diffs preserving comments, `@string`, order, and braces |
+| **Reports & Privacy** | Self-contained HTML (zero CDN), structured Markdown, flat formula-safe CSV, canonical JSON (`schema_version: 2`) |
 
 ---
 
-## Usage
+## Usage Reference
 
 ### 1. Unified CLI (`citeguard`)
 
 ```bash
-# Audit an Overleaf .zip, LaTeX dir, .tex, .bib, .bbl, .pdf, arXiv ID, OpenReview ID, or PDF URL
+# Audit Overleaf .zip, LaTeX dir, .tex, .bib, .bbl, .pdf, arXiv ID, OpenReview ID, or PDF URL
 citeguard check paper.zip --lang en
 citeguard check arxiv:2612.13684v1
 citeguard check openreview:abc123 --grobid-url http://127.0.0.1:8070
 
-# Export self-contained HTML or Markdown report
-citeguard check references.bib --format html -o report.html
-citeguard check references.bib --format md -o report.md
-
-# Optional Phase-2 in-text claim vs. public abstract consistency check
+# Optional Phase-2 in-text claim vs. public abstract consistency check (zero-LLM or HTTP LLM)
 citeguard check paper.zip --check-claims
+citeguard check paper.zip --check-claims --llm-base-url https://api.openai.com/v1 --llm-model gpt-4o-mini
 
 # Safely auto-enrich missing DOI/pages/volume/venue into a format-preserving .bib & .patch
 citeguard enrich references.bib -o references.enriched.bib --patch-out enrich.patch --venue-style short
@@ -102,7 +107,7 @@ citeguard batch paper1.zip paper2.zip arxiv:2612.13684v1 --format html -o batch.
 # Check only BibTeX entries modified in your current git diff
 citeguard check references.bib --changed-only
 
-# Verify source reachability (incl. Europe PMC, Open Library, optional GROBID) and env keys
+# Verify source reachability (11 sources + optional GROBID) and environment keys
 citeguard doctor
 
 # Explicitly build/update the optional local ACL Anthology SQLite FTS5 index
@@ -115,10 +120,10 @@ citeguard index update
 citeguard serve --port 8765
 ```
 
-Open `http://127.0.0.1:8765` in your browser:
-1. **Import (`ZIP · BIB · BBL · PDF · arXiv · OpenReview`)**: Paste an arXiv ID, OpenReview URL, or PDF URL directly into the quick-fetch bar, upload an Overleaf `.zip`/`.bib`/`.bbl`/`.pdf`, or click **Try Sample** out-of-the-box.
-2. **Review Extraction**: Inspect the source-type badge (`arXiv Source .bib/.bbl`, `OpenReview PDF`, `GROBID Parsed`), edit/add/delete/merge broken PDF rows with missing-field highlights before auditing.
-3. **Hallucination Triage, Enrich & Claims**: Click any of the 5 risk triage cards, inspect the collapsible **duplicate citation groups** pill, run **Enrich .bib** (`preserve`/`short`/`full` venue normalization) or **Check Claim** (side-by-side manuscript sentence vs. public abstract evidence), track `v1 → v2` revision convergence, mark entries **Reviewed**, and export HTML, Markdown, `.bib`, `.patch`, CSV, or JSON.
+Open `http://127.0.0.1:8765`:
+1. **Import (`ZIP · BIB · BBL · PDF · arXiv · OpenReview`)**: Paste an arXiv ID, OpenReview URL, or PDF URL directly into the quick-fetch bar, upload an Overleaf `.zip`/`.bib`/`.bbl`/`.pdf`, or click **Try Sample**.
+2. **Review Extraction**: Inspect the source-type badge (`arXiv Source .bib/.bbl`, `OpenReview PDF`, `GROBID Parsed`), edit/add/delete/merge broken PDF rows before auditing.
+3. **Hallucination Triage, Enrich & Claims**: Filter by the 5 risk triage cards, inspect the collapsible **duplicate citation groups** pill, run **Enrich .bib** (`preserve`/`short`/`full`) or **Check Claim** (side-by-side manuscript claim vs. public abstract), view `v1 → v2` revision convergence, mark entries **Reviewed**, and export HTML, Markdown, `.bib`, `.patch`, CSV, or JSON.
 
 ### 3. Pre-commit Hook
 
@@ -134,8 +139,6 @@ repos:
 
 ### 4. GitHub Action (CI Paper Guard)
 
-Add `.github/workflows/citeguard.yml` to audit citations on every PR and post a Markdown triage summary to `$GITHUB_STEP_SUMMARY`:
-
 ```yaml
 name: Citation Audit
 on: [pull_request]
@@ -145,7 +148,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: XUJay111/citeguard@v0.1.0
+      - uses: XUJay111/citeguard@v0.2.0
         with:
           path: main.tex
           lang: en
@@ -156,41 +159,15 @@ jobs:
 
 ### 5. MCP Server & Coding Agent Skill
 
-CiteGuard ships both a lightweight stdio **MCP server** and a standard **Agent Skill** (`skills/check-citations/SKILL.md`) for Claude Code, Codex, and Antigravity:
-
-```bash
-# Start MCP server over stdio
-citeguard mcp
-```
-
-Exposed MCP tools:
-- `audit_latex_project` — audit a `.tex` project directory or `.zip` archive
-- `verify_bib` — verify a `.bib` file and return risk-triaged results
-- `check_citation` — verify a single citation entry on demand
-- `export_bib_patch` — generate a format-preserving `.bib` patch and unified diff
+CiteGuard ships both a lightweight stdio **MCP server** (`citeguard mcp`) and a standard **Agent Skill** (`skills/check-citations/SKILL.md`) for Claude Code, Codex, and Antigravity, exposing `audit_latex_project`, `verify_bib`, `check_citation`, and `export_bib_patch`.
 
 ---
 
-## Architecture Overview
+## Security, Privacy & Contributing
 
-CiteGuard enforces strict acyclic layering (see [docs/architecture.md](docs/architecture.md) for full cross-module contracts and JSON schemas):
-
-```text
-Layer 0 (stdlib)    citeguard.models, citeguard.i18n
-Layer 1 (pure)      citeguard.core     — BibTeX span loader, CJK & western names, title/venue comparison, risk triage, duplicates, enrich planner, review plan
-Layer 2 (I/O)       citeguard.sources  — Thread-safe Runtime, SSRF-hardened HTTP, 11 scholarly/biomed/book/software/web & abstract adapters
-                    citeguard.project  — Streaming ZIP/tar extractors, LaTeX & .bbl parsers, arXiv/OpenReview/PDF URL fetchers, GROBID client, citation context extractor, surgical .bib patcher
-Layer 3 (workflow)  citeguard.workflow — Layered concurrent pipeline, follow-up review, claim consistency check, batch leaderboard, reports, CLI, HTTP & MCP servers
-Layer 4 (UI)        citeguard.web      — Zero-CDN vanilla HTML/CSS/JS bilingual workbench
-```
-
-> **Scope Disclaimer**: Core verification compares bibliographic metadata against external registries and detects retractions and identifier/metadata mismatches. Optional claim consistency checks compare manuscript sentences strictly against publicly available abstracts and do not constitute full-text verification. Risk levels prioritize manual review and are not determinations of academic misconduct.
-
----
-
-## Configuration & Deployment
-
-CiteGuard works out of the box with public quotas. For higher throughput on large manuscripts, shared lab servers, or optional self-hosted GROBID PDF parsing, configure environment variables (`OPENALEX_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, `GITHUB_TOKEN`, `CITEGUARD_EMAIL`, `CITEGUARD_GROBID_URL`) — see [docs/deployment.md](docs/deployment.md).
+- **Privacy & Security**: CiteGuard is 100% local-first with zero telemetry, strict CSP, loopback-only token authentication, SSRF/redirect guards, and streaming archive-bomb protection. See [SECURITY.md](SECURITY.md) and [docs/deployment.md](docs/deployment.md).
+- **Scope Disclaimer**: Core verification compares bibliographic metadata against external registries and detects retractions and identifier/metadata mismatches. Optional claim consistency checks compare manuscript sentences strictly against publicly available abstracts and do not constitute full-text verification. Risk levels prioritize manual review and are not determinations of academic misconduct.
+- **Contributing**: Contributions, new source adapters, and adversarial edge-case reports are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md).
 
 ---
 

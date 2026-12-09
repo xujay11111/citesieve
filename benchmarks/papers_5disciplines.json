@@ -1,0 +1,12 @@
+[
+  {"arxiv_id": "2612.13700v1", "discipline": "cv_multimodal"},
+  {"arxiv_id": "2612.13701v1", "discipline": "cv_multimodal"},
+  {"arxiv_id": "2612.13673v1", "discipline": "nlp_llm"},
+  {"arxiv_id": "2612.13684v1", "discipline": "nlp_llm"},
+  {"arxiv_id": "2612.13621v1", "discipline": "robotics_embodied"},
+  {"arxiv_id": "2612.13645v1", "discipline": "robotics_embodied"},
+  {"arxiv_id": "2612.13614v1", "discipline": "systems_security"},
+  {"arxiv_id": "2612.13651v1", "discipline": "systems_security"},
+  {"arxiv_id": "2612.13594v1", "discipline": "biomed_phys_math"},
+  {"arxiv_id": "2612.13658v1", "discipline": "biomed_phys_math"}
+]

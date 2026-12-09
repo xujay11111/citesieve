@@ -17,7 +17,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from citeguard import sources
+from citeguard import __version__, sources
 from citeguard.i18n import normalize_lang
 from citeguard.project.intake import _check_provider_url
 
@@ -205,6 +205,8 @@ def _llm_claim_check(
         '"rationale":"1-2 concise sentences"}. '
         "Never fabricate quotes; abstract_quote MUST be copied verbatim from the provided abstract."
     )
+    if lang == "zh":
+        system_prompt += " Write the rationale in Simplified Chinese (简体中文)."
     body = {
         "model": model,
         "temperature": 0,
@@ -224,7 +226,10 @@ def _llm_claim_check(
             },
         ],
     }
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": f"CiteGuard/{__version__}",
+    }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 

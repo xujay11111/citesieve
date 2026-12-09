@@ -641,3 +641,214 @@ def test_cli_batch_enrich_and_precommit_hooks_yaml(tmp_path: Path) -> None:
     # Verify make_report includes duplicates list even when 0 duplicates
     rep = make_report([], [], [], complete=True, cache_hits=0, filename="empty.bib")
     assert rep["duplicates"] == []
+
+
+def test_public_readiness_llm_ux_demo_zip_and_templates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify live LLM UX fixes, demo_paper.zip showcase, 5-discipline replay, and GitHub templates."""
+    import base64
+    from collections import Counter
+
+    from citeguard import __version__
+    from citeguard.core.duplicates import find_duplicate_entries
+    from citeguard.project.intake import preview_input
+    from citeguard.workflow.server import investigate_reference
+
+    # 1. _llm_claim_check() zh prompt explicitly requests Simplified Chinese & sends User-Agent
+    captured_reqs: list[Any] = []
+
+    class _FakeLLMResp:
+        def __init__(self, content: str) -> None:
+            self._content = content
+
+        def __enter__(self) -> _FakeLLMResp:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def read(self, _n: int = -1) -> bytes:
+            return json.dumps(
+                {"choices": [{"message": {"content": self._content}}]}
+            ).encode("utf-8")
+
+    def _capture_open(req: Any, **_kw: Any) -> _FakeLLMResp:
+        captured_reqs.append(req)
+        return _FakeLLMResp(
+            json.dumps(
+                {
+                    "verdict": "SUPPORTED",
+                    "claim_quote": "boosts throughput",
+                    "abstract_quote": "improves throughput by 2.4x over existing LLM serving engines",
+                    "rationale": "摘要明确支持该性能提升结论。",
+                },
+                ensure_ascii=False,
+            )
+        )
+
+    abs_txt = "Our serving system vLLM improves throughput by 2.4x over existing LLM serving engines."
+    res_list = [
+        {
+            "key": "kwon2023",
+            "status": "OK",
+            "bib_title": "vLLM",
+            "hallucination_risk": {"level": "none", "reasons": []},
+            "api_data": {"title": "vLLM", "extra": {"abstract": abs_txt}},
+        }
+    ]
+    ctx_map = {
+        "kwon2023": [
+            {
+                "key": "kwon2023",
+                "file": "main.tex",
+                "line": 5,
+                "section": "Intro",
+                "sentence": "vLLM boosts throughput by 2.4x.",
+                "context": "vLLM boosts throughput by 2.4x.",
+            }
+        ]
+    }
+    with (
+        patch.object(
+            sources,
+            "fetch_abstract_for_result",
+            return_value={"abstract": abs_txt, "source": "arxiv", "url": "", "available": True},
+        ),
+        patch("urllib.request.OpenerDirector.open", side_effect=_capture_open),
+    ):
+        zh_claims = check_claims(
+            ctx_map,
+            res_list,
+            provider={"base_url": "http://10.1.2.3:8000/v1", "model": "deepseek-v4.1-flash"},
+            allow_private_provider=True,
+            lang="zh",
+        )
+    assert zh_claims["items"][0]["verdict"] == "SUPPORTED"
+    assert len(captured_reqs) == 1
+    sent_body = json.loads(captured_reqs[0].data.decode("utf-8"))
+    assert "Simplified Chinese (简体中文)" in sent_body["messages"][0]["content"]
+    assert captured_reqs[0].get_header("User-agent") == f"CiteGuard/{__version__}"
+
+    # 2. CLI --allow-private-provider + CITEGUARD_LLM_API_KEY env fallback pass cleanly to check_claims
+    demo_dir = Path(__file__).resolve().parents[2] / "examples" / "demo_paper"
+    demo_zip = demo_dir / "demo_paper.zip"
+    assert demo_zip.is_file()
+    monkeypatch.setenv("CITEGUARD_LLM_API_KEY", "test-ephemeral-token")
+    seen_claim_kwargs: dict[str, Any] = {}
+
+    def _fake_cli_claims(contexts: Any, results: Any, **kw: Any) -> dict[str, Any]:
+        seen_claim_kwargs.update(kw)
+        return {"mode": "llm", "disclaimer": "", "checked_count": 0, "verdict_counts": {}, "items": []}
+
+    def _fake_verify_ok(ents: list[dict[str, Any]], **_kw: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "key": e["ID"],
+                "status": "OK",
+                "bib_title": e.get("title", ""),
+                "hallucination_risk": {"level": "none", "reasons": []},
+                "issues": [],
+                "issue_details": [],
+                "checks": {"title": {"state": "matched"}},
+            }
+            for e in ents
+        ]
+
+    with (
+        patch("citeguard.workflow.cli.verify_entries", side_effect=_fake_verify_ok),
+        patch("citeguard.workflow.cli.check_claims", side_effect=_fake_cli_claims),
+    ):
+        rc = cli_main(
+            [
+                "check",
+                str(demo_zip),
+                "--no-cache",
+                "--no-followup",
+                "--check-claims",
+                "--llm-base-url",
+                "http://10.1.2.3:8000/v1",
+                "--llm-model",
+                "deepseek-v4.1-flash",
+                "--allow-private-provider",
+                "--fail-on",
+                "none",
+            ]
+        )
+    assert rc == 0
+    assert seen_claim_kwargs["allow_private_provider"] is True
+    assert seen_claim_kwargs["provider"]["api_key"] == "test-ephemeral-token"
+
+    # 3. /api/assist/investigate treats provider without explicit 'enabled' as enabled by default
+    inv_reqs: list[Any] = []
+
+    def _capture_inv_open(req: Any, **_kw: Any) -> _FakeLLMResp:
+        inv_reqs.append(req)
+        return _FakeLLMResp(json.dumps({"summary": "LLM summary", "next_steps": ["Check DOI"]}))
+
+    with patch("urllib.request.OpenerDirector.open", side_effect=_capture_inv_open):
+        inv_on = investigate_reference(
+            {
+                "key": "k1",
+                "entry": {"ID": "k1", "title": "Paper"},
+                "result": {"key": "k1", "status": "NOT_FOUND"},
+                "provider": {"base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5"},
+            }
+        )
+        inv_off = investigate_reference(
+            {
+                "key": "k1",
+                "entry": {"ID": "k1", "title": "Paper"},
+                "result": {"key": "k1", "status": "NOT_FOUND"},
+                "provider": {"enabled": False, "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5"},
+            }
+        )
+    assert inv_on["mode"] == "llm"
+    assert inv_off["mode"] == "deterministic"
+    assert len(inv_reqs) == 1
+    assert inv_reqs[0].get_header("User-agent") == f"CiteGuard/{__version__}"
+
+    # 4. examples/demo_paper/demo_paper.zip preview, cited-only filtering & duplicate detection
+    prev = preview_input(
+        {
+            "filename": "demo_paper.zip",
+            "content_base64": base64.b64encode(demo_zip.read_bytes()).decode("ascii"),
+        }
+    )
+    entry_ids = [e["ID"] for e in prev["entries"]]
+    assert len(entry_ids) == 7
+    assert "uncited2020distractor" not in entry_ids
+    assert set(prev["citation_contexts"]) == set(entry_ids)
+    dups = find_duplicate_entries(prev["entries"], lang="en")
+    assert len(dups) == 1
+    assert set(dups[0]["keys"]) == {"vaswani2017attention", "vaswani2017dup"}
+
+    # 5. Committed 5-discipline papers manifest, 50-case replay snapshot & GitHub templates
+    repo_root = Path(__file__).resolve().parents[2]
+    papers_manifest = json.loads(
+        (repo_root / "benchmarks" / "papers_5disciplines.json").read_text(encoding="utf-8")
+    )
+    assert len(papers_manifest) == 10
+    assert len({p["discipline"] for p in papers_manifest}) == 5
+
+    replay_rows = [
+        json.loads(line)
+        for line in (repo_root / "benchmarks" / "real_public_replay.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(replay_rows) == 50
+    assert Counter(r["discipline"] for r in replay_rows) == {
+        "cv_multimodal": 10,
+        "nlp_llm": 10,
+        "robotics_embodied": 10,
+        "systems_security": 10,
+        "biomed_phys_math": 10,
+    }
+    assert all("source_trace" in r and "api_errors" in r for r in replay_rows)
+
+    for rel in (
+        ".github/ISSUE_TEMPLATE/bug_report.md",
+        ".github/ISSUE_TEMPLATE/citation_edge_case.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+    ):
+        assert (repo_root / rel).is_file(), f"Missing community template: {rel}"

@@ -131,6 +131,7 @@ def _load_cli_input(
     *,
     main: str = "",
     grobid_url: str = "",
+    allow_private_provider: bool = False,
 ) -> dict[str, Any]:
     """Load any supported input (arxiv:<id>, openreview:<id>, PDF URL, .zip, .tex, dir, .bib, .bbl, .pdf, .txt)."""
     raw_arg = str(input_arg).strip()
@@ -221,13 +222,20 @@ def _load_cli_input(
             "filename": input_path.name,
             "content_base64": b64,
             "main_tex": main,
+            "allow_private_provider": allow_private_provider,
         }
         if grobid_url:
             prev_payload["grobid_url"] = grobid_url
         prev = preview_input(prev_payload)
     else:
         text = input_path.read_text(encoding="utf-8", errors="replace")
-        prev = preview_input({"filename": input_path.name, "content": text})
+        prev = preview_input(
+            {
+                "filename": input_path.name,
+                "content": text,
+                "allow_private_provider": allow_private_provider,
+            }
+        )
 
     return {
         "filename": input_path.name,
@@ -294,7 +302,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     try:
         with sources.use_runtime(rt):
-            loaded = _load_cli_input(args.path, main=args.main or "", grobid_url=grobid_url)
+            loaded = _load_cli_input(
+                args.path,
+                main=args.main or "",
+                grobid_url=grobid_url,
+                allow_private_provider=bool(getattr(args, "allow_private_provider", False)),
+            )
     except (OSError, ValueError, RuntimeError, sources.ApiRequestError, sources.SourceNotFound) as exc:
         err_console.print(f"[red]Error:[/red] {rich_escape(str(exc))}")
         return 2
@@ -457,7 +470,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
             provider = {
                 "base_url": args.llm_base_url,
                 "model": args.llm_model,
-                "api_key": getattr(args, "llm_api_key", "") or os.environ.get("OPENAI_API_KEY", ""),
+                "api_key": (
+                    getattr(args, "llm_api_key", "")
+                    or os.environ.get("CITEGUARD_LLM_API_KEY")
+                    or os.environ.get("OPENAI_API_KEY", "")
+                ),
             }
         with sources.use_runtime(rt):
             claim_checks = check_claims(
@@ -808,7 +825,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_check.add_argument("--llm-base-url", default="", help="Optional OpenAI-compatible base URL for claim checks")
     p_check.add_argument("--llm-model", default="", help="Optional LLM model name for claim checks")
-    p_check.add_argument("--llm-api-key", default="", help="Optional LLM API key (defaults to OPENAI_API_KEY)")
+    p_check.add_argument(
+        "--llm-api-key",
+        default="",
+        help="Optional LLM API key (defaults to CITEGUARD_LLM_API_KEY or OPENAI_API_KEY)",
+    )
     p_check.add_argument(
         "--allow-private-provider",
         action="store_true",

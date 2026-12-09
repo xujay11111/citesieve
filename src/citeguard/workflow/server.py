@@ -182,7 +182,12 @@ def investigate_reference(
 
     base = _deterministic_investigation(key, entry, result, lang=lang)
     provider = payload.get("provider")
-    if not (isinstance(provider, dict) and provider.get("enabled") and provider.get("base_url") and provider.get("model")):
+    if not (
+        isinstance(provider, dict)
+        and provider.get("enabled", True) is not False
+        and provider.get("base_url")
+        and provider.get("model")
+    ):
         return base
 
     base_url = str(provider.get("base_url") or "").strip().rstrip("/")
@@ -220,7 +225,10 @@ def investigate_reference(
             },
         ],
     }
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": f"CiteGuard/{__version__}",
+    }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
