@@ -1,0 +1,287 @@
+"""Unit and adversarial regression tests for citeguard.core.compare."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from citeguard.core.compare import (
+    canonical_venue_match,
+    compare_entry,
+    extract_arxiv_id,
+    github_repository,
+    is_pdf_glued_title,
+    normalize_doi,
+    normalize_title,
+    normalize_venue,
+    title_word_difference,
+)
+from citeguard.models import CHECK_STATES
+
+
+def test_normalize_title_strips_thousands_commas_before_punctuation() -> None:
+    assert normalize_title("Training on 1,000 GPUs") == "training on 1000 gpus"
+    assert normalize_title("Training on 1000 GPUs") == "training on 1000 gpus"
+    assert normalize_title("Scaling to 1,000,000 Tokens") == "scaling to 1000000 tokens"
+    assert normalize_title("A, B, and 1,000x Speedup") == "a b and 1000x speedup"
+
+    entry = {
+        "ID": "scale2024",
+        "ENTRYTYPE": "inproceedings",
+        "title": "Training Vision Models on 1,000 GPUs",
+        "author": "Alice Smith",
+        "year": "2024",
+        "booktitle": "NeurIPS",
+    }
+    api_data = {
+        "title": "Training Vision Models on 1000 GPUs",
+        "authors": ["Alice Smith"],
+        "year": "2024",
+        "venue": "Advances in Neural Information Processing Systems",
+    }
+    res = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=100, lang="en")
+    assert res["status"] == "OK"
+    assert res["checks"]["title"]["state"] == "matched"
+    assert res["checks"]["venue"]["state"] == "matched"
+
+
+def test_title_word_difference_detects_negations_and_model_versions() -> None:
+    kind, words = title_word_difference(
+        normalize_title("Attention Is All You Need"),
+        normalize_title("Attention Is Not All You Need"),
+    )
+    assert kind == "critical"
+    assert "not" in words
+
+    kind2, words2 = title_word_difference(
+        normalize_title("GPT-4 Technical Report"),
+        normalize_title("GPT-3 Technical Report"),
+    )
+    assert kind2 == "critical"
+    assert any(w in {"4", "3"} for w in words2)
+
+
+def test_is_pdf_glued_title() -> None:
+    assert is_pdf_glued_title("Compositional3dassetscreationusing diffusion models") is True
+    assert is_pdf_glued_title("Deepresiduallearningforvisualrecognition") is True
+    assert is_pdf_glued_title("Deep Residual Learning for Image Recognition") is False
+    # Ignore URLs and DOIs
+    assert is_pdf_glued_title("Dataset at https://github.com/superlongorganization/superlongrepositoryname") is False
+    assert is_pdf_glued_title("Record 10.1000/verylongunbrokendoisuffixidentifier123456") is False
+    # Ignore CJK titles with no spaces
+    assert is_pdf_glued_title("基于深度残差网络的大规模多模态表征学习与推理方法研究") is False
+
+
+def test_identifiers_helpers() -> None:
+    assert normalize_doi("https://doi.org/10.48550/arXiv.1706.03762") == "10.48550/arXiv.1706.03762"
+    assert normalize_doi("doi:10.1145/12345.67890") == "10.1145/12345.67890"
+    assert extract_arxiv_id("https://arxiv.org/pdf/2301.12345v2.pdf") == "2301.12345v2"
+    assert extract_arxiv_id("10.48550/arXiv.1706.03762") == "1706.03762"
+    assert extract_arxiv_id({"eprint": "2401.00001", "archiveprefix": "arXiv"}) == "2401.00001"
+    assert extract_arxiv_id({"journal": "arXiv preprint arXiv:1706.03762"}) == "1706.03762"
+    assert github_repository("https://github.com/bulletphysics/bullet3.git") == "bulletphysics/bullet3"
+    assert github_repository("https://github.com/bulletphysics/bullet3/issues/1") == ""
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "expected"),
+    [
+        ("NeurIPS", "Advances in Neural Information Processing Systems", True),
+        ("NIPS", "Advances in Neural Information Processing Systems", True),
+        ("NeurIPS 2023", "Thirty-seventh Conference on Neural Information Processing Systems", True),
+        ("ICLR", "International Conference on Learning Representations", True),
+        ("ICML", "Proceedings of the International Conference on Machine Learning", True),
+        ("CVPR", "2023 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)", True),
+        ("ICCV", "IEEE/CVF International Conference on Computer Vision", True),
+        ("ECCV", "European Conference on Computer Vision", True),
+        ("ACL", "Proceedings of the 61st Annual Meeting of the Association for Computational Linguistics", True),
+        ("EMNLP", "Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing", True),
+        ("EMNLP", "Findings of the Association for Computational Linguistics: EMNLP 2023", True),
+        ("NAACL", "North American Chapter of the Association for Computational Linguistics", True),
+        ("EACL", "European Chapter of the Association for Computational Linguistics", True),
+        ("TACL", "Transactions of the Association for Computational Linguistics", True),
+        ("AAAI", "Proceedings of the AAAI Conference on Artificial Intelligence", True),
+        ("IJCAI", "International Joint Conference on Artificial Intelligence", True),
+        ("SIGGRAPH", "ACM Transactions on Graphics", True),
+        ("RSS", "Robotics: Science and Systems", True),
+        ("ICRA", "IEEE International Conference on Robotics and Automation", True),
+        ("IROS", "IEEE/RSJ International Conference on Intelligent Robots and Systems", True),
+        ("CoRL", "Conference on Robot Learning", True),
+        ("KDD", "ACM SIGKDD International Conference on Knowledge Discovery and Data Mining", True),
+        ("WWW", "Proceedings of the ACM Web Conference 2024", True),
+        ("SIGIR", "ACM SIGIR Conference on Research and Development in Information Retrieval", True),
+        ("CHI", "CHI Conference on Human Factors in Computing Systems", True),
+        ("OSDI", "USENIX Symposium on Operating Systems Design and Implementation", True),
+        ("SOSP", "ACM Symposium on Operating Systems Principles", True),
+        ("NSDI", "USENIX Symposium on Networked Systems Design and Implementation", True),
+        ("TPAMI", "IEEE Transactions on Pattern Analysis and Machine Intelligence", True),
+        ("JMLR", "Journal of Machine Learning Research", True),
+        ("PNAS", "Proceedings of the National Academy of Sciences of the United States of America", True),
+        ("Nature", "Nature", True),
+        ("Science", "Science", True),
+        # Non-matching venues MUST return False
+        ("NeurIPS", "ICLR", False),
+        ("ACL", "TACL", False),
+        ("ACL", "Findings of the Association for Computational Linguistics: EMNLP 2023", False),
+        ("Nature", "Nature Machine Intelligence", False),
+        ("Science", "Science Advances", False),
+    ],
+)
+def test_canonical_venue_match(left: str, right: str, expected: bool) -> None:
+    assert normalize_venue(left)
+    assert canonical_venue_match(left, right) is expected
+
+
+def test_compare_entry_formats_similarity_to_one_decimal_place() -> None:
+    entry = {
+        "ID": "sim1",
+        "ENTRYTYPE": "article",
+        "title": "Deep Residual Learning for Visual Recognition",
+        "author": "Kaiming He",
+        "year": "2016",
+    }
+    api_data = {
+        "title": "Deep Residual Learning for Image Recognition",
+        "authors": ["Kaiming He"],
+        "year": "2016",
+    }
+    res = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=91, lang="en")
+    msg = res["issues"][0]
+    # Must contain a 1-decimal percentage (e.g. 90.9%) and NEVER a raw float like 90.9090909%
+    assert re.search(r"\b\d{1,3}\.\d%", msg)
+    assert not re.search(r"\d\.\d{2,}%", msg)
+
+
+def test_compare_entry_retracted_emits_error_and_flag() -> None:
+    entry = {
+        "ID": "ret2020",
+        "ENTRYTYPE": "article",
+        "title": "Retracted Study on Example Phenomenon",
+        "author": "Alice Smith",
+        "year": "2020",
+        "doi": "10.1000/retracted",
+    }
+    api_data = {
+        "title": "Retracted Study on Example Phenomenon",
+        "authors": ["Alice Smith"],
+        "year": "2020",
+        "doi": "10.1000/retracted",
+        "retracted": True,
+        "retraction_notice": "Retraction Watch / Crossref update-to",
+    }
+    res = compare_entry(entry, api_data=api_data, source="crossref", match_score=100, lang="en")
+    assert res["retracted"] is True
+    assert res["status"] == "ERROR"
+    assert any(item["code"] == "RETRACTED" and item["severity"] == "error" for item in res["issue_details"])
+
+
+def test_compare_entry_annotates_benign_preprint_year_drift() -> None:
+    entry = {
+        "ID": "vaswani2017",
+        "ENTRYTYPE": "inproceedings",
+        "title": "Attention Is All You Need",
+        "author": "Ashish Vaswani and Noam Shazeer",
+        "booktitle": "NeurIPS",
+        "year": "2018",
+    }
+    api_data = {
+        "title": "Attention Is All You Need",
+        "authors": ["Ashish Vaswani", "Noam Shazeer"],
+        "year": "2017",
+        "venue": "arXiv",
+        "arxiv_id": "1706.03762",
+    }
+    res = compare_entry(entry, api_data=api_data, source="arxiv_title", match_score=100, lang="en")
+    assert res["checks"]["year"]["state"] == "needs_review"
+    assert res["checks"]["year"]["benign_preprint_year_drift"] is True
+    year_issue = next(i for i in res["issue_details"] if i["code"] == "YEAR_DIFFERENCE")
+    assert year_issue["benign_preprint_year_drift"] is True
+
+
+def test_compare_entry_thesis_types_verify_authors_and_valid_check_states() -> None:
+    for kind in ("phdthesis", "mastersthesis", "thesis"):
+        entry = {
+            "ID": f"t_{kind}",
+            "ENTRYTYPE": kind,
+            "title": "Advances in Formal Verification",
+            "author": "Alice Fake",
+            "year": "2022",
+        }
+        api_data = {
+            "title": "Advances in Formal Verification",
+            "authors": ["Bob Real"],
+            "year": "2022",
+        }
+        res = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=100, lang="zh")
+        assert res["checks"]["authors"]["state"] == "mismatch"
+        assert any(i["code"] == "AUTHOR_MISMATCH" for i in res["issue_details"])
+        for check in res["checks"].values():
+            assert check["state"] in CHECK_STATES
+
+
+def test_compare_entry_not_found_unverified_and_pdf_glued_extraction() -> None:
+    entry = {
+        "ID": "glued",
+        "ENTRYTYPE": "article",
+        "title": "Compositional3dassetscreationusing diffusion",
+        "author": "Alice Smith",
+        "year": "2024",
+    }
+    nf = compare_entry(entry, api_data=None, source=None, match_score=0, lang="en")
+    assert nf["status"] == "NOT_FOUND"
+    codes = {i["code"] for i in nf["issue_details"]}
+    assert {"SOURCE_NOT_FOUND", "PDF_GLUED_EXTRACTION"} <= codes
+
+    unv = compare_entry(
+        entry,
+        api_data=None,
+        source=None,
+        match_score=0,
+        api_errors=["crossref: timeout"],
+        lang="zh",
+    )
+    assert unv["status"] == "UNVERIFIED"
+    assert any(i["code"] == "SOURCE_UNAVAILABLE" for i in unv["issue_details"])
+
+
+def test_compare_entry_book_editors_doi_mismatch_and_software_version() -> None:
+    book = {
+        "ID": "book2023",
+        "ENTRYTYPE": "book",
+        "title": "Handbook of Citation Auditing",
+        "editor": "Alice Smith",
+        "year": "2023",
+        "doi": "10.1000/wrong",
+    }
+    api_data = {
+        "title": "Handbook of Citation Auditing",
+        "authors": [],
+        "editors": ["Alice Smith"],
+        "year": "2023",
+        "doi": "10.1000/right",
+    }
+    res = compare_entry(book, api_data=api_data, source="crossref", match_score=100, lang="en")
+    assert res["checks"]["authors"]["state"] == "not_provided"
+    assert res["checks"]["editors"]["state"] == "matched"
+    assert res["checks"]["identifier"]["state"] == "mismatch"
+    assert any(i["code"] == "DOI_MISMATCH" for i in res["issue_details"])
+
+    sw = {
+        "ID": "pkg1",
+        "ENTRYTYPE": "software",
+        "title": "CiteGuard",
+        "author": "{CiteGuard Team}",
+        "year": "2026",
+        "version": "1.0.0",
+    }
+    sw_api = {
+        "source": "github_citation",
+        "title": "CiteGuard",
+        "authors": ["CiteGuard Team"],
+        "year": "2026",
+        "software_version": "v2.0.0",
+    }
+    sw_res = compare_entry(sw, api_data=sw_api, source="github_citation", match_score=100, lang="en")
+    assert sw_res["checks"]["software_version"]["state"] == "needs_review"
+    assert any(i["code"] == "SOFTWARE_VERSION_MISMATCH" for i in sw_res["issue_details"])

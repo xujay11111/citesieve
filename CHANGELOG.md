@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to CiteGuard are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-09
+
+Initial standalone open-source release of **CiteGuard**, re-architected from `bibtex-verifier` (`Altman-conquer/bibtex-verifier` commits `5b4961e` and `32df9cf`) into a zero-config, pure-Python, bilingual academic citation auditing suite.
+
+### Architecture & Engine
+- **Pure-Python Layered Architecture**: Strict acyclic layering across `models`, `i18n`, `core`, `sources`, `project`, `workflow`, and `web`. Removed the heavy Node.js / Pi RPC subprocess runtime so verification runs locally in pure Python with zero external runtime setup.
+- **Tiered Concurrent Multi-Source Pipeline**: Replaced serial 8-source waterfalls with concurrent Tier 1 (`Crossref`, `OpenAlex`, `arXiv`, `OpenReview v2+v1`) + Tier 2 fallback (`DataCite`, local `ACL Anthology` SQLite FTS5, `DBLP`, `Semantic Scholar`) via `contextvars`-propagated `run_in_context`.
+- **Canonical Venue Abbreviation Matching**: Added comprehensive CS/ML/NLP/CV/Robotics/Systems venue mapping (`NeurIPS`/`NIPS`, `ICLR`, `ICML`, `CVPR`, `ACL`, `EMNLP`, `AAAI`, etc.) for accurate early-stopping and fewer false `VENUE_DIFFERENCE` warnings.
+- **Surgical Span-Based `.bib` Patcher**: Added `build_bib_patch` / `apply_bib_patch` to edit `.bib` files in place while preserving original comments, `@string` macros, entry order, indentation, and delimiter styles, plus standard unified `.patch` diffs.
+- **Edition Patch Preservation**: `version_patch` now retains and backfills valid `journal` / `booktitle` and canonical `ENTRYTYPE` (`article`, `inproceedings`, `software`, `misc`) instead of blanking edition fields and downgrading to `@misc`.
+
+### Hallucination Risk Triage & Accuracy Fixes
+- **Retraction Detection**: Extracts retraction flags from Crossref (`update-to` / `relation`) and OpenAlex (`is_retracted`), surfacing `RETRACTED` entries at `high` hallucination risk.
+- **Triage Precision Fixes**:
+  - Removed overly broad keyword heuristics that misclassified academic papers without `journal` as non-paper resources; restricted downgrades to explicit `@software`/`@online`/`@webpage`/`@manual` or non-paper domains (`github.com`, `huggingface.co`, `docs.*`, `/blog/`).
+  - Detect glued-word PDF extraction artifacts (`>= 22`-char unbroken runs) and classify them cleanly as `unknown` rather than false `high`.
+  - Fixed `AUTHOR_MISMATCH` escalation so chimera entries remain `medium` even when `title.state == "needs_review"`.
+  - Exempted accessible GitHub repository title fallbacks (`github_repository_title`) from false `medium` escalation.
+  - Included `NOT_FOUND` and `UNVERIFIED` entries in `build_review_plan` sorted by risk priority.
+- **Comparison & Name Normalization Fixes**:
+  - Strip thousands-separator commas inside numbers (`1,000` ↔ `1000`) before punctuation stripping.
+  - Added `Jr.`/`Sr.`/`II`/`III` suffix handling, compound surname recovery (`van`, `de la`, `Van Gool`), collective author protection (`{OpenAI}`), and East Asian 2-token order-swap detection (`Wei Li` ↔ `Li Wei` reported as `AUTHOR_ORDER_VARIANT` `needs_review`).
+  - Formatted all user-facing similarity percentages cleanly to 1 decimal place (`93.3%`, eliminating raw 16-digit floats).
+  - Annotated benign `±1` year preprint-vs-published drift cleanly.
+  - Fixed OpenReview coverage to query both API v2 and API v1 (covering pre-2023 classics) and handled Crossref `"author": null` safely.
+
+### Security & Stability Hardening
+- **Environment Credential Fallback & Host Isolation**: Fixed `Runtime.credential_for(host)` so empty runtime strings properly fall back to `OPENALEX_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, and `GITHUB_TOKEN`, with per-`(host, credential)` cooldown isolation and stripped `api_key` disk cache keys.
+- **SSRF & Redirect Hardening**: Per-call `urllib` openers validating `http`/`https` schemes and blocking private/loopback/link-local (`169.254.0.0/16`) addresses on every request and redirect hop, with bounded chunked reads.
+- **Streaming ZIP-Bomb Protection & Hardened LaTeX Collector**: 64 KB chunked decompression accounting actual extracted bytes, symlink/path-traversal rejection, explicit citation-command whitelist ignoring `\newcommand`/`\renewcommand`/`\Declare*`, and `encoding="utf-8", errors="replace"` reads.
+- **Optional Local ACL Anthology Index**: Replaced silent startup downloads with an explicit `citeguard index update` SQLite FTS5 builder.
+
+### Web Workbench, Reporting & Ecosystem
+- **Deep Web Workbench Redesign**:
+  - Replaced the 230px fixed sidebar and 10-layer banner wall with a 56px sticky topbar, clickable bidirectional 3-step stepper (`Import → Review → Triage`), auto-collapsing step panels putting the first reference card `< 320px` from top, bilingual `中 / EN` toggle, and source-health pill.
+  - Single-axis 5-card hallucination triage bar (`high` / `medium` / `low` / `unknown` / `none`) with default risk-descending sort, multi-field search (title/key/authors/DOI/arXiv/year), benign `±1` year preprint drift toggle, manual review sign-off (`/ack`), 4-column structured Field Diff table, deduplicated release records, interactive `.zip` main-`.tex` selector, editable preview rows (add/delete/merge), live `.bib` patch diff preview, and full mobile vertical-card responsiveness.
+  - Zero external CDN dependencies, CJK sans-serif font stack, and `X-CiteGuard-Token` session protection.
+- **Bilingual Reports & Flat CSV**: Added self-contained single-file HTML report (zero CDN, print-ready), restructured Markdown report (single H1, executive summary on top, zero Python `repr()`), and formula-injection-safe flat CSV review plan.
+- **Unified CLI, GitHub Action, MCP Server & Agent Skill**: Shipped `citeguard` Rich CLI (`check`, `serve`, `mcp`, `doctor`, `index update`, `--changed-only`), reusable `action.yml`, optional stdio MCP server (`citeguard mcp`), and thin standard Agent Skill (`skills/check-citations/SKILL.md`).

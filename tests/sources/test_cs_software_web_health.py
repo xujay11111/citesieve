@@ -1,0 +1,700 @@
+"""Offline tests for CS sources (OpenReview v2+v1, ACL FTS5, DBLP, S2), Software/GitHub, Web/PDF, and Health."""
+
+from __future__ import annotations
+
+import base64
+import email.message
+import hashlib
+import io
+import json
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from citeguard.sources import cs as cs_mod
+from citeguard.sources import health as health_mod
+from citeguard.sources import http as http_mod
+from citeguard.sources import software as software_mod
+from citeguard.sources import web as web_mod
+from citeguard.sources.cs import (
+    search_acl_anthology,
+    search_dblp,
+    search_openreview,
+    search_semantic_scholar,
+    update_acl_index,
+)
+from citeguard.sources.health import check_sources_health, summarize_source_failures
+from citeguard.sources.http import ApiRequestError, SourceNotFound
+from citeguard.sources.runtime import Runtime, SourceCoordinator, use_runtime
+from citeguard.sources.software import parse_cff, readme_citations, repository_records
+from citeguard.sources.web import extract_page_records, fetch_pdf_front_matter, webpage_metadata
+
+# ── OpenReview v2 -> v1 fallback tests ────────────────────────────────────────
+
+
+def test_openreview_v2_falls_back_to_v1_for_pre2023_classics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called_endpoints: list[str] = []
+
+    def fake_http_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        called_endpoints.append(url)
+        if "api2.openreview.net" in url:
+            # v2 only returns an unrelated 2024 note and an anonymous blind submission
+            return {
+                "notes": [
+                    {
+                        "id": "anon1",
+                        "forum": "anon1",
+                        "content": {
+                            "title": {"value": "An Image is Worth 16x16 Words"},
+                            "authors": {"value": ["Anonymous"]},
+                            "venue": {"value": "Submitted to ICLR 2025"},
+                        },
+                    },
+                    {
+                        "id": "v2other",
+                        "forum": "v2other",
+                        "content": {
+                            "title": {"value": "Completely Unrelated 2024 Vision Paper"},
+                            "authors": {"value": ["Some Author"]},
+                            "venue": {"value": "ICLR 2024"},
+                        },
+                    },
+                ]
+            }
+        if "api.openreview.net" in url:
+            # v1 holds the pre-2023 ICLR 2021 ViT classic!
+            return {
+                "notes": [
+                    {
+                        "id": "YicbFdNTTy",
+                        "forum": "YicbFdNTTy",
+                        "invitation": "ICLR.cc/2021/Conference/-/Blind_Submission",
+                        "content": {
+                            "title": "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
+                            "authors": ["Alexey Dosovitskiy", "Lucas Beyer"],
+                            "venue": "ICLR 2021 Oral",
+                        },
+                    }
+                ]
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(cs_mod, "http_get", fake_http_get)
+
+    results = search_openreview(
+        "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
+        limit=5,
+    )
+    assert len(called_endpoints) == 2
+    assert called_endpoints[0].startswith("https://api2.openreview.net")
+    assert called_endpoints[1].startswith("https://api.openreview.net")
+    assert results[0]["title"].startswith("An Image is Worth 16x16 Words")
+    assert results[0]["year"] == "2021"
+    assert results[0]["openreview_api"] == "v1"
+    assert all(set(r["authors"]) != {"Anonymous"} for r in results)
+
+
+def test_openreview_v2_strong_match_skips_v1(monkeypatch: pytest.MonkeyPatch) -> None:
+    called: list[str] = []
+
+    def fake_http_get(url: str, **kwargs: Any) -> Any:
+        called.append(url)
+        return {
+            "notes": [
+                {
+                    "id": "iclr2024hit",
+                    "forum": "iclr2024hit",
+                    "content": {
+                        "title": {"value": "Direct Preference Optimization"},
+                        "authors": {"value": ["Rafael Rafailov", "Archit Sharma"]},
+                        "venue": {"value": "NeurIPS 2023"},
+                    },
+                }
+            ]
+        }
+
+    monkeypatch.setattr(cs_mod, "http_get", fake_http_get)
+    results = search_openreview("Direct Preference Optimization")
+    assert len(called) == 1
+    assert "api2.openreview.net" in called[0]
+    assert results[0]["year"] == "2023"
+
+
+# ── ACL Anthology SQLite FTS5 tests ───────────────────────────────────────────
+
+
+def test_acl_anthology_zero_network_when_missing_and_fts5_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CITEGUARD_ACL_INDEX", raising=False)
+
+    # Guard against ANY accidental network call during search_acl_anthology
+    def forbidden_network(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("search_acl_anthology must NEVER perform network I/O!")
+
+    monkeypatch.setattr(cs_mod, "fetch_bytes_with_meta", forbidden_network)
+    monkeypatch.setattr(http_mod, "build_opener", forbidden_network)
+
+    rt = Runtime(cache_dir=tmp_path)
+    with use_runtime(rt):
+        # Index missing -> returns [] immediately with zero network
+        assert search_acl_anthology("BERT: Pre-training of Deep Bidirectional Transformers") == []
+
+        sample_bib = """
+@proceedings{naacl-2019-1,
+    title = "Proceedings of NAACL 2019",
+    year = "2019"
+}
+
+@inproceedings{devlin-etal-2019-bert,
+    title = "{BERT}: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+    author = "Devlin, Jacob and Chang, Ming-Wei and Lee, Kenton and Toutanova, Kristina",
+    booktitle = "Proceedings of the 2019 Conference of the North American Chapter of the Association for Computational Linguistics",
+    year = "2019",
+    doi = "10.18653/v1/N19-1423",
+    url = "https://aclanthology.org/N19-1423"
+}
+
+@inproceedings{lewis-etal-2020-bart,
+    title = "{BART}: Denoising Sequence-to-Sequence Pre-training for Natural Language Generation, Translation, and Comprehension",
+    author = "Lewis, Mike and Liu, Yinhan",
+    booktitle = "Proceedings of the 58th Annual Meeting of the Association for Computational Linguistics",
+    year = "2020",
+    url = "https://aclanthology.org/2020.acl-main.703"
+}
+"""
+        summary = update_acl_index(bib_text=sample_bib)
+        assert summary["count"] == 2  # @proceedings skipped
+        assert summary["source"] == "inline"
+        assert Path(summary["path"]).is_file()
+
+        hits = search_acl_anthology(
+            "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            limit=3,
+        )
+        assert len(hits) == 1
+        assert hits[0]["source"] == "acl_anthology_title"
+        assert hits[0]["year"] == "2019"
+        assert hits[0]["doi"] == "10.18653/v1/N19-1423"
+        assert hits[0]["authors"][0] == "Jacob Devlin"
+
+
+# ── DBLP & Semantic Scholar tests ─────────────────────────────────────────────
+
+
+def test_dblp_parsing_and_bot_challenge_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    dblp_json = json.dumps(
+        {
+            "result": {
+                "hits": {
+                    "hit": [
+                        {
+                            "info": {
+                                "title": "Graph Convolutional Networks.",
+                                "authors": {"author": [{"text": "Wei Li 0001"}, {"text": "Max Welling"}]},
+                                "year": "2017",
+                                "venue": "ICLR",
+                                "type": "Conference and Workshop Papers",
+                                "url": "https://dblp.org/rec/conf/iclr/KipfW17",
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+    )
+
+    monkeypatch.setattr(cs_mod, "fetch_text_with_url", lambda url, **kw: (dblp_json, url))
+    hits = search_dblp("Graph Convolutional Networks")
+    assert len(hits) == 1
+    assert hits[0]["title"] == "Graph Convolutional Networks"
+    assert hits[0]["authors"] == ["Wei Li", "Max Welling"]
+    assert hits[0]["entry_type"] == "inproceedings"
+
+    # Bot challenge triggers pause on dblp.org
+    monkeypatch.setattr(
+        cs_mod,
+        "fetch_text_with_url",
+        lambda url, **kw: ("<html><body>Please confirm you are not a bot</body></html>", url),
+    )
+    rt = Runtime()
+    with use_runtime(rt):
+        with pytest.raises(ApiRequestError, match="anti-bot"):
+            search_dblp("Another Query")
+        assert rt.paused_source("dblp.org") is not None
+
+
+def test_semantic_scholar_api_key_header_and_multi_key_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_headers: list[dict[str, str]] = []
+
+    class _FakeOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 8.0) -> Any:
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            seen_headers.append(hdrs)
+            if hdrs.get("x-api-key") == "s2-A":
+                msg = email.message.Message()
+                msg["X-RateLimit-Remaining"] = "0"
+                msg["Retry-After"] = "120"
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", msg, io.BytesIO(b"{}"))
+            payload = json.dumps(
+                {
+                    "data": [
+                        {
+                            "paperId": "abc",
+                            "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+                            "authors": [{"name": "Edward J. Hu"}],
+                            "year": 2021,
+                            "venue": "ICLR",
+                            "externalIds": {"ArXiv": "2106.09685"},
+                            "url": "https://www.semanticscholar.org/paper/abc",
+                        }
+                    ]
+                }
+            ).encode("utf-8")
+            resp_headers = email.message.Message()
+            resp_headers["Content-Type"] = "application/json"
+
+            class _Resp:
+                status = 200
+                headers = resp_headers
+
+                def __init__(self) -> None:
+                    self._buf = io.BytesIO(payload)
+
+                def read(self, amt: int = -1) -> bytes:
+                    return self._buf.read(amt)
+
+                def geturl(self) -> str:
+                    return req.full_url
+
+                def __enter__(self) -> _Resp:
+                    return self
+
+                def __exit__(self, *args: Any) -> None:
+                    return None
+
+            return _Resp()
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _FakeOpener())
+
+    coord = SourceCoordinator()
+    rt_a = Runtime(semantic_scholar_key="s2-A", source_coordinator=coord)
+    rt_b = Runtime(semantic_scholar_key="s2-B", source_coordinator=coord)
+
+    with use_runtime(rt_a):
+        with pytest.raises(ApiRequestError, match="HTTP 429"):
+            search_semantic_scholar("LoRA")
+        assert rt_a.paused_source("api.semanticscholar.org") is not None
+
+    # Key s2-B MUST NOT be paused by s2-A's 429!
+    with use_runtime(rt_b):
+        assert rt_b.paused_source("api.semanticscholar.org") is None
+        hits = search_semantic_scholar("LoRA")
+        assert len(hits) == 1
+        assert hits[0]["arxiv_id"] == "2106.09685"
+        assert hits[0]["url"] == "https://arxiv.org/abs/2106.09685"
+
+    assert any(h.get("x-api-key") == "s2-A" for h in seen_headers)
+    assert any(h.get("x-api-key") == "s2-B" for h in seen_headers)
+
+
+# ── Software / GitHub / CFF YAML bomb tests ───────────────────────────────────
+
+
+def _git_blob_payload(path: str, text: str, repo: str = "org/tool") -> dict[str, Any]:
+    raw = text.encode("utf-8")
+    sha = hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
+    return {
+        "type": "file",
+        "encoding": "base64",
+        "size": len(raw),
+        "path": path,
+        "sha": sha,
+        "html_url": f"https://github.com/{repo}/blob/main/{path}",
+        "content": base64.b64encode(raw).decode("ascii"),
+    }
+
+
+def test_cff_loader_rejects_yaml_bombs_duplicates_merges_and_deep_nesting() -> None:
+    alias_bomb = """cff-version: 1.2.0
+title: &a "lol"
+authors:
+  - name: *a
+"""
+    with pytest.raises(ValueError, match="aliases"):
+        parse_cff(alias_bomb, repository="org/tool", url="https://github.com/org/tool/blob/main/CITATION.cff")
+
+    duplicate_key = """cff-version: 1.2.0
+title: "First"
+title: "Second"
+"""
+    with pytest.raises(ValueError, match="duplicate"):
+        parse_cff(duplicate_key, repository="org/tool", url="https://github.com/org/tool/blob/main/CITATION.cff")
+
+    merge_key = """cff-version: 1.2.0
+title: "Tool"
+<<: {foo: bar}
+"""
+    with pytest.raises(ValueError, match="merged"):
+        parse_cff(merge_key, repository="org/tool", url="https://github.com/org/tool/blob/main/CITATION.cff")
+
+    deep_yaml = "cff-version: 1.2.0\ntitle: Deep\nnested: " + "[" * 45 + "1" + "]" * 45
+    with pytest.raises(ValueError, match="nesting"):
+        parse_cff(deep_yaml, repository="org/tool", url="https://github.com/org/tool/blob/main/CITATION.cff")
+
+
+def test_github_token_header_and_sha1_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_env_test_token")
+    captured_headers: list[dict[str, str]] = []
+
+    cff_text = """cff-version: 1.2.0
+title: CiteGuard CLI
+version: 0.1.0
+date-released: 2026-01-15
+authors:
+  - given-names: Alice
+    family-names: Smith
+"""
+    cff_payload = _git_blob_payload("CITATION.cff", cff_text, repo="org/citeguard")
+
+    def fake_fetch_text_with_url(
+        url: str, headers: dict[str, str] | None = None, **kwargs: Any
+    ) -> tuple[str, str]:
+        captured_headers.append(dict(headers or {}))
+        if url.endswith("/contents/CITATION.cff"):
+            return json.dumps(cff_payload), url
+        if url.endswith("/releases?per_page=5"):
+            return json.dumps([]), url
+        raise SourceNotFound("HTTP 404")
+
+    monkeypatch.setattr(software_mod, "fetch_text_with_url", fake_fetch_text_with_url)
+
+    rt = Runtime(github_token="")
+    with use_runtime(rt):
+        records = repository_records("https://github.com/org/citeguard")
+
+    assert len(records) == 1
+    assert records[0]["title"] == "CiteGuard CLI"
+    assert records[0]["authors"] == ["Alice Smith"]
+    assert records[0]["year"] == "2026"
+    assert records[0]["software_version"] == "0.1.0"
+    assert all(h.get("Authorization") == "Bearer ghp_env_test_token" for h in captured_headers)
+
+    # Tampered SHA-1 must be rejected!
+    bad_payload = dict(cff_payload)
+    bad_payload["sha"] = "0" * 40
+
+    def fake_tampered(url: str, **kwargs: Any) -> tuple[str, str]:
+        if url.endswith("/contents/CITATION.cff"):
+            return json.dumps(bad_payload), url
+        if url.endswith("/releases?per_page=5"):
+            return json.dumps([]), url
+        raise SourceNotFound("HTTP 404")
+
+    monkeypatch.setattr(software_mod, "fetch_text_with_url", fake_tampered)
+    with use_runtime(Runtime()):
+        tampered_records = repository_records("https://github.com/org/citeguard")
+    assert tampered_records == []
+
+
+# ── Web & PDF tests ───────────────────────────────────────────────────────────
+
+
+def test_webpage_metadata_single_pass_identity_and_conflicts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html_with_conflict = """<!doctype html><html><head>
+      <title>Example Paper</title>
+      <meta name="citation_title" content="Reliable Citation Auditing" />
+      <meta name="citation_author" content="Alice Smith" />
+      <meta name="citation_publication_date" content="2023/05/01" />
+      <meta name="citation_html_url" content="https://journal.example.org/paper/42" />
+      <script type="application/ld+json">
+        {
+          "@type": "ScholarlyArticle",
+          "headline": "Reliable Citation Auditing",
+          "author": [{"name": "Alice Smith"}],
+          "datePublished": "2024-01-10",
+          "url": "https://journal.example.org/paper/42"
+        }
+      </script>
+      <script type="application/ld+json">
+        {
+          "@type": "ScholarlyArticle",
+          "headline": "Unrelated Sidebar Paper",
+          "author": [{"name": "Bob Other"}],
+          "datePublished": "2020-01-01",
+          "url": "https://journal.example.org/paper/999"
+        }
+      </script>
+    </head><body></body></html>"""
+
+    # Foreign sidebar URL (paper/999) MUST be filtered out; conflict on year (2023 vs 2024) flagged
+    recs = extract_page_records(html_with_conflict, "https://journal.example.org/paper/42")
+    assert len(recs) == 2
+    assert all(r["title"] == "Reliable Citation Auditing" for r in recs)
+    assert all("year" in (r.get("metadata_conflicts") or []) for r in recs)
+
+    # Confirm webpage_metadata does NOT double-parse HTML
+    feed_calls = 0
+    orig_feed = web_mod._Page.feed
+
+    def counted_feed(self: Any, data: str) -> None:
+        nonlocal feed_calls
+        feed_calls += 1
+        orig_feed(self, data)
+
+    monkeypatch.setattr(web_mod._Page, "feed", counted_feed)
+    monkeypatch.setattr(
+        web_mod,
+        "fetch_text_with_url",
+        lambda url, **kw: ("<html><head><title>GitHub - org/tool: Fast auditor</title></head></html>", url),
+    )
+
+    gh_meta = webpage_metadata("https://github.com/org/tool")
+    assert gh_meta is not None
+    assert gh_meta["metadata_route"] == "github_repository_title"
+    assert gh_meta["title"] == "tool"
+    assert feed_calls == 1
+
+
+def test_fetch_pdf_front_matter_missing_pypdf_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_missing(name: str) -> Any:
+        raise ImportError("No module named 'pypdf'")
+
+    monkeypatch.setattr(web_mod.importlib, "import_module", raise_missing)
+    with pytest.raises(ApiRequestError, match=r"citeguard\[pdf\]"):
+        fetch_pdf_front_matter("https://example.org/paper.pdf")
+
+
+# ── Health & failure summary tests ────────────────────────────────────────────
+
+
+def test_check_sources_health_and_failure_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENALEX_API_KEY", "oa-key")
+    monkeypatch.delenv("SEMANTIC_SCHOLAR_API_KEY", raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-token")
+    monkeypatch.delenv("CITEGUARD_ACL_INDEX", raising=False)
+
+    rt = Runtime(cache_dir=tmp_path)
+    health = check_sources_health(timeout=0.0, runtime=rt, probe=False)
+    assert health["env_configured"]["openalex_api_key"] is True
+    assert health["env_configured"]["semantic_scholar_api_key"] is False
+    assert health["env_configured"]["github_token"] is True
+    assert health["openalex_key_configured"] is True
+    assert health["semantic_scholar_key_configured"] is False
+    assert health["github_token_configured"] is True
+    assert health["acl_index_ready"] is False
+    assert health["probes_run"] is False
+
+    # After explicitly building ACL index, health reports acl_index_ready == True
+    with use_runtime(rt):
+        update_acl_index(bib_text='@inproceedings{k1, title={Test Paper}, author={A B}, year={2024}}')
+    health_after = check_sources_health(timeout=0.0, runtime=rt, probe=False)
+    assert health_after["acl_index_ready"] is True
+    assert health_after["acl_index_count"] == 1
+
+    # Failure summary handles follow_up=None and bilingual zh/en output
+    results = [
+        {
+            "key": "paper1",
+            "status": "UNVERIFIED",
+            "follow_up": None,
+            "source_trace": [
+                {"source": "semantic_scholar_title", "outcome": "failed", "reason": "HTTP 429 rate limited"},
+                {"source": "dblp_title", "outcome": "failed", "reason": "DBLP returned an anti-bot challenge page"},
+            ],
+        },
+        {
+            "key": "paper2",
+            "status": "OK",
+            "follow_up": {
+                "outcome": "SUPPORTED",
+                "source_trace": [
+                    {"source": "openalex", "outcome": "failed", "reason": "HTTP 503 timeout"},
+                ],
+            },
+            "source_trace": [],
+        },
+    ]
+    summary_en = summarize_source_failures(results, lang="en")
+    assert summary_en["counts"] == {
+        "rate_limited": 1,
+        "access_denied": 1,
+        "transient_access": 1,
+    }
+    assert summary_en["affected_entries"] == 2
+    assert summary_en["unresolved_entries"] == 1
+    assert "do not prove" in summary_en["note"]
+
+
+def test_readme_citations_only_extracts_instructed_blocks() -> None:
+    readme = """# Tool
+
+## Example
+```bibtex
+@misc{ignored, title={Ignored Example}, author={Nobody}, year={2020}}
+```
+
+## Citation
+If you use this software, please cite:
+```bibtex
+@software{citeguard2026,
+  title = {CiteGuard},
+  author = {Alice Smith and Bob Lee},
+  year = {2026},
+  url = {https://github.com/org/citeguard}
+}
+```
+"""
+    records = readme_citations(
+        readme,
+        repository="org/citeguard",
+        url="https://github.com/org/citeguard/blob/main/README.md",
+    )
+    assert len(records) == 1
+    assert records[0]["title"] == "CiteGuard"
+    assert records[0]["citation_role"] == "software"
+
+
+def test_webpage_alternate_language_link_single_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    zh_page = """<!doctype html><html><head>
+      <title>说明页</title>
+      <link rel="alternate" hreflang="en" href="https://docs.example.org/paper?lang=en" />
+    </head><body></body></html>"""
+    en_page = """<!doctype html><html><head>
+      <meta name="citation_title" content="Bilingual Documentation Paper" />
+      <meta name="citation_author" content="Wei Zhang" />
+      <meta name="citation_publication_date" content="2025/02/01" />
+    </head><body></body></html>"""
+
+    feed_calls = 0
+    orig_feed = web_mod._Page.feed
+
+    def counted_feed(self: Any, data: str) -> None:
+        nonlocal feed_calls
+        feed_calls += 1
+        orig_feed(self, data)
+
+    monkeypatch.setattr(web_mod._Page, "feed", counted_feed)
+    monkeypatch.setattr(
+        web_mod,
+        "fetch_text_with_url",
+        lambda url, **kw: (en_page if "lang=en" in url else zh_page, url),
+    )
+
+    rec = webpage_metadata("https://docs.example.org/paper")
+    assert rec is not None
+    assert rec["title"] == "Bilingual Documentation Paper"
+    assert rec["year"] == "2025"
+    # Parsed zh_page once + en_page once = 2 total (NOT 3!)
+    assert feed_calls == 2
+
+
+def test_fetch_pdf_front_matter_parsing_and_metadata_caching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FakeBox:
+        height = 800.0
+
+    class _FakePage:
+        mediabox = _FakeBox()
+
+        def get_contents(self) -> None:
+            return None
+
+        def extract_text(self, visitor_text: Any = None) -> str:
+            if visitor_text is not None:
+                visitor_text("Auditing Academic Citations at Scale", [1, 0, 0, 1, 72, 700], [1, 0, 0, 1, 0, 0], None, 18.0)
+                visitor_text("Alice Smith, Bob Jones", [1, 0, 0, 1, 72, 660], [1, 0, 0, 1, 0, 0], None, 12.0)
+                visitor_text("Published: 2024-05-10", [1, 0, 0, 1, 72, 620], [1, 0, 0, 1, 0, 0], None, 10.0)
+            return "arXiv:2405.01234v1 [cs.CL] 10 May 2024\nAuditing Academic Citations at Scale"
+
+    class _FakeReader:
+        is_encrypted = False
+        pages = [_FakePage()]
+
+        def __init__(self, stream: Any) -> None:
+            assert stream.read(5) == b"%PDF-"
+
+    class _FakePyPdfModule:
+        PdfReader = _FakeReader
+
+    fetch_count = 0
+
+    def fake_fetch_bytes(url: str, **kwargs: Any) -> tuple[bytes, str, dict[str, str]]:
+        nonlocal fetch_count
+        fetch_count += 1
+        return b"%PDF-1.7\nfake-bytes", url, {"content-type": "application/pdf"}
+
+    monkeypatch.setattr(web_mod.importlib, "import_module", lambda name: _FakePyPdfModule())
+    monkeypatch.setattr(web_mod, "fetch_bytes_with_meta", fake_fetch_bytes)
+
+    rt = Runtime(cache_dir=tmp_path)
+    with use_runtime(rt):
+        rec1 = fetch_pdf_front_matter("https://example.org/report.pdf")
+        assert rec1 is not None
+        assert rec1["title"] == "Auditing Academic Citations at Scale"
+        assert rec1["authors"] == ["Alice Smith", "Bob Jones"]
+        assert rec1["year"] == "2024"
+        assert rec1["arxiv_id"] == "2405.01234v1"
+        assert fetch_count == 1
+
+        # Second call hits cached parsed metadata without re-downloading PDF bytes
+        rec2 = fetch_pdf_front_matter("https://example.org/report.pdf")
+        assert rec2 == rec1
+        assert fetch_count == 1
+        assert rt.cache_hits == 1
+
+
+def test_check_sources_health_with_mocked_probes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FakeProbeOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 5.0) -> Any:
+            if "api.crossref.org" in req.full_url:
+                raise urllib.error.HTTPError(
+                    req.full_url, 405, "Method Not Allowed", email.message.Message(), io.BytesIO(b"")
+                )
+            if "api.semanticscholar.org" in req.full_url:
+                raise urllib.error.HTTPError(
+                    req.full_url, 429, "Too Many Requests", email.message.Message(), io.BytesIO(b"")
+                )
+            if "dblp.org" in req.full_url:
+                raise urllib.error.URLError("DNS lookup failed")
+
+            class _OkResp:
+                status = 200
+
+                def read(self, amt: int = -1) -> bytes:
+                    return b"ok"
+
+                def __enter__(self) -> _OkResp:
+                    return self
+
+                def __exit__(self, *args: Any) -> None:
+                    return None
+
+            return _OkResp()
+
+    monkeypatch.setattr(health_mod, "build_opener", lambda **kwargs: _FakeProbeOpener())
+
+    rt = Runtime(cache_dir=tmp_path)
+    report = check_sources_health(timeout=2.0, runtime=rt, probe=True)
+    assert report["probes_run"] is True
+    assert report["sources"]["crossref"]["reachable"] is True
+    assert report["sources"]["datacite"]["reachable"] is True
+    assert report["sources"]["semantic_scholar"]["status"] == "rate_limited"
+    assert report["sources"]["dblp"]["status"] == "unreachable"
+

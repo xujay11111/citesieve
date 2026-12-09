@@ -1,3 +1,40 @@
-"""Field-level comparison helpers (title, authors, dates, identifiers, venue)."""
+"""Comparison primitives for titles, identifiers, venues, and BibTeX entries."""
 
 from __future__ import annotations
+
+from citeguard.core.compare.entry import (
+    DEFAULT_AUTHOR_THRESHOLD,
+    DEFAULT_TITLE_THRESHOLD,
+    compare_entry,
+)
+from citeguard.core.compare.identifiers import (
+    extract_arxiv_id,
+    github_repository,
+    normalize_doi,
+)
+from citeguard.core.compare.title import (
+    extract_title_numbers,
+    is_pdf_glued_title,
+    normalize_title,
+    strip_thousands_commas,
+    title_spacing_variant,
+    title_word_difference,
+)
+from citeguard.core.compare.venues import canonical_venue_match, normalize_venue
+
+__all__ = [
+    "DEFAULT_AUTHOR_THRESHOLD",
+    "DEFAULT_TITLE_THRESHOLD",
+    "canonical_venue_match",
+    "compare_entry",
+    "extract_arxiv_id",
+    "extract_title_numbers",
+    "github_repository",
+    "is_pdf_glued_title",
+    "normalize_doi",
+    "normalize_title",
+    "normalize_venue",
+    "strip_thousands_commas",
+    "title_spacing_variant",
+    "title_word_difference",
+]
