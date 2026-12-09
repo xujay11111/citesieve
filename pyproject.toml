@@ -1,0 +1,76 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "citeguard"
+version = "0.1.0"
+description = "Evidence-linked citation verification, hallucination triage, and format-preserving BibTeX auditing for academic papers."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "XUJay111" }]
+keywords = [
+    "bibtex",
+    "bibliography",
+    "citation",
+    "verification",
+    "hallucination",
+    "academic",
+    "latex",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing :: Markup :: LaTeX",
+]
+dependencies = [
+    "bibtexparser>=1.4,<2",
+    "rapidfuzz>=3.0",
+    "rich>=13.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+pdf = ["pypdf>=5.0"]
+web = ["pypdf>=5.0"]
+mcp = ["mcp>=1.0"]
+dev = ["pytest>=8.0", "ruff>=0.8"]
+
+[project.urls]
+Homepage = "https://github.com/XUJay111/citeguard"
+Repository = "https://github.com/XUJay111/citeguard"
+Issues = "https://github.com/XUJay111/citeguard/issues"
+
+[project.scripts]
+citeguard = "citeguard.workflow.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["citeguard*"]
+
+[tool.setuptools.package-data]
+citeguard = ["web/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "loopback: requires permission to open local TCP sockets",
+    "browser: requires headless Chromium via Playwright",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]

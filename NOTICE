@@ -1,0 +1,14 @@
+CiteGuard
+Copyright (c) 2026 XUJay111
+
+Attribution Notice
+------------------
+This project was originally derived from `bibtex-verifier`
+(https://github.com/Altman-conquer/bibtex-verifier), licensed under the MIT License
+(Copyright (c) 2025 BibTeX Verifier Contributors), specifically building upon
+upstream commits `5b4961e` and `32df9cf`.
+
+Subsequent architecture refactoring, multi-source concurrency, hallucination
+risk triage, format-preserving BibTeX patching, bilingual reporting, local web
+workbench, and MCP integration were developed independently under the MIT
+License.
