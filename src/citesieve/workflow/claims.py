@@ -10,6 +10,7 @@ import json
 import re
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -241,7 +242,12 @@ def _llm_claim_check(
     req = urllib.request.Request(
         endpoint, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
     )
-    opener = urllib.request.build_opener(_SafeRedirect())
+    handlers: list[Any] = []
+    ep_host = (urllib.parse.urlsplit(endpoint).hostname or "").strip("[]").casefold()
+    if ep_host in {"127.0.0.1", "localhost", "::1"}:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_SafeRedirect())
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=45) as resp:
             raw_resp = resp.read(1024 * 1024 + 1)

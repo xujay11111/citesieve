@@ -3,17 +3,60 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
 from citesieve import sources
 from citesieve.i18n import normalize_lang
+from citesieve.project.arxiv_source import fetch_arxiv_paper, parse_arxiv_spec
 from citesieve.project.bib_patch import build_bib_patch
 from citesieve.project.intake import preview_input
 from citesieve.project.latex import collect_latex_project
-from citesieve.workflow.followup import needs_follow_up, review_reference
+from citesieve.project.remote_sources import (
+    fetch_openreview_paper,
+    fetch_pdf_url_paper,
+    is_pdf_url,
+    parse_openreview_spec,
+)
+from citesieve.workflow.followup import needs_follow_up, review_reference, unverified_follow_up
 from citesieve.workflow.jobs import make_report
 from citesieve.workflow.pipeline import verify_entries, verify_reference
+
+
+def _run_parallel_followup(
+    entries: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    *,
+    lang: str,
+    max_workers: int = 4,
+) -> list[dict[str, Any]]:
+    by_key = {str(e.get("ID") or ""): e for e in entries}
+    targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
+    if not targets:
+        return results
+
+    def _run_one(slot: int) -> tuple[int, dict[str, Any]]:
+        res = results[slot]
+        entry = by_key.get(str(res.get("key") or ""), res.get("original_fields") or {})
+        try:
+            return slot, review_reference(entry, res, lang=lang)
+        except Exception as exc:
+            return slot, unverified_follow_up(res, exc, lang=lang)
+
+    workers = max(1, min(max_workers, len(targets)))
+    if workers == 1:
+        for slot in targets:
+            idx, updated = _run_one(slot)
+            results[idx] = updated
+        return results
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [sources.submit_in_context(pool, _run_one, slot) for slot in targets]
+        for fut in as_completed(futs):
+            idx, updated = fut.result()
+            results[idx] = updated
+    return results
 
 
 def _default_cache_dir(use_cache: bool) -> Path | None:
@@ -30,37 +73,66 @@ def tool_audit_latex_project(
     follow_up: bool = True,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Audit a LaTeX project directory, .tex file, .zip archive, or .bib file."""
-    target = Path(path)
+    """Audit a LaTeX project dir, .tex/.zip/.bib/.bbl/.pdf, arxiv:<id>, openreview:<id>, or PDF URL."""
+    raw_spec = str(path or "").strip()
+    target = Path(raw_spec)
     lang_norm = normalize_lang(lang)
-    if target.suffix.lower() == ".zip":
-        b64 = base64.b64encode(target.read_bytes()).decode("ascii")
-        preview = preview_input(
-            {"filename": target.name, "content_base64": b64, "main_tex": main}
-        )
-        entries = preview["entries"]
-        diagnostics = preview["diagnostics"]
-        raw_bib = preview.get("raw_bib") or ""
-        selected_name = preview.get("selected_main") or target.name
-        unused_count = 0
-        used_keys = None
-    else:
-        project = collect_latex_project(target, main=main)
-        entries = project["entries"]
-        diagnostics = project["diagnostics"]
-        raw_bib = project["raw_bib"]
-        selected_name = project["main_tex"] or str(target)
-        unused_count = len(project["uncited_keys"])
-        used_keys = len(project["cited_keys"]) if project["main_tex"] else None
-
     rt = sources.Runtime(cache_dir=_default_cache_dir(use_cache))
+    source_kind: str | None = None
+
     with sources.use_runtime(rt):
+        if not target.exists() and parse_arxiv_spec(raw_spec) is not None:
+            fetched = fetch_arxiv_paper(raw_spec)
+            entries = fetched["entries"]
+            diagnostics = fetched["diagnostics"]
+            raw_bib = fetched.get("raw_bib") or ""
+            selected_name = fetched["filename"]
+            source_kind = fetched.get("source_kind")
+            unused_count = 0
+            used_keys = None
+        elif not target.exists() and parse_openreview_spec(raw_spec) is not None:
+            fetched = fetch_openreview_paper(raw_spec)
+            entries = fetched["entries"]
+            diagnostics = fetched["diagnostics"]
+            raw_bib = fetched.get("raw_bib") or ""
+            selected_name = fetched["filename"]
+            source_kind = fetched.get("source_kind")
+            unused_count = 0
+            used_keys = None
+        elif not target.exists() and is_pdf_url(raw_spec):
+            fetched = fetch_pdf_url_paper(raw_spec)
+            entries = fetched["entries"]
+            diagnostics = fetched["diagnostics"]
+            raw_bib = fetched.get("raw_bib") or ""
+            selected_name = fetched["filename"]
+            source_kind = fetched.get("source_kind")
+            unused_count = 0
+            used_keys = None
+        elif target.suffix.lower() in {".zip", ".pdf"}:
+            b64 = base64.b64encode(target.read_bytes()).decode("ascii")
+            preview = preview_input(
+                {"filename": target.name, "content_base64": b64, "main_tex": main}
+            )
+            entries = preview["entries"]
+            diagnostics = preview["diagnostics"]
+            raw_bib = preview.get("raw_bib") or ""
+            selected_name = preview.get("selected_main") or target.name
+            source_kind = preview.get("source_kind") or preview.get("format")
+            unused_count = 0
+            used_keys = None
+        else:
+            project = collect_latex_project(target, main=main)
+            entries = project["entries"]
+            diagnostics = project["diagnostics"]
+            raw_bib = project["raw_bib"]
+            selected_name = project["main_tex"] or str(target)
+            source_kind = project.get("source_format")
+            unused_count = len(project["uncited_keys"])
+            used_keys = len(project["cited_keys"]) if project["main_tex"] else None
+
         results = verify_entries(entries, lang=lang_norm)
         if follow_up:
-            by_key = {e["ID"]: e for e in entries}
-            for idx, res in enumerate(results):
-                if needs_follow_up(res):
-                    results[idx] = review_reference(by_key[res["key"]], res, lang=lang_norm)
+            results = _run_parallel_followup(entries, results, lang=lang_norm)
 
     report = make_report(
         entries,
@@ -73,6 +145,7 @@ def tool_audit_latex_project(
         follow_up_enabled=follow_up,
         unused_entries=unused_count,
         used_keys=used_keys,
+        source_kind=source_kind,
     )
     return {
         "report": report,
@@ -105,10 +178,7 @@ def tool_verify_bib(
     with sources.use_runtime(rt):
         results = verify_entries(entries, lang=lang_norm)
         if follow_up:
-            by_key = {e["ID"]: e for e in entries}
-            for idx, res in enumerate(results):
-                if needs_follow_up(res):
-                    results[idx] = review_reference(by_key[res["key"]], res, lang=lang_norm)
+            results = _run_parallel_followup(entries, results, lang=lang_norm)
 
     return make_report(
         entries,
@@ -166,7 +236,10 @@ def tool_check_citation(
     with sources.use_runtime(rt):
         result = verify_reference(entry, lang=lang_norm)
         if follow_up and needs_follow_up(result):
-            result = review_reference(entry, result, lang=lang_norm)
+            try:
+                result = review_reference(entry, result, lang=lang_norm)
+            except Exception as exc:
+                result = unverified_follow_up(result, exc, lang=lang_norm)
     return result
 
 
@@ -200,7 +273,7 @@ def create_mcp_server() -> Any:
         follow_up: bool = True,
         use_cache: bool = True,
     ) -> dict[str, Any]:
-        """Audit all cited references in a LaTeX project dir, .tex, .zip, or .bib file."""
+        """Audit references in a LaTeX project dir, .tex/.zip/.bib/.bbl/.pdf, arxiv:<id>, openreview:<id>, or PDF URL."""
         return tool_audit_latex_project(
             path, main=main, lang=lang, follow_up=follow_up, use_cache=use_cache
         )

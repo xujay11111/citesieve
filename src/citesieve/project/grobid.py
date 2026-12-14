@@ -321,7 +321,12 @@ def extract_references_grobid(
         },
         method="POST",
     )
-    opener = urllib.request.build_opener(_SafeRedirect())
+    handlers: list[Any] = []
+    ep_host = (urllib.parse.urlsplit(endpoint).hostname or "").strip("[]").casefold()
+    if ep_host in {"127.0.0.1", "localhost", "::1"}:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_SafeRedirect())
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=timeout) as resp:
             raw = resp.read(_MAX_GROBID_RESPONSE_BYTES + 1)

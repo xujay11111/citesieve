@@ -145,6 +145,7 @@ def run_batch_audit(
     workers: int = 4,
     follow_up: bool = True,
     use_cache: bool = True,
+    email: str = "",
     grobid_url: str = "",
     lang: str = "zh",
 ) -> dict[str, Any]:
@@ -154,7 +155,7 @@ def run_batch_audit(
     cache_dir = (Path.home() / ".cache" / "citesieve" / "metadata") if use_cache else None
 
     if sources.current_runtime() is None:
-        with sources.use_runtime(sources.Runtime(cache_dir=cache_dir)):
+        with sources.use_runtime(sources.Runtime(email=email, cache_dir=cache_dir)):
             papers = [
                 _audit_one_paper(
                     item,
@@ -259,8 +260,19 @@ def batch_summary_markdown(batch_report: dict[str, Any], *, lang: str = "zh") ->
     return "\n".join(lines)
 
 
+def _safe_csv_cell(value: Any) -> Any:
+    """Protect against spreadsheet CSV formula injection (=, +, -, @, tab, CR, LF)."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in ("=", "+", "-", "@", "\t", "\r", "\n") or value.lstrip().startswith(
+        ("=", "+", "-", "@")
+    ):
+        return "'" + value
+    return value
+
+
 def batch_summary_csv(batch_report: dict[str, Any]) -> str:
-    buf = io.StringIO()
+    buf = io.StringIO(newline="")
     writer = csv.writer(buf)
     writer.writerow(
         [
@@ -284,9 +296,9 @@ def batch_summary_csv(batch_report: dict[str, Any]) -> str:
         writer.writerow(
             [
                 rank,
-                p.get("input", ""),
-                p.get("label", ""),
-                p.get("source_kind", ""),
+                _safe_csv_cell(str(p.get("input", ""))),
+                _safe_csv_cell(str(p.get("label", ""))),
+                _safe_csv_cell(str(p.get("source_kind", ""))),
                 p.get("total", 0),
                 p.get("retracted_count", 0),
                 p.get("high_count", 0),
@@ -296,7 +308,7 @@ def batch_summary_csv(batch_report: dict[str, Any]) -> str:
                 p.get("none_count", 0),
                 p.get("duplicate_groups", 0),
                 p.get("elapsed_s", 0.0),
-                p.get("error", ""),
+                _safe_csv_cell(str(p.get("error", ""))),
             ]
         )
     return buf.getvalue()

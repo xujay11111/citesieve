@@ -1003,7 +1003,12 @@ def llm_extract_references(
             _check_provider_url(newurl, allow_private_provider=allow_private_provider)
             return super().redirect_request(req, fp, code, msg, hdrs, newurl)
 
-    opener = urllib.request.build_opener(_SafeRedirect())
+    handlers: list[Any] = []
+    ep_host = (urllib.parse.urlsplit(endpoint).hostname or "").strip("[]").casefold()
+    if ep_host in {"127.0.0.1", "localhost", "::1"}:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_SafeRedirect())
+    opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(
         endpoint, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
     )

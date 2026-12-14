@@ -1,4 +1,4 @@
-"""Local HTTP workbench server implementing all 11 locked /api/* endpoints."""
+"""Local HTTP workbench server implementing all 14 locked /api/* endpoints."""
 
 from __future__ import annotations
 
@@ -237,7 +237,13 @@ def investigate_reference(
             _check_provider_url(newurl, allow_private_provider=allow_private_provider)
             return super().redirect_request(req, fp, code, msg, hdrs, newurl)
 
-    opener = urllib.request.build_opener(_SafeRedirect())
+    _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+    parsed_ep = urlsplit(endpoint)
+    handlers: list[Any] = []
+    if (parsed_ep.hostname or "").strip("[]").casefold() in _LOOPBACK_HOSTS:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_SafeRedirect())
+    opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(
         endpoint, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
     )
@@ -266,6 +272,21 @@ def investigate_reference(
     except (urllib.error.URLError, OSError, KeyError, IndexError, TypeError, ValueError):
         # Fall back cleanly to deterministic guidance if external LLM fails
         return base
+
+
+def _content_disposition_header(download_name: str) -> str:
+    """Build an RFC 5987 safe, pure-ASCII Content-Disposition header for any UTF-8 filename."""
+    cleaned = re.sub(r"[\r\n\x00]+", "", str(download_name or "citesieve-export")).strip()
+    cleaned = cleaned.replace("/", "_").replace("\\", "_") or "citesieve-export"
+    ascii_safe = re.sub(r'[^A-Za-z0-9._-]+', "_", cleaned).strip("._-")
+    if not ascii_safe:
+        suffix = Path(cleaned).suffix
+        suffix_ascii = re.sub(r"[^A-Za-z0-9.]+", "", suffix)
+        ascii_safe = f"citesieve-export{suffix_ascii}"
+    if ascii_safe == cleaned and cleaned.isascii():
+        return f'attachment; filename="{ascii_safe}"'
+    encoded = quote(cleaned, safe="")
+    return f"attachment; filename=\"{ascii_safe}\"; filename*=UTF-8''{encoded}"
 
 
 class WorkbenchServer(ThreadingHTTPServer):
@@ -450,7 +471,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
                     payload_bytes,
                     content_type=content_type,
                     extra_headers={
-                        "Content-Disposition": f'attachment; filename="{download_name}"'
+                        "Content-Disposition": _content_disposition_header(download_name)
                     },
                 )
                 return

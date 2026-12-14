@@ -218,7 +218,7 @@ def render_comparison_markdown(data: dict[str, Any]) -> str:
             "",
             "## 2. Capability & Input Coverage Matrix",
             "",
-            "| Capability | CiteSieve (`v0.2-dev`) | Upstream `bibtex-verifier` |",
+            "| Capability | CiteSieve (`v0.2.0`) | Upstream `bibtex-verifier` |",
             "| --- | --- | --- |",
             "| Input formats | `.zip`, `.tex`, `.bib`, `.bbl`, `.pdf`, `.txt`, `arxiv:<id>`, `openreview:<id>`, PDF URL, optional GROBID | `.bib` only |",
             "| Authoritative registries | Crossref, OpenAlex, arXiv (batch), OpenReview, DataCite, ACL FTS5, DBLP, S2, Europe PMC, Open Library, GitHub/Web | Crossref, DataCite, OpenAlex |",

@@ -41,6 +41,8 @@ jobs:
           python -m pip install -e ".[dev,pdf]"
       - name: Run pytest suite
         run: pytest -v
+      - name: Run strict offline benchmark gate
+        run: PYTHONPATH=src python scripts/benchmark_runner.py --mode offline --real-snapshot benchmarks/real_public_replay.jsonl --strict
 
   frontend-tests:
     name: Frontend Tests (Node 22)
@@ -71,4 +73,4 @@ jobs:
           python -m venv /tmp/smoke-venv
           /tmp/smoke-venv/bin/pip install dist/*.whl
           /tmp/smoke-venv/bin/citesieve --version
-          /tmp/smoke-venv/bin/python -c "import citesieve; from citesieve.workflow import verify_reference, create_server; print(citesieve.__version__)"
+          /tmp/smoke-venv/bin/python -c "import pathlib, citesieve; from citesieve.workflow import verify_reference, create_server; pkg = pathlib.Path(citesieve.__file__).parent; assert (pkg / 'web' / 'index.html').is_file(); assert (pkg / 'py.typed').is_file(); print(citesieve.__version__)"

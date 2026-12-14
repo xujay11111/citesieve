@@ -73,50 +73,103 @@ def _ensure_not_overwriting(output_path: Path, protected_inputs: list[Path]) -> 
             )
 
 
-def _git_changed_bib_keys(bib_paths: list[Path]) -> set[str]:
-    """Identify BibTeX keys whose lines were added or modified in git working tree / index."""
+def _git_changed_bib_keys(bib_paths: list[Path], *, diff_base: str = "") -> set[str]:
+    """Identify BibTeX keys added or modified in git working tree, index, PR base, or new files."""
     changed_keys: set[str] = set()
+    explicit_base = (diff_base or "").strip()
+    gh_base = os.environ.get("GITHUB_BASE_REF", "").strip() if not explicit_base else ""
+
+    def _run_git(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return subprocess.run(
+                cmd,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+
     for bib_path in bib_paths:
         resolved = bib_path.resolve()
         if not resolved.is_file():
             continue
         lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
-        # Map 1-based line number to enclosing BibTeX entry key
+        # Map 1-based line number to enclosing BibTeX entry key (excluding blank/comment gaps between entries)
         line_to_key: dict[int, str] = {}
         current_key = ""
+        open_delim = "{"
+        close_delim = "}"
+        depth = 0
         for idx, line in enumerate(lines, 1):
             m = _BIB_ENTRY_HEADER_RE.match(line)
             if m:
                 current_key = m.group(1).strip()
+                header_prefix = line[: m.end()]
+                open_delim = "(" if "(" in header_prefix and "{" not in header_prefix else "{"
+                close_delim = ")" if open_delim == "(" else "}"
+                depth = 0
             if current_key:
-                line_to_key[idx] = current_key
+                if line.strip():
+                    line_to_key[idx] = current_key
+                escaped = False
+                for ch in line:
+                    if escaped:
+                        escaped = False
+                        continue
+                    if ch == "\\":
+                        escaped = True
+                        continue
+                    if ch == open_delim:
+                        depth += 1
+                    elif ch == close_delim:
+                        depth -= 1
+                if depth <= 0:
+                    current_key = ""
 
-        diff_lines: set[int] = set()
-        for cmd in (
+        repo_dir = resolved.parent
+        # Untracked new .bib file inside a git repo: treat every entry in the file as changed
+        wt = _run_git(["git", "rev-parse", "--is-inside-work-tree"], repo_dir)
+        if wt is not None and wt.returncode == 0 and wt.stdout.strip() == "true":
+            tracked = _run_git(["git", "ls-files", "--error-unmatch", "--", str(resolved)], repo_dir)
+            if tracked is not None and tracked.returncode != 0:
+                changed_keys.update(line_to_key.values())
+                continue
+
+        diff_cmds: list[list[str]] = [
             ["git", "diff", "--unified=0", "--", str(resolved)],
             ["git", "diff", "--cached", "--unified=0", "--", str(resolved)],
-        ):
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=str(resolved.parent),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=10,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                continue
-            if proc.returncode != 0:
+        ]
+        if explicit_base:
+            base_probe = _run_git(["git", "diff", "--unified=0", f"{explicit_base}...HEAD", "--", str(resolved)], repo_dir)
+            if base_probe is not None and base_probe.returncode == 0:
+                diff_cmds.append(["git", "diff", "--unified=0", f"{explicit_base}...HEAD", "--", str(resolved)])
+            else:
+                diff_cmds.append(["git", "diff", "--unified=0", explicit_base, "--", str(resolved)])
+        elif gh_base:
+            for candidate in (f"origin/{gh_base}...HEAD", f"{gh_base}...HEAD"):
+                probe = _run_git(["git", "diff", "--unified=0", candidate, "--", str(resolved)], repo_dir)
+                if probe is not None and probe.returncode == 0:
+                    diff_cmds.append(["git", "diff", "--unified=0", candidate, "--", str(resolved)])
+                    break
+
+        diff_lines: set[int] = set()
+        for cmd in diff_cmds:
+            proc = _run_git(cmd, repo_dir)
+            if proc is None or proc.returncode != 0:
                 continue
             for dline in proc.stdout.splitlines():
                 hm = _DIFF_HUNK_RE.match(dline)
                 if hm:
                     start = int(hm.group(1))
                     count = int(hm.group(2)) if hm.group(2) is not None else 1
-                    for ln in range(start, start + max(1, count)):
+                    if count == 0:
+                        continue
+                    for ln in range(start, start + count):
                         diff_lines.add(ln)
 
         for ln in diff_lines:
@@ -251,6 +304,79 @@ def _load_cli_input(
     }
 
 
+def _load_cli_inputs(
+    input_args: str | Path | list[str | Path],
+    *,
+    main: str = "",
+    grobid_url: str = "",
+    allow_private_provider: bool = False,
+) -> dict[str, Any]:
+    """Load one or more CLI targets, merging multiple inputs cleanly (e.g. pre-commit multi-.bib)."""
+    raw_list = [input_args] if isinstance(input_args, (str, Path)) else list(input_args)
+    if len(raw_list) == 1:
+        return _load_cli_input(
+            raw_list[0],
+            main=main,
+            grobid_url=grobid_url,
+            allow_private_provider=allow_private_provider,
+        )
+
+    merged_entries: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    merged_diags: list[dict[str, Any]] = []
+    raw_bib_parts: list[str] = []
+    bib_paths: list[Path] = []
+    protected_inputs: list[Path] = []
+    unused_entries = 0
+    citation_contexts: dict[str, list[dict[str, Any]]] = {}
+    filenames: list[str] = []
+    source_kinds: set[str] = set()
+
+    for target in raw_list:
+        part = _load_cli_input(
+            target,
+            main=main,
+            grobid_url=grobid_url,
+            allow_private_provider=allow_private_provider,
+        )
+        filenames.append(str(part["filename"]))
+        if part.get("source_kind"):
+            source_kinds.add(str(part["source_kind"]))
+        for entry in part["entries"]:
+            eid = str(entry.get("ID") or "")
+            if eid and eid in seen_ids:
+                continue
+            if eid:
+                seen_ids.add(eid)
+            merged_entries.append(entry)
+        merged_diags.extend(part["diagnostics"])
+        if part.get("raw_bib"):
+            raw_bib_parts.append(str(part["raw_bib"]))
+        for bp in part["bib_paths"]:
+            if bp not in bib_paths:
+                bib_paths.append(bp)
+        for pi in part["protected_inputs"]:
+            if pi not in protected_inputs:
+                protected_inputs.append(pi)
+        unused_entries += int(part.get("unused_entries") or 0)
+        for ck, ctx_list in (part.get("citation_contexts") or {}).items():
+            citation_contexts.setdefault(ck, []).extend(ctx_list)
+
+    label = ", ".join(filenames[:3]) + (f" (+{len(filenames) - 3})" if len(filenames) > 3 else "")
+    return {
+        "filename": label,
+        "source_kind": next(iter(source_kinds)) if len(source_kinds) == 1 else "multi",
+        "entries": merged_entries,
+        "diagnostics": merged_diags,
+        "raw_bib": "\n\n".join(raw_bib_parts),
+        "bib_paths": bib_paths,
+        "protected_inputs": protected_inputs,
+        "unused_entries": unused_entries,
+        "used_keys": None,
+        "citation_contexts": citation_contexts,
+    }
+
+
 def _collect_safe_changes(report: dict[str, Any], lang: str) -> list[dict[str, Any]]:
     plan = core.build_review_plan(report, lang=lang)
     changes: list[dict[str, Any]] = []
@@ -302,7 +428,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     try:
         with sources.use_runtime(rt):
-            loaded = _load_cli_input(
+            loaded = _load_cli_inputs(
                 args.path,
                 main=args.main or "",
                 grobid_url=grobid_url,
@@ -325,7 +451,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
     diagnostics: list[dict[str, Any]] = loaded["diagnostics"]
 
     if args.changed_only:
-        changed_keys = _git_changed_bib_keys(loaded["bib_paths"])
+        changed_keys = _git_changed_bib_keys(
+            loaded["bib_paths"],
+            diff_base=str(getattr(args, "diff_base", "") or ""),
+        )
         if changed_keys:
             entries = [e for e in entries if e.get("ID") in changed_keys]
         else:
@@ -633,6 +762,27 @@ def _format_doctor_row(info: dict[str, Any]) -> tuple[str, str]:
     return st_text, " · ".join(parts)
 
 
+def _batch_should_fail(batch_report: dict[str, Any], fail_on: str) -> bool:
+    if fail_on == "none":
+        return False
+    totals = batch_report.get("totals") or {}
+    retracted = int(totals.get("retracted", 0))
+    high = int(totals.get("high", 0))
+    medium = int(totals.get("medium", 0))
+    if fail_on == "high":
+        return bool(high > 0 or retracted > 0)
+    if fail_on == "medium":
+        return bool(high > 0 or medium > 0 or retracted > 0)
+    return bool(
+        high > 0
+        or medium > 0
+        or retracted > 0
+        or int(totals.get("unknown", 0)) > 0
+        or int(totals.get("low", 0)) > 0
+        or int(totals.get("failed_papers", 0)) > 0
+    )
+
+
 def _cmd_batch(args: argparse.Namespace) -> int:
     lang = normalize_lang(args.lang)
     console = Console()
@@ -642,6 +792,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         workers=max(1, args.workers),
         follow_up=not args.no_followup,
         use_cache=not args.no_cache,
+        email=str(getattr(args, "email", "") or ""),
         grobid_url=grobid_url,
         lang=lang,
     )
@@ -686,7 +837,10 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             str(p.get("duplicate_groups", 0)),
         )
     console.print(table)
-    return 0
+    totals = batch_report.get("totals") or {}
+    if totals.get("papers", 0) > 0 and totals.get("failed_papers", 0) == totals.get("papers", 0):
+        return 2
+    return 1 if _batch_should_fail(batch_report, getattr(args, "fail_on", "none")) else 0
 
 
 def _cmd_enrich(args: argparse.Namespace) -> int:
@@ -797,7 +951,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_check.add_argument(
         "path",
-        help="Path or remote paper spec (arxiv:<id>, openreview:<id>, https://.../paper.pdf, paper.zip, refs.bib, paper.bbl, paper.pdf)",
+        nargs="+",
+        help="One or more paths or remote specs (arxiv:<id>, openreview:<id>, https://.../paper.pdf, paper.zip, refs.bib, paper.bbl, paper.pdf)",
     )
     p_check.add_argument("--main", default="", help="Main .tex file for multi-file projects")
     p_check.add_argument("--lang", default="zh", choices=["zh", "en"], help="Report language (zh|en)")
@@ -838,7 +993,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument(
         "--changed-only",
         action="store_true",
-        help="Verify only BibTeX entries modified in git diff",
+        help="Verify only BibTeX entries modified in git diff (or PR base / untracked files)",
+    )
+    p_check.add_argument(
+        "--diff-base",
+        default="",
+        help="Optional git base ref for --changed-only (e.g. origin/main; auto-detects GITHUB_BASE_REF in CI)",
     )
     p_check.add_argument("--no-cache", action="store_true", help="Disable metadata disk cache")
     p_check.add_argument("--no-followup", action="store_true", help="Skip second-pass follow-up")
@@ -889,7 +1049,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_batch.add_argument("--workers", type=int, default=4, help="Concurrent workers per paper")
     p_batch.add_argument("--no-cache", action="store_true", help="Disable metadata disk cache")
     p_batch.add_argument("--no-followup", action="store_true", help="Skip second-pass follow-up")
+    p_batch.add_argument("--email", default="", help="Polite contact email for Crossref API")
     p_batch.add_argument("--grobid-url", default="", help="Optional GROBID server URL for PDF parsing")
+    p_batch.add_argument(
+        "--fail-on",
+        default="none",
+        choices=["high", "medium", "any", "none"],
+        help="Exit with code 1 when batch totals match threshold (default: none)",
+    )
     p_batch.set_defaults(func=_cmd_batch)
 
     # enrich

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import tempfile
 import threading
 import time
 import uuid
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,29 @@ MAX_JOBS: int = 50
 MAX_ACTIVE_JOBS: int = 4
 SNAPSHOT_INTERVAL: float = 2.0
 PROGRESS_INTERVAL: float = 0.4
+
+
+_KNOWN_EXPORT_EXTS: frozenset[str] = frozenset(
+    {".bib", ".bbl", ".tex", ".zip", ".pdf", ".txt", ".json", ".md", ".html", ".csv", ".patch", ".tar", ".gz"}
+)
+
+
+def _safe_export_stem(filename: str) -> str:
+    """Build a clean, cross-platform export stem preserving arXiv IDs and UTF-8 names safely."""
+    raw = str(filename or "").strip()
+    if not raw:
+        return "citesieve"
+    leaf = raw.replace("\\", "/").rsplit("/", 1)[-1]
+    lower = leaf.lower()
+    if lower.endswith(".tar.gz"):
+        stem = leaf[:-7]
+    else:
+        p = Path(leaf)
+        stem = p.stem if p.suffix.lower() in _KNOWN_EXPORT_EXTS else leaf
+    stem = re.sub(r'[:*?"<>|\r\n\x00/\\]+', "-", stem)
+    stem = re.sub(r"\s+", "-", stem)
+    stem = re.sub(r"-{2,}", "-", stem).strip(".-")
+    return stem[:120] or "citesieve"
 
 
 def _utc_now() -> str:
@@ -323,6 +347,7 @@ class AuditJobs:
             "id": job["id"],
             "status": job["status"],
             "filename": job["filename"],
+            "source_kind": job.get("source_kind"),
             "lang": job["lang"],
             "created": job["created"],
             "created_at": job["created_at"],
@@ -545,29 +570,56 @@ class AuditJobs:
                         phase="follow_up",
                         force=True,
                     )
-                    for idx, res in enumerate(results):
-                        if cancel_event.is_set():
-                            break
-                        if not needs_follow_up(res):
-                            continue
-                        try:
-                            results[idx] = review_reference(
-                                by_entry[res["key"]],
-                                res,
-                                cancelled=cancel_event.is_set,
-                                evidence_prefix=job_id,
-                                lang=lang,
-                            )
-                        except Exception as exc:
-                            results[idx] = unverified_follow_up(res, exc, lang=lang)
-                        self._publish(
-                            job,
-                            results,
-                            diagnostics,
-                            complete=False,
-                            cache_hits=rt.cache_hits,
-                            phase="follow_up",
-                        )
+                    fu_targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
+                    if fu_targets:
+                        fu_workers = max(1, min(self.max_workers, len(fu_targets)))
+
+                        def _run_fu_slot(slot: int, res_snap: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+                            if cancel_event.is_set():
+                                return slot, res_snap
+                            try:
+                                updated = review_reference(
+                                    by_entry[res_snap["key"]],
+                                    res_snap,
+                                    cancelled=cancel_event.is_set,
+                                    evidence_prefix=job_id,
+                                    lang=lang,
+                                )
+                            except Exception as exc:
+                                updated = unverified_follow_up(res_snap, exc, lang=lang)
+                            return slot, updated
+
+                        if fu_workers == 1:
+                            for idx in fu_targets:
+                                if cancel_event.is_set():
+                                    break
+                                slot, updated = _run_fu_slot(idx, results[idx])
+                                results[slot] = updated
+                                self._publish(
+                                    job,
+                                    results,
+                                    diagnostics,
+                                    complete=False,
+                                    cache_hits=rt.cache_hits,
+                                    phase="follow_up",
+                                )
+                        else:
+                            with ThreadPoolExecutor(max_workers=fu_workers) as fu_pool:
+                                futs = [
+                                    sources.submit_in_context(fu_pool, _run_fu_slot, idx, results[idx])
+                                    for idx in fu_targets
+                                ]
+                                for fut in as_completed(futs):
+                                    slot, updated = fut.result()
+                                    results[slot] = updated
+                                    self._publish(
+                                        job,
+                                        results,
+                                        diagnostics,
+                                        complete=False,
+                                        cache_hits=rt.cache_hits,
+                                        phase="follow_up",
+                                    )
 
                 complete = len(results) == len(entries) and not cancel_event.is_set()
                 final_status = "completed" if complete else "cancelled"
@@ -628,10 +680,8 @@ class AuditJobs:
         final_status = "completed"
         try:
             with sources.use_runtime(rt):
+                fu_slots: list[int] = []
                 for idx, res in enumerate(results):
-                    if cancel_event.is_set():
-                        final_status = "cancelled"
-                        break
                     if res["key"] not in target_set:
                         continue
                     constraints = follow_up_constraints(res)
@@ -642,24 +692,59 @@ class AuditJobs:
                         res["follow_up_history"] = (
                             list(res.get("follow_up_history") or []) + [prev_fu]
                         )[-3:]
+                    fu_slots.append(idx)
+
+                fu_workers = max(1, min(self.max_workers, len(fu_slots))) if fu_slots else 1
+
+                def _run_continue_slot(slot: int, res_snap: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+                    if cancel_event.is_set():
+                        return slot, res_snap
                     try:
-                        results[idx] = review_reference(
-                            by_entry[res["key"]],
-                            res,
+                        updated = review_reference(
+                            by_entry[res_snap["key"]],
+                            res_snap,
                             cancelled=cancel_event.is_set,
                             evidence_prefix=job_id,
                             lang=lang,
                         )
                     except Exception as exc:
-                        results[idx] = unverified_follow_up(res, exc, lang=lang)
-                    self._publish(
-                        job,
-                        results,
-                        diagnostics,
-                        complete=False,
-                        cache_hits=rt.cache_hits,
-                        phase="follow_up",
-                    )
+                        updated = unverified_follow_up(res_snap, exc, lang=lang)
+                    return slot, updated
+
+                if fu_workers == 1:
+                    for idx in fu_slots:
+                        if cancel_event.is_set():
+                            final_status = "cancelled"
+                            break
+                        slot, updated = _run_continue_slot(idx, results[idx])
+                        results[slot] = updated
+                        self._publish(
+                            job,
+                            results,
+                            diagnostics,
+                            complete=False,
+                            cache_hits=rt.cache_hits,
+                            phase="follow_up",
+                        )
+                else:
+                    with ThreadPoolExecutor(max_workers=fu_workers) as fu_pool:
+                        futs = [
+                            sources.submit_in_context(fu_pool, _run_continue_slot, idx, results[idx])
+                            for idx in fu_slots
+                        ]
+                        for fut in as_completed(futs):
+                            slot, updated = fut.result()
+                            results[slot] = updated
+                            self._publish(
+                                job,
+                                results,
+                                diagnostics,
+                                complete=False,
+                                cache_hits=rt.cache_hits,
+                                phase="follow_up",
+                            )
+                    if cancel_event.is_set():
+                        final_status = "cancelled"
         except Exception as exc:
             with self._lock:
                 job["error"] = str(exc)
@@ -1137,7 +1222,7 @@ class AuditJobs:
             filename = job["filename"]
 
         report["run"]["execution_status"] = job["status"]
-        stem = Path(filename).stem or "citesieve"
+        stem = _safe_export_stem(filename)
 
         if fmt_norm == "md":
             content = report_markdown(report, lang=lang_norm).encode("utf-8")
@@ -1214,6 +1299,7 @@ class AuditJobs:
                     "id": job_id,
                     "status": status,
                     "filename": str(record.get("filename") or "references.bib"),
+                    "source_kind": record.get("source_kind") or (report.get("run") or {}).get("source_kind"),
                     "lang": normalize_lang(record.get("lang")),
                     "created": float(record["created"]),
                     "created_at": str(record.get("created_at") or _utc_now()),

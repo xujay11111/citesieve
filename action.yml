@@ -24,9 +24,13 @@ inputs:
     required: false
     default: "high"
   changed-only:
-    description: "Check only BibTeX entries modified in git diff"
+    description: "Check only BibTeX entries modified in git diff / PR base"
     required: false
     default: "false"
+  diff-base:
+    description: "Optional git base ref for changed-only (defaults to GITHUB_BASE_REF in PRs)"
+    required: false
+    default: ""
   no-followup:
     description: "Skip second-pass follow-up verification"
     required: false
@@ -40,7 +44,7 @@ inputs:
     required: false
     default: "3.11"
   citesieve-version:
-    description: "Optional version spec for citesieve (e.g. '==0.1.0'); empty installs latest"
+    description: "Optional version spec for citesieve (e.g. '==0.2.0'); empty installs latest"
     required: false
     default: ""
   openalex-api-key:
@@ -80,12 +84,15 @@ runs:
 
     - name: Install CiteSieve
       shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_CITESIEVE_VERSION: ${{ inputs.citesieve-version }}
       run: |
         python -m pip install --upgrade pip
-        if [ -f "${{ github.action_path }}/pyproject.toml" ]; then
-          python -m pip install "${{ github.action_path }}"
+        if [ -f "${ACTION_PATH}/pyproject.toml" ]; then
+          python -m pip install "${ACTION_PATH}[pdf]"
         else
-          python -m pip install "citesieve${{ inputs.citesieve-version }}"
+          python -m pip install "citesieve[pdf]${INPUT_CITESIEVE_VERSION}"
         fi
 
     - name: Run CiteSieve Audit
@@ -95,35 +102,49 @@ runs:
         OPENALEX_API_KEY: ${{ inputs.openalex-api-key || env.OPENALEX_API_KEY }}
         SEMANTIC_SCHOLAR_API_KEY: ${{ inputs.semantic-scholar-api-key || env.SEMANTIC_SCHOLAR_API_KEY }}
         CROSSREF_MAILTO: ${{ inputs.crossref-email || env.CROSSREF_MAILTO }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_MAIN: ${{ inputs.main }}
+        INPUT_LANG: ${{ inputs.lang }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_CHANGED_ONLY: ${{ inputs.changed-only }}
+        INPUT_DIFF_BASE: ${{ inputs.diff-base }}
+        INPUT_NO_FOLLOWUP: ${{ inputs.no-followup }}
+        INPUT_REPORT_PATH: ${{ inputs.report-path }}
+        INPUT_CROSSREF_EMAIL: ${{ inputs.crossref-email }}
       run: |
         set +e
-        CMD=(citesieve check "${{ inputs.path }}" --lang "${{ inputs.lang }}" --format md -o "${{ inputs.report-path }}" --fail-on "${{ inputs.fail-on }}" --json)
-        if [ -n "${{ inputs.main }}" ]; then
-          CMD+=(--main "${{ inputs.main }}")
+        JSON_OUT="${RUNNER_TEMP:-/tmp}/citesieve-report.json"
+        CMD=(citesieve check "$INPUT_PATH" --lang "$INPUT_LANG" --format md -o "$INPUT_REPORT_PATH" --fail-on "$INPUT_FAIL_ON" --json)
+        if [ -n "$INPUT_MAIN" ]; then
+          CMD+=(--main "$INPUT_MAIN")
         fi
-        if [ "${{ inputs.changed-only }}" = "true" ]; then
+        if [ "$INPUT_CHANGED_ONLY" = "true" ]; then
           CMD+=(--changed-only)
         fi
-        if [ "${{ inputs.no-followup }}" = "true" ]; then
+        if [ -n "$INPUT_DIFF_BASE" ]; then
+          CMD+=(--diff-base "$INPUT_DIFF_BASE")
+        fi
+        if [ "$INPUT_NO_FOLLOWUP" = "true" ]; then
           CMD+=(--no-followup)
         fi
-        if [ -n "${{ inputs.crossref-email }}" ]; then
-          CMD+=(--email "${{ inputs.crossref-email }}")
+        if [ -n "$INPUT_CROSSREF_EMAIL" ]; then
+          CMD+=(--email "$INPUT_CROSSREF_EMAIL")
         fi
 
-        "${CMD[@]}" > citesieve-report.json
+        "${CMD[@]}" > "$JSON_OUT"
         EXIT_CODE=$?
 
-        if [ -f "${{ inputs.report-path }}" ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
-          cat "${{ inputs.report-path }}" >> "$GITHUB_STEP_SUMMARY"
+        if [ -f "$INPUT_REPORT_PATH" ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
+          cat "$INPUT_REPORT_PATH" >> "$GITHUB_STEP_SUMMARY"
         fi
 
-        python - <<'PY'
+        JSON_OUT="$JSON_OUT" python - <<'PY'
         import json, os
         from pathlib import Path
         out = Path(os.environ["GITHUB_OUTPUT"])
+        report_path = os.environ.get("INPUT_REPORT_PATH", "").replace("\r", "").replace("\n", "")
         high, med, review = 0, 0, "false"
-        rp = Path("citesieve-report.json")
+        rp = Path(os.environ["JSON_OUT"])
         if rp.is_file():
             try:
                 data = json.loads(rp.read_text(encoding="utf-8"))
@@ -134,7 +155,7 @@ runs:
             except Exception:
                 pass
         with out.open("a", encoding="utf-8") as fh:
-            fh.write(f"report_path=${{ inputs.report-path }}\n")
+            fh.write(f"report_path={report_path}\n")
             fh.write(f"high_risk_count={high}\n")
             fh.write(f"medium_risk_count={med}\n")
             fh.write(f"needs_review={review}\n")

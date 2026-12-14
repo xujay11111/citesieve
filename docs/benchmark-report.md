@@ -1,4 +1,4 @@
-# CiteSieve Benchmark Report (`v0.1.0` → `v0.2-dev`)
+# CiteSieve Benchmark Report (`v0.1.0` → `v0.2.0`)
 
 CiteSieve is evaluated transparently across **both high-difficulty adversarial hallucinations and uncurated real multi-discipline papers**, with **zero `OK`-prefilter circularity**.
 
@@ -18,7 +18,7 @@ CiteSieve is evaluated transparently across **both high-difficulty adversarial h
 
 Dataset: [`benchmarks/adversarial_hallucinations.jsonl`](../benchmarks/adversarial_hallucinations.jsonl) (100 labeled positive cases across 6 realistic LLM hallucination & integrity failure modes spanning NLP/LLM, CV/Multimodal, Robotics, Systems, Security, BioMed, Materials, and Physics).
 
-| Category | Cases | Target Failure Mode | Pre-Iter 2 Baseline | `v0.2-dev` Result | Risk Breakdown |
+| Category | Cases | Target Failure Mode | Pre-Iter 2 Baseline | `v0.2.0` Result | Risk Breakdown |
 | --- | ---: | --- | ---: | ---: | --- |
 | `realistic_fabrication` | 18 | Plausible fake titles containing `module`, `framework`, `platform`, `engine`, `protocol`, `toolkit` | 100.0% | **100.0%** | 18 `high` |
 | `real_author_fake_sequel` | 18 | Famous real authors paired with plausible invented sequels | 100.0% | **100.0%** | 18 `high` |
@@ -44,7 +44,7 @@ Real references sampled without `OK` pre-filtering across 5 disciplines: `cv_mul
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | **Iter 1** | 227 | 4 | 7 | 1.76% | 4.85% | Baseline multi-discipline collection; surfaced Roman↔Arabic structural numerals (`Part 1`↔`Part I`), arXiv DataCite vs published DOI drift, 1980s print books without DOI, Zenodo 1-uploader deposits, HF DOIs, `.bbl` `\"` diacritic quote-split, and PDF appendix/table fragmentation. |
 | **Iter 2** | 206 | 3 | 1 | 1.46% | 1.94% | Applied all Iter 1 core/project/source fixes (`systems_security` reached **100% pass**); surfaced 2 classic/journal papers (`ransac`, `candor2023`) marked `high` when both Crossref and OpenAlex errored while 3 non-journal registries returned `no_match`, plus PDF `ﬁ` ligatures. |
-| **Iter 3 (`v0.2-dev`)** | **206** | **1** | **1** | **0.49%** | **0.97%** | Added Primary Registry Quorum Guard in `core/risk.py` (requiring Crossref or OpenAlex `no_match` before `UNVERIFIED` escalates to `high`), NFKC ligature normalization in `core/compare/title.py`, and 15s Crossref title-search timeout. |
+| **Iter 3 (`v0.2.0`)** | **206** | **1** | **1** | **0.49%** | **0.97%** | Added Primary Registry Quorum Guard in `core/risk.py` (requiring Crossref or OpenAlex `no_match` before `UNVERIFIED` escalates to `high`), NFKC ligature normalization in `core/compare/title.py`, and 15s Crossref title-search timeout. |
 
 ---
 
@@ -55,7 +55,7 @@ End-to-end audit of a real 77-reference arXiv paper with **zero API keys** and *
 | Version | Input Path | Wall Time | Speedup | `high` | `medium` | `NOT_FOUND` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | `v0.1.0` | PDF static extraction | `10m01s` | 1.0× | 2 | 2 | 11 |
-| **`v0.2-dev`** | **Direct `arxiv:2612.13684v1` (`main.bbl`)** | **`1m52s`** | **5.4×** | **0** | **0** | **0** |
+| **`v0.2.0`** | **Direct `arxiv:2612.13684v1` (`main.bbl`)** | **`1m52s`** | **5.4×** | **0** | **0** | **0** |
 
 **What drove the 5.4× speedup & zero false alarms**:
 1. Native arXiv source fetching (`arxiv:<id>` → `.bib` → `.bbl` → `.tex` → PDF fallback) + native multi-dialect `.bbl` parser.
@@ -108,11 +108,11 @@ PYTHONPATH=src python scripts/benchmark_runner.py \
 # 2. Head-to-head offline comparison vs upstream bibtex-verifier
 PYTHONPATH=src python scripts/compare_upstream.py
 
-# 3. Combined offline replay (100 adversarial + collected real-paper snapshot)
+# 3. Combined offline replay (100 adversarial + bundled 50-case public real-paper snapshot)
 PYTHONPATH=src python scripts/benchmark_runner.py \
   --mode offline \
   --dataset benchmarks/adversarial_hallucinations.jsonl \
-  --real-snapshot /path/to/real_snapshot.jsonl \
+  --real-snapshot benchmarks/real_public_replay.jsonl \
   --strict
 
 # 4. Collect a fresh cross-discipline real-paper snapshot (no OK pre-filtering)

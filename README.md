@@ -17,7 +17,7 @@ Try CiteSieve immediately on our bundled miniature paper (`examples/demo_paper/d
 pip install "citesieve[web]"
 
 # Audit the bundled demo paper and generate a self-contained HTML report
-citesieve check examples/demo_paper/demo_paper.zip --format html -o demo.html
+citesieve check examples/demo_paper/demo_paper.zip --lang en --format html -o demo.html
 
 # Or inspect interactively in the local zero-CDN Web Workbench
 citesieve serve
@@ -31,7 +31,7 @@ citesieve serve
 
 | Who You Are | Recommended Entry | What It Gives You |
 | --- | --- | --- |
-| **Paper Authors** | `citesieve check paper.zip --format html -o report.html`<br>`citesieve enrich refs.bib -o fixed.bib --venue-style short`<br>`citesieve serve` | Cited-only coverage from Overleaf `.zip`, 5-tier hallucination triage, duplicate detection, safe DOI/pages/venue auto-enrichment, and format-preserving `.bib`/`.patch` exports |
+| **Paper Authors** | `citesieve check paper.zip --lang en --format html -o report.html`<br>`citesieve enrich refs.bib -o fixed.bib --venue-style short`<br>`citesieve serve` | Cited-only coverage from Overleaf `.zip`, 5-tier hallucination triage, duplicate detection, safe DOI/pages/venue auto-enrichment, and format-preserving `.bib`/`.patch` exports |
 | **Reviewers & Area Chairs** | `citesieve check arxiv:2612.13684v1`<br>`citesieve check openreview:<id>`<br>`citesieve batch p1.zip arxiv:2612.13684v1 -o board.html`<br>`citesieve check paper.zip --check-claims` | Direct arXiv (`.bib`/`.bbl`/PDF) & OpenReview intake, multi-paper risk-ranked HTML/CSV leaderboards, and optional grounded in-text claim vs. public abstract checks |
 | **Coding Agents & CI Users** | GitHub Action (`action.yml`, `fail-on: high`)<br>Pre-commit hook (`citesieve-changed`)<br>`citesieve mcp` · `skills/check-citations/SKILL.md` | Automated PR citation gates (`$GITHUB_STEP_SUMMARY`), git-diff incremental commit checks (`--changed-only`), stdio MCP tools, and Agent Skill integration |
 

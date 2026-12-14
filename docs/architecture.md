@@ -320,7 +320,7 @@ Internal layout:
 | `POST /api/jobs/<id>/ack` | `200` | `{"key", "acknowledged": bool, "note"?: str}` | `{"id", "key", "acknowledged", "note", "acknowledgements"}` |
 | `POST /api/jobs/<id>/enrich` | `200` | `{"venue_style"?: "preserve"\|"short"\|"full", "keys"?: list[str], "lang"?: str}` | `{"id", "venue_style", "changes", "bib_patch": {"hunks", "patched_bib", "unified_diff", "skipped"}}` |
 | `POST /api/jobs/<id>/claims` | `200` | `{"keys"?: list[str], "contexts"?: dict, "provider"?: dict, "lang"?: str}` | `check_claims(...)` dict (merged into persisted job claim checks) |
-| `GET /api/jobs/<id>/compare/<other_id>` | `200` | — | Convergence delta (`before_risk_counts`, `after_risk_counts`, `resolved_keys`, `remaining_keys`, `status_changes`) |
+| `GET /api/jobs/<id>/compare/<other_id>` | `200` | — | Convergence delta (`before_risk_counts`, `after_risk_counts`, `delta_risk_counts`, `resolved_keys`, `remaining_risk_keys`, `new_risk_keys`, `summary`) |
 | `GET /api/jobs/<id>/export/<fmt>` | `200` | `<fmt>` ∈ `md\|html\|json\|csv\|bib\|patch`; `?lang=zh\|en` | Attachment bytes with appropriate `Content-Type` and `Content-Disposition` |
 | `GET` / `POST /api/sources/health` | `200` | Query or JSON `{"timeout"?, "grobid_url"?, "settings"?}` | `check_sources_health(...)` dict (incl. `europe_pmc`, `openlibrary`, optional `grobid`) |
 | `POST /api/assist/investigate` | `200` | `{"job_id"?, "key"?, "entry"?, "result"?, "lang"?, "provider"?}` | `{"key", "mode": "deterministic"\|"llm", "summary", "evidence_links", "next_steps", "suggested_queries"}` |

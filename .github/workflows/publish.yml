@@ -9,8 +9,45 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    name: Verify Tag, Tests & Offline Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify git tag matches pyproject.toml version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          tag = os.environ["REF_NAME"]
+          expected = f"v{version}"
+          if tag != expected:
+              raise SystemExit(f"Tag {tag!r} does not match pyproject.toml version {expected!r}")
+          print(f"Verified tag matches package version: {tag}")
+          PY
+      - name: Install package with dev & pdf extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,pdf]"
+      - name: Run lint, tests, frontend tests & strict offline benchmark
+        run: |
+          ruff check src tests scripts
+          pytest -q
+          node --test tests/web/workbench.test.cjs
+          PYTHONPATH=src python scripts/benchmark_runner.py --mode offline --real-snapshot benchmarks/real_public_replay.jsonl --strict
+
   build:
     name: Build distributions
+    needs: [verify]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

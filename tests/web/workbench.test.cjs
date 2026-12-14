@@ -595,4 +595,18 @@ describe("CiteSieve Web Workbench — HTML & CSS Structural Audits", () => {
     assert.match(mobileCss, /\.dup-popover\s*\{[^}]*position:\s*static/);
     assert.match(css, /\.ref-title\s*\{[^}]*overflow-wrap:\s*anywhere/);
   });
+
+  it("parses RFC 5987 UTF-8 Chinese and plain ASCII Content-Disposition filenames safely", () => {
+    const encodedZh = encodeURIComponent("我的论文-report.md");
+    const rfc5987 = `attachment; filename="citesieve-export.md"; filename*=UTF-8''${encodedZh}`;
+    assert.equal(ui.parseContentDispositionFilename(rfc5987, "fallback.md"), "我的论文-report.md");
+
+    const plain = 'attachment; filename="arxiv-2612.13684v1-report.html"';
+    assert.equal(
+      ui.parseContentDispositionFilename(plain, "fallback.html"),
+      "arxiv-2612.13684v1-report.html",
+    );
+
+    assert.equal(ui.parseContentDispositionFilename("", "fallback.csv"), "fallback.csv");
+  });
 });

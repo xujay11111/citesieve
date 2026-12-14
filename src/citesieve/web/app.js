@@ -1441,6 +1441,26 @@ function getTexLocation(ref) {
   return "";
 }
 
+function parseContentDispositionFilename(disp, fallback) {
+  const header = String(disp || "");
+  const extMatch = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;]+)/i);
+  if (extMatch && extMatch[1]) {
+    try {
+      const decoded = decodeURIComponent(extMatch[1].trim().replace(/^"|"$/g, ""));
+      const cleaned = decoded.replace(/[/\\]/g, "_").trim();
+      if (cleaned) return cleaned;
+    } catch {
+      /* fall through to plain filename */
+    }
+  }
+  const plainMatch = header.match(/filename\s*=\s*"([^"]+)"/i) || header.match(/filename\s*=\s*([^;]+)/i);
+  if (plainMatch && plainMatch[1]) {
+    const cleaned = plainMatch[1].trim().replace(/^"|"$/g, "").replace(/[/\\]/g, "_").trim();
+    if (cleaned) return cleaned;
+  }
+  return fallback;
+}
+
 /* ==========================================================================
    Browser Controller
    ========================================================================== */
@@ -1450,7 +1470,7 @@ function initWorkbench() {
 
   const state = {
     token: "",
-    version: "0.1.0",
+    version: "0.2.0",
     lang: loadSavedLang(),
     currentStep: 1,
     inputMode: "file",
@@ -3211,7 +3231,6 @@ function initWorkbench() {
       }
       const blob = await response.blob();
       const disp = response.headers.get("Content-Disposition") || "";
-      const match = disp.match(/filename="?([^";]+)"?/i);
       const fallbackNames = {
         html: "citesieve-report.html",
         md: "citesieve-report.md",
@@ -3220,7 +3239,7 @@ function initWorkbench() {
         csv: "citesieve-review-plan.csv",
         json: "citesieve-report.json",
       };
-      const filename = match ? match[1] : fallbackNames[fmt] || `citesieve.${fmt}`;
+      const filename = parseContentDispositionFilename(disp, fallbackNames[fmt] || `citesieve.${fmt}`);
       const dlUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = dlUrl;
@@ -3684,7 +3703,7 @@ function initWorkbench() {
   apiJson("/api/bootstrap")
     .then((data) => {
       state.token = data.token || "";
-      state.version = data.version || "0.1.0";
+      state.version = data.version || "0.2.0";
       $("app-version").textContent = `v${state.version}`;
       if (!localStorage.getItem("citesieve-lang") && (data.lang === "zh" || data.lang === "en")) {
         state.lang = data.lang;
@@ -3741,6 +3760,7 @@ const CiteSieveUI = {
   formatConvergenceSummary,
   buildJobPayload,
   getTexLocation,
+  parseContentDispositionFilename,
 };
 
 if (typeof module !== "undefined" && module.exports) {

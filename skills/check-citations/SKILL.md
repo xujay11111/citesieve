@@ -1,6 +1,6 @@
 ---
 name: check-citations
-description: Audit academic paper citations (LaTeX .zip/.tex, .bib, PDF, or plain reference lists) with CiteSieve to catch fabricated/retracted references, verify metadata against Crossref/OpenAlex/arXiv/OpenReview/DBLP/ACL, and apply surgical format-preserving .bib patches.
+description: Audit academic paper citations (LaTeX .zip/.tex, .bib, .bbl, PDF, arxiv:<id>, openreview:<id>, or plain reference lists) with CiteSieve to catch fabricated/retracted references, verify metadata across 11 registries, check optional abstract claim support, and apply surgical format-preserving .bib patches or auto-enrichment.
 ---
 
 # Check Citations with CiteSieve
@@ -12,21 +12,29 @@ Use this skill whenever the user asks to check, audit, verify, or clean up refer
 1. **Never verify citations from LLM memory alone.** Always execute CiteSieve's deterministic registry lookups via CLI (`uvx citesieve`) or MCP tools (`audit_latex_project`, `verify_bib`, `check_citation`, `export_bib_patch`).
 2. **Never fabricate or guess replacements.** Only propose or apply BibTeX edits backed by explicit evidence IDs and authoritative URLs returned by CiteSieve.
 3. **Never silently downgrade venues or drop comments.** Use `citesieve`'s surgical span-based `.bib` patcher (`export_bib_patch` or `--patch-out` / `--bib-out`) to preserve original comments, `@string` macros, key order, and delimiter style.
-4. **Distinguish metadata verification from claim verification.** CiteSieve audits bibliographic existence, retraction status, and metadata accuracy — not whether a cited paper supports a specific sentence in the prose.
+4. **Distinguish metadata verification from claim verification.** Core CiteSieve verification audits bibliographic existence, retraction status, and metadata accuracy. Optional Phase-2 claim checks (`--check-claims`) compare citing sentences strictly against publicly fetched abstracts (never full text) and never mutate bibliography risk levels.
 
 ## Quick Workflow
 
 ### Option A: CLI (Zero Install via `uvx`)
 
 ```bash
-# Audit an entire LaTeX project directory, Overleaf .zip, or .bib file
+# Audit an entire LaTeX project directory, Overleaf .zip, .bib/.bbl/.pdf, or arXiv/OpenReview paper
 uvx citesieve check path/to/paper --lang en --format md -o citation-audit.md --json > citation-audit.json
+uvx citesieve check arxiv:2612.13684v1 --lang en --format html -o arxiv-audit.html
 
-# Incremental check for PRs / edits (only changed BibTeX entries in git diff)
+# Optional Phase-2 claim consistency check against public abstracts
+uvx citesieve check path/to/paper.zip --lang en --check-claims
+
+# Incremental check for PRs / edits (only changed BibTeX entries in git diff or PR base)
 uvx citesieve check references.bib --changed-only --fail-on high
 
-# Generate a surgical unified diff (.patch) for safe format/year recommendations
+# Safely enrich missing DOI/pages/volume/venue or generate a surgical .patch diff
+uvx citesieve enrich references.bib -o references.enriched.bib --patch-out enrich.patch --venue-style short
 uvx citesieve check references.bib --patch-out references.patch
+
+# Multi-paper batch audit leaderboard
+uvx citesieve batch paper1.zip arxiv:2612.13684v1 --lang en --format html -o leaderboard.html
 ```
 
 ### Option B: MCP Tools (when `citesieve mcp` is configured)
