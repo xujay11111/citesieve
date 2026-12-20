@@ -1,33 +1,25 @@
-# CiteSieve（引筛）
+# 引筛 · CiteSieve
 
-**0.3.0b1 · 首个 0.3 测试版**。可从当前源码或本地安装包试用。遇到风险提示，请先对照原文和来源证据。[第四阶段复测与待验收项](docs/stage4-validation.md)
+[![CI](https://github.com/xujay11111/citesieve/actions/workflows/ci.yml/badge.svg)](https://github.com/xujay11111/citesieve/actions/workflows/ci.yml)　[English](README.md) · [复测记录](docs/stage4-validation.md) · [隐私说明](SECURITY.md) · [反馈引用问题](https://github.com/xujay11111/citesieve/issues/new?template=citation_edge_case.md)
 
-**面向学术论文投稿的证据链引用核查、幻觉风险分诊与格式无损 BibTeX 修订工具。**
+**DOI 能打开，论文题名也可能写错。** 引筛可以读取 BibTeX、LaTeX、Overleaf 压缩包和 PDF，逐条对照学术来源，标出题名、作者、年份和标识符的差异，并提示撤稿记录。
 
-[English README](README.md) · [公开评测报告](docs/benchmark-report.md) · [第四阶段验收调查](docs/stage4-audit.md) · [架构与接口契约](docs/architecture.md) · [部署与密钥配置](docs/deployment.md) · [安全与隐私](SECURITY.md) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
+![人为修改的演示引用，DOI 与来源一致，题名却多了两个词](docs/assets/demo-zh.png)
 
-CiteSieve 在本机纯 Python 环境中直连 **11 个权威学术数据库** 核验参考文献——**无需安装 Node.js、无需配置大模型 API、无任何外部 CDN 依赖、零遥测上传**，支持 Overleaf `.zip`、`.bib`、`.bbl`、`arxiv:<id>`、`openreview:<id>`、PDF 与远程链接，开箱即可完成投稿前全量引文体检，并生成保留原注释、键名与缩进格式的 BibTeX 局部补丁与自动补全。
+## 本机试用 · 0.3.0 Beta 1
 
----
-
-## 10 秒体验演示
-
-仓库内置的微型演示论文（`examples/demo_paper/demo_paper.zip`）包含经典文献、已撤稿文献、故意填入的无效 DOI、细微的标题改动、中间作者替换、重复引用、可补全的会议论文和未引用条目。在源码仓库根目录运行以下命令。
+准备 Python 3.10 或更新版本和 Git，在虚拟环境中运行以下两条命令。
 
 ```bash
-# 从源码安装（含 PDF 提取支持）
-python -m pip install ".[web]"
-
-# 一键核查演示论文并导出可离线查看的单文件 HTML 报告
-citesieve check examples/demo_paper/demo_paper.zip --format html -o demo.html
-
-# 或启动零配置本地 Web 工作台交互式体验
+python -m pip install "citesieve[web] @ git+https://github.com/xujay11111/citesieve.git@main"
 citesieve serve
 ```
 
-在工作台点击 **「查看完整示例」** 可打开已保存的核查结果，无需查询学术来源。运行 `citesieve check` 会实时核查，结果可能因来源可用性而异。
+打开终端显示的本地地址，点击 **查看完整示例 → 逐条复核**，选择 `he2016unsupervised`。对照[来源记录](https://doi.org/10.1109/CVPR.2016.90)，看题名里多出的 *without Supervision*。示例故意改动了部分引用，查看时无需联网查询。
 
----
+实时核查会向外部来源发送书目信息，默认不需要大模型。遇到风险提示，请先对照原文检查提取结果，尤其是 PDF。标记只用于安排复核顺序，不能据此认定学术不端。
+
+[更新日志](CHANGELOG.md) · [公开评测](docs/benchmark-report.md) · [部署与密钥](docs/deployment.md) · [架构](docs/architecture.md) · [参与贡献](CONTRIBUTING.md)
 
 ## 30 秒按角色选择入口
 
@@ -39,7 +31,11 @@ citesieve serve
 
 ---
 
-## 公开基准与横向对比亮点
+## 实测结果与局限
+
+两轮独立抽样中，高风险占比都超过了预设的 2% 上限。6 条高风险均查到解析问题。修复后定向复查 23 条，未见高风险，仍有 5 条未知。定向复查不能代替新样本验收。[查看失败案例和复现方法](docs/stage4-validation.md)。
+
+### 历史评测
 
 所有评测严格执行**无 `OK` 预筛选**原则，完整方法与复现脚本见 [docs/benchmark-report.md](docs/benchmark-report.md)：
 

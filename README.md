@@ -1,31 +1,25 @@
-# CiteSieve
+# CiteSieve · 引筛
 
-**Evidence-linked citation verification, hallucination risk triage, and format-preserving BibTeX auditing for academic manuscripts.**
+[![CI](https://github.com/xujay11111/citesieve/actions/workflows/ci.yml/badge.svg)](https://github.com/xujay11111/citesieve/actions/workflows/ci.yml)　[中文文档](README_zh.md) · [Validation](docs/stage4-validation.md) · [Privacy](SECURITY.md) · [Report a citation issue](https://github.com/xujay11111/citesieve/issues/new?template=citation_edge_case.md)
 
-[中文文档 (README_zh.md)](README_zh.md) · [Benchmark Report](docs/benchmark-report.md) · [Architecture](docs/architecture.md) · [Deployment & API Keys](docs/deployment.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+**A DOI can resolve even when the paper title is wrong.** CiteSieve compares references in BibTeX, LaTeX, Overleaf ZIPs and PDFs with scholarly records. Review differences in titles, authors, years and identifiers, and check retraction notices before submission.
 
-CiteSieve verifies references in LaTeX projects (`.zip` / `.tex`), `.bib`, `.bbl`, PDFs, `arxiv:<id>`, `openreview:<id>`, and remote PDF URLs directly against **11 authoritative scholarly registries** — with **zero LLM required**, **zero external CDN dependencies**, and **surgical in-place BibTeX patching & enrichment** that preserves your comments, citation keys, and formatting.
+![A deliberately altered demo citation has the right DOI but two extra words in its title](docs/assets/demo-en.png)
 
----
+## Try the local workbench · 0.3.0 Beta 1
 
-## 10-Second Demo
-
-Try CiteSieve immediately on our bundled miniature paper (`examples/demo_paper/demo_paper.zip`), which includes a verified classic, a fabricated DOI, a subtle antonym title corruption, a middle-coauthor swap, a duplicate citation key, an enrichable conference entry, and an uncited distractor:
+With Python 3.10+ and Git installed, run these commands in a virtual environment.
 
 ```bash
-# Install (or run directly via uvx)
-pip install "citesieve[web]"
-
-# Audit the bundled demo paper and generate a self-contained HTML report
-citesieve check examples/demo_paper/demo_paper.zip --lang en --format html -o demo.html
-
-# Or inspect interactively in the local zero-CDN Web Workbench
+python -m pip install "citesieve[web] @ git+https://github.com/xujay11111/citesieve.git@main"
 citesieve serve
 ```
 
-> Or run without installing via [`uvx`](https://docs.astral.sh/uv/): `uvx citesieve check paper.zip`
+Open the local address printed in the terminal. Choose **View full sample → Review** and select `he2016unsupervised`. Compare the added words *without Supervision* with the [Crossref record](https://doi.org/10.1109/CVPR.2016.90). The bundled example contains deliberately altered references. You can open it without sending any queries.
 
----
+Live checks send bibliographic queries to external services. The default workflow requires no LLM. Check the extracted text against the original, especially with PDFs. A flag calls for review and does not establish misconduct.
+
+[Changelog](CHANGELOG.md) · [Benchmarks](docs/benchmark-report.md) · [Deployment](docs/deployment.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md)
 
 ## 30-Second Quickstart by Persona
 
@@ -37,7 +31,11 @@ citesieve serve
 
 ---
 
-## Verified Benchmark & Head-to-Head Highlights
+## Validation and limits
+
+Two independent pilots exceeded our 2% high-risk threshold on presumed genuine references. We traced six high-risk alerts to parsing errors. A targeted recheck after fixes found no high-risk cases among 23 references, with five still unresolved. [Read the failure cases and methodology](docs/stage4-validation.md).
+
+### Earlier comparisons
 
 Evaluated transparently with **zero `OK`-prefilter circularity** — full methodology, datasets, and reproduction commands live in [docs/benchmark-report.md](docs/benchmark-report.md):
 
@@ -56,7 +54,8 @@ Reproducible offline in ~1 second via `PYTHONPATH=src python scripts/compare_ups
 
 | Evaluation | Scope | Verified Result |
 | --- | --- | --- |
-| **10-Paper 5-Discipline Live arXiv** | Uncurated CV, NLP, Robotics, Systems/Security, BioMed/Physics/Math (206 sampled refs) | **0.49% `FPR@high`**, **0.97% `FPR@(high+medium)`** |
+| **Current fixed replay** | 100 adversarial cases and 50 public references | All 100 adversarial cases flagged high or medium. The public set yielded 1 high, 16 low and 3 unknown, including a historical PDF extraction error. [Validation notes](docs/review-validation.md) |
+| **Historical 10-Paper 5-Discipline Live arXiv** | Uncurated CV, NLP, Robotics, Systems/Security, BioMed/Physics/Math (206 sampled refs) | **0.49% `FPR@high`**, **0.97% `FPR@(high+medium)`** |
 | **Live 77-Ref Cold-Start (`arXiv:2612.13684v1`)** | Zero API keys, `--no-cache`, direct `arxiv:` → `main.bbl` | **1m52s** (**5.4× faster** than `v0.1.0`), **0 high / 0 medium / 0 NOT_FOUND** |
 | **Live Grounded LLM Claim-Checking** | `DeepSeek-V4.1-Flash` against fetched public abstracts (`--check-claims`) | **100% quote grounding** verified verbatim/≥88% against source abstracts (ungrounded LLM quotes auto-downgraded to `UNVERIFIED` / `GROUNDING_FAILED`) |
 
@@ -64,20 +63,24 @@ Reproducible offline in ~1 second via `PYTHONPATH=src python scripts/compare_ups
 
 ## Web Workbench Preview
 
+Open **Review** after a check to inspect disputed fields and tied records. Choose Priority, Unresolved or Minor to focus on one group. Jump between items in the desktop queue or use the mobile navigation buttons. **Confirm & continue** saves progress. If a retry changes the evidence, the item returns for review with its notes intact.
+
 | Desktop Triage Workbench | Mobile Responsive View |
 | :---: | :---: |
 | ![CiteSieve Desktop Workbench](docs/assets/workbench-desktop.png) | ![CiteSieve Mobile Workbench](docs/assets/workbench-mobile.png) |
 
 ---
 
+The extraction preview shows up to 25 entries per page. Use **Check first** for uncertain fields and **Journal lookup** to compare titleless citations against the original text. Confirm individual entries or the visible page. Edits reset confirmation for the edited entry. Starting an audit includes all retained entries, even when filtered. Journal lookup candidates always require manual verification. See the [public extraction check](docs/extraction-preview.md).
+
 ## Key Capabilities
 
-| Capability | CiteSieve (`v0.2.0`) |
+| Capability | CiteSieve (`v0.3.0b1`) |
 | --- | --- |
 | **Zero-Config Local Engine** | Pure Python concurrent engine; no Node.js, no mandatory LLM API, zero telemetry |
 | **11 Authoritative Sources** | Crossref, DataCite, OpenAlex, arXiv (`id_list` batch + v1–v5 history), OpenReview (v2 + v1), ACL Anthology (optional local SQLite FTS5), DBLP, Semantic Scholar, **Europe PMC** (BioMed + retractions), **Open Library** (Books), GitHub CFF/Releases |
 | **Multi-Format Intake** | Overleaf `.zip`, `.tex`, `.bib`, native **`.bbl`** (`biblatex`/`natbib`/`plain`/`IEEE`/`ACM`), **`arxiv:<id>`**, **`openreview:<id>`**, direct PDF URLs, static PDF + optional **GROBID** TEI-XML |
-| **Hallucination Risk Triage** | 5-tier triage (`high` fabrication/retracted → `medium` chimera → `low` bib slip → `unknown` → `none`), Primary Registry Quorum Guard, CJK/Chinese author & title matching |
+| **Hallucination Risk Triage** | Five risk levels (`high`, `medium`, `unknown`, `low`, `none`), with evidence for retractions, metadata discrepancies, and incomplete source coverage. Risk labels prioritize review. Source quorum checks and CJK author and title matching are supported. |
 | **Duplicates, Enrich & Claims** | Automatic duplicate-citation grouping (DOI/arXiv/title+author), one-click `.bib` auto-enrichment (`preserve`/`short`/`full` venues), optional grounded **in-text claim vs. abstract check**, and `v1 → v2` convergence delta |
 | **Format-Preserving Patching** | Span-anchored `.bib` edits & unified `.patch` diffs preserving comments, `@string`, order, and braces |
 | **Reports & Privacy** | Self-contained HTML (zero CDN), structured Markdown, flat formula-safe CSV, canonical JSON (`schema_version: 2`) |
@@ -121,9 +124,15 @@ citesieve serve --port 8765
 ```
 
 Open `http://127.0.0.1:8765`:
-1. **Import (`ZIP · BIB · BBL · PDF · arXiv · OpenReview`)**: Paste an arXiv ID, OpenReview URL, or PDF URL directly into the quick-fetch bar, upload an Overleaf `.zip`/`.bib`/`.bbl`/`.pdf`, or click **Try Sample**.
+1. **Import (`ZIP · BIB · BBL · PDF · arXiv · OpenReview`)**: Paste an arXiv ID, OpenReview URL, or PDF URL directly into the quick-fetch bar, upload an Overleaf `.zip`/`.bib`/`.bbl`/`.pdf`, or click **Load sample entries**.
 2. **Review Extraction**: Inspect the source-type badge (`arXiv Source .bib/.bbl`, `OpenReview PDF`, `GROBID Parsed`), edit/add/delete/merge broken PDF rows before auditing.
-3. **Hallucination Triage, Enrich & Claims**: Filter by the 5 risk triage cards, inspect the collapsible **duplicate citation groups** pill, run **Enrich .bib** (`preserve`/`short`/`full`) or **Check Claim** (side-by-side manuscript claim vs. public abstract), view `v1 → v2` revision convergence, mark entries **Reviewed**, and export HTML, Markdown, `.bib`, `.patch`, CSV, or JSON.
+3. **Hallucination Triage, Enrich & Claims**: Filter by the 5 risk triage cards, inspect the collapsible **duplicate citation groups** pill, run **Enrich .bib** (`preserve`/`short`/`full`) or **Check Claim** (side-by-side manuscript claim vs. public abstract), view `v1 → v2` revision convergence, mark entries **Reviewed**, and export HTML, Markdown, `.bib`, `.patch`, CSV, or JSON after completion. Incomplete jobs retain partial evidence. Use **Retry affected references** to repeat lookups for entries with unresolved source failures.
+
+#### PDF comparison, batch audits and history
+
+Click a page number in a local PDF report to compare the reference with the page. The viewer highlights a unique normalized text match. After reloading the tab, history retains excerpts and page numbers without storing the full PDF in job snapshots.
+
+Batch audit runs files sequentially. Review flagged extractions and ambiguous LaTeX projects separately. Leave the tab open to preserve the queue. History supports filename search, status filters and confirmed removal of finished jobs. The workbench retains at most 50 jobs and prunes older records after 24 hours on job creation or restart.
 
 ### 3. Pre-commit Hook
 
@@ -131,8 +140,8 @@ Add to `.pre-commit-config.yaml` to audit modified BibTeX entries automatically 
 
 ```yaml
 repos:
-  - repo: https://github.com/XUJay111/citesieve
-    rev: v0.2.0
+  - repo: https://github.com/xujay11111/citesieve
+    rev: 1e31db4713c6d08770de86afd9971aab506ddd39
     hooks:
       - id: citesieve-changed
 ```
@@ -148,7 +157,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: XUJay111/citesieve@v0.2.0
+      - uses: xujay11111/citesieve@1e31db4713c6d08770de86afd9971aab506ddd39
         with:
           path: main.tex
           lang: en

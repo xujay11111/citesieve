@@ -102,8 +102,8 @@ To catch broken or fabricated citations before they are committed to a LaTeX rep
 
 ```yaml
 repos:
-  - repo: https://github.com/XUJay111/citesieve
-    rev: v0.2.0
+  - repo: https://github.com/xujay11111/citesieve
+    rev: 1e31db4713c6d08770de86afd9971aab506ddd39
     hooks:
       - id: citesieve-changed
 ```
