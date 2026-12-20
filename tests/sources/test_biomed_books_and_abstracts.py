@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from citesieve.core.compare.entry import compare_entry
+from citesieve.core.risk import assess_risk
 from citesieve.sources import abstracts as abstracts_mod
 from citesieve.sources import arxiv as arxiv_mod
 from citesieve.sources import biomed as biomed_mod
@@ -129,6 +131,88 @@ def test_europe_pmc_search_retraction_and_fetch_pmid(
     assert retracted_hits[0]["authors"] == ["Mehra MR", "Desai SS"]
     # Colon and uppercase Lucene operator AND sanitized cleanly
     assert ":" not in seen_params[-1]["query"].removeprefix("TITLE:")
+
+
+def test_europe_pmc_medline_initials_match_bibliography(monkeypatch: pytest.MonkeyPatch) -> None:
+    item = {
+        "pmid": "13295397",
+        "doi": "10.1172/jci103282",
+        "title": (
+            "A new method for measuring airway resistance in man using a body plethysmograph: "
+            "values in normal subjects and in patients with respiratory disease."
+        ),
+        "authorList": {
+            "author": [
+                {
+                    "fullName": "DUBOIS AB",
+                    "lastName": "DUBOIS",
+                    "firstName": "A B",
+                    "initials": "AB",
+                },
+                {
+                    "fullName": "BOTELHO SY",
+                    "lastName": "BOTELHO",
+                    "firstName": "S Y",
+                    "initials": "SY",
+                },
+                {
+                    "fullName": "COMROE JH Jr",
+                    "lastName": "COMROE",
+                    "firstName": "J H",
+                    "initials": "JH",
+                },
+            ]
+        },
+        "pubYear": "1956",
+        "journalTitle": "The Journal of clinical investigation",
+    }
+    monkeypatch.setattr(
+        biomed_mod, "http_get", lambda *args, **kwargs: {"resultList": {"result": [item]}}
+    )
+    rec = fetch_pmid("13295397")
+    assert rec is not None
+    assert rec["authors"] == ["A B DUBOIS", "S Y BOTELHO", "J H COMROE Jr"]
+    entry = {
+        "ID": "dubois1956",
+        "ENTRYTYPE": "article",
+        "title": item["title"].rstrip("."),
+        "author": "A. B. DuBois and S. Y. Botelho and J. H. Comroe",
+        "year": "1956",
+        "journal": "Journal of Clinical Investigation",
+    }
+    result = compare_entry(entry, api_data=rec, source="europe_pmc", match_score=100)
+    assert result["checks"]["authors"]["state"] == "matched"
+    assert result["status"] == "OK"
+    assert assess_risk(result)["level"] == "none"
+
+    for wrong_author in ("A. C. DuBois", "A. B. Smith"):
+        incorrect = dict(entry, author=f"{wrong_author} and S. Y. Botelho and J. H. Comroe")
+        result = compare_entry(incorrect, api_data=rec, source="europe_pmc", match_score=100)
+        assert result["checks"]["authors"]["state"] == "mismatch"
+        assert "AUTHOR_MISMATCH" in {issue["code"] for issue in result["issue_details"]}
+
+
+def test_europe_pmc_structured_name_fallbacks_and_suffixes() -> None:
+    item = {
+        "authorList": {
+            "author": [
+                {"collectiveName": "Study Group", "fullName": "Alternate name"},
+                {"fullName": "Smith J", "firstName": "John", "lastName": "Smith"},
+                {"fullName": "Jones II", "firstName": "I I", "lastName": "Jones", "initials": "II"},
+                {"firstName": "John", "lastName": "Smith", "suffix": "Sr."},
+                {"fullName": "Jane Doe"},
+                {"lastName": "Example"},
+            ]
+        }
+    }
+    assert biomed_mod._extract_authors(item) == [
+        "Study Group",
+        "John Smith",
+        "I I Jones",
+        "John Smith Sr.",
+        "Jane Doe",
+        "Example",
+    ]
 
 
 # ── Open Library books tests ──────────────────────────────────────────────────

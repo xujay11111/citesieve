@@ -5,6 +5,10 @@ title: "[bug]: "
 labels: bug
 ---
 
+Please share only a public or anonymized example. Remove private manuscripts, credentials and identifying paths.
+
+请仅提供公开或脱敏示例，删除未公开稿件、密钥和可识别身份的本地路径。
+
 ## Summary
 A concise description of what went wrong.
 

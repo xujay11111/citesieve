@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from citesieve.core.compare.identifiers import normalize_doi
 from citesieve.core.loader import BibInput
+from citesieve.core.locator import locator_query
 from citesieve.core.names import expand_latex_commands
 
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s<>\"{}]+", re.I)
@@ -342,7 +344,13 @@ def _extract_raw_identifiers(raw_body: str) -> tuple[str, str, str]:
         if u.startswith(("http://", "https://")) and u not in urls:
             urls.append(u)
 
-    cleaned_for_id = raw_body.replace(r"\_", "_").replace("~", " ")
+    # In older bibliographies an entire URL (sometimes with its year) is
+    # typeset in inline math. Preserve path tildes inside that explicit span.
+    cleaned_for_id = re.sub(
+        r"(?<!\\)\$(https?://[^\s$]+(?:\s*\((?:19|20)\d{2}\))?)\$|~",
+        lambda m: m[1] or " ",
+        raw_body.replace(r"\_", "_"),
+    )
     for m in _URL_RE.finditer(cleaned_for_id):
         u = _trim_url(m.group())
         if u not in urls:
@@ -368,6 +376,13 @@ def _extract_raw_identifiers(raw_body: str) -> tuple[str, str, str]:
         if aid and aid not in arxiv_ids:
             arxiv_ids.append(aid)
 
+    # Older DBLP bibliographies declare CoRR identifiers as ``CoRR, abs/YYMM.NNNN``.
+    # The CoRR venue makes the otherwise ambiguous relative abs/ path explicit.
+    if not arxiv_ids:
+        corr = re.search(r"\bCoRR\s*,\s*abs/(\d{4}\.\d{4,5}(?:v\d+)?)(?!\d)",
+                         _clean_latex_text(raw_body), re.I)
+        if corr:
+            arxiv_ids.append(corr[1])
     doi = dois[0] if dois else ""
     arxiv_id = arxiv_ids[0] if arxiv_ids else ""
     # Prefer a non-DOI, non-arXiv URL if we already have DOI/arXiv, or first URL overall
@@ -407,16 +422,18 @@ def _format_bbl_authors(raw_author_block: str) -> str:
         text = re.sub(r"[,;\s]*(?:and\s+)?(?:\bet\s+al|\bothers)\.?$", "", text, flags=re.I).strip()
 
     # Check APA "Surname, F. M., Surname2, G., and Surname3, H." format
-    apa_matches = list(_APA_AUTHOR_RE.finditer(text))
+    # The cleanup above removes the final period, including the last initial.
+    apa_text = text + "." if re.search(r"\b[A-Z]$", text) else text
+    apa_matches = list(_APA_AUTHOR_RE.finditer(apa_text))
     if apa_matches:
         cursor = 0
         valid_apa = True
         for m in apa_matches:
-            if re.sub(r"[,;&\s]|\band\b", "", text[cursor : m.start()]):
+            if re.sub(r"[,;&\s]|\band\b", "", apa_text[cursor : m.start()]):
                 valid_apa = False
                 break
             cursor = m.end()
-        if valid_apa and not re.sub(r"[,;&\s]|\band\b", "", text[cursor:]):
+        if valid_apa and not re.sub(r"[,;&\s]|\band\b", "", apa_text[cursor:]):
             names = [
                 re.sub(r"^and\s+", "", m.group(1).strip()) + ", " + m.group(2).strip()
                 for m in apa_matches
@@ -429,6 +446,13 @@ def _format_bbl_authors(raw_author_block: str) -> str:
     # Note: distinguish "Last, First" (single person with 1 comma) from "A, B, and C"
     if " and " not in text and " & " not in text and text.count(",") == 1:
         left, right = [p.strip() for p in text.split(",", 1)]
+        # Both sides are independently initial-first person names, so this is
+        # a two-author list rather than one inverted family/given name.
+        if _TITLELESS_AUTHOR_RE.fullmatch(left) and _TITLELESS_AUTHOR_RE.fullmatch(right):
+            names = [left, right]
+            if truncated:
+                names.append("others")
+            return " and ".join(names)
         # If right side has initials or single given name, treat as single "Family, Given"
         if right and (len(right.split()) <= 2 or re.search(r"\b[A-Z]\.", right)):
             res = f"{left}, {right}"
@@ -743,12 +767,264 @@ def _parse_acm_structured_bibitem(
     return entry
 
 
+# Elsevier numeric styles (e.g. elsarticle-num) omit both \newblock and title
+# quotes. The initial-first author list and publication suffix are required
+# together before splitting a comma-delimited, unquoted reference.
+_ELSARTICLE_AUTHOR_RE = re.compile(
+    r"(?:[A-Z]\.(?:-|\s+))+(?:(?:de|del|da|di|du|van|von|la|le|den|der)\s+)*"
+    r"(?P<family>[^\W\d_]+(?:[-’'][^\W\d_]+)*)"
+)
+_ELSARTICLE_JOURNAL_RE = re.compile(
+    r",\s*(?P<journal>[^,]+?)\s+(?P<volume>\d+)\s+"
+    r"(?:\((?P<number>\d+)\)\s+)?\((?P<year>(?:19|20)\d{2})\)\s*,?\s+"
+    r"(?P<pages>[A-Za-z]?\d+(?:\s*(?:--?|–)\s*[A-Za-z]?\d+)?)\.?$"
+)
+_ELSARTICLE_ARXIV_RE = re.compile(
+    r",\s*arxiv preprint arxiv:\s*"
+    r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?"
+    r"(?:,\s*(?P<year>(?:19|20)\d{2}))?\.?$",
+    re.I,
+)
+
+
+def _parse_elsarticle_numeric(cleaned: str) -> dict[str, str] | None:
+    parts = cleaned.split(",")
+    authors = []
+    for part in parts:
+        name = part.strip()
+        match = _ELSARTICLE_AUTHOR_RE.fullmatch(name)
+        if match is None or not match["family"][0].isupper():
+            break
+        authors.append(name)
+    if not authors or len(parts) < len(authors) + 2:
+        return None
+
+    # Keep all commas inside the title. Strip only a recognized publication
+    # suffix anchored at the end of the reference.
+    remainder = ",".join(parts[len(authors):]).strip()
+    if re.match(r"^[A-Z]\.", remainder):
+        # An unrecognized initial-first name may still be part of the author list.
+        return None
+    journal = _ELSARTICLE_JOURNAL_RE.search(remainder)
+    arxiv = _ELSARTICLE_ARXIV_RE.search(remainder)
+    suffix = journal or arxiv
+    if suffix is None:
+        return None
+    title = remainder[:suffix.start()].strip(" .,")
+    if not title:
+        return None
+    fields = {key: value for key, value in suffix.groupdict().items() if value}
+    fields.update({
+        "author": " and ".join(authors),
+        "title": title,
+        "ENTRYTYPE": "article" if journal else "misc",
+    })
+    return fields
+
+
+# Some physics reference styles omit article titles and provide a journal,
+# volume, locator and parenthesized year. Recognize a single complete citation
+# using known journal abbreviations and an initial-first author list.
+_TITLELESS_PAGE = r"[A-Za-z]?\d+[a-z]?(?:\s*(?:--?|–)\s*[A-Za-z]?\d+[a-z]?)?(?:\s*\(R\))?"
+_TITLELESS_PHYSICS_RE = re.compile(
+    r"(?P<authors>.+?),\s*"
+    r"(?P<journal>Phys\. Rev\.(?: [A-E]| Lett\.?)?|Phys\. Rep\.|Phys\. Lett\.(?: [AB])?|"
+    r"Int\. J\. Mod\. Phys\. [A-E]|Nucl\. Phys\.(?: [AB])?|(?:Eur\.|Euro\.?) Phys\. J\. [A-E]|Eur\. Phys\. [A-E]|"
+    r"Mod\. Phys\. Lett\. [AB]|J\. (?:of )?Phys\. [A-G]|Rev\. Mod\. Phys\.|"
+    r"Prog\. Part\. Nucl\. Phys\.|Annu?\. Rev\. Nucl\. Part\. Sci\.|"
+    r"Nucl\. Sci\. Tech\.|Sov\. Phys\. JETP\.?|At\. Data Nucl\. Data Tables|"
+    r"(?:the )?Astrophys\. J\.|Physica Scripta|Science|New J\. Phys\.|Nat\. Phys\.|Eur\. Phys\. Lett\.|"
+    r"Acta Phys\. (?:Pol\.|Polon\.) [AB]|Ann\. Phys\. \(N\. Y\.\)|Living Reviews in Relativity|"
+    r"Classical Quantum Gravity|Classical and Quantum Gravity|Gen\. Relativ\. Gravit\.|Nature \(London\)|"
+    r"Appl\. Opt\.|Opt\. Express|Rev\. Sci\. Instrum\.|Living Rev\. Relativity|Space Sci\. Rev\.|"
+    r"Ann\. Appl\. Stat\.|Mon\. Not\. R\. Astron\. Soc\.|Astrophys\. J\. Lett\.|"
+    r"Annu\. Rev\. Astron\. Astrophys\.|"
+    r"Physical Review(?: [A-E]| Letters)?|Physics Reports|Physics Letters [AB]|"
+    r"International Journal of Modern Physics [A-E]|Nuclear Physics [AB]|European Physical Journal [A-E]|"
+    r"Modern Physics Letters [AB]|Reviews of Modern Physics|"
+    r"Journal of Physics B(?:: Atomic, Molecular and Optical Physics)?|"
+    r"Journal of Physics G(?:: Nuclear and Particle Physics)?|"
+    r"Progress in Particle and Nuclear Physics|Annual Review of Nuclear and Particle Science|"
+    r"Nuclear Science and Techniques|Soviet Physics JETP)\s*"
+    r"(?:,\s*)?(?P<volume>\d+)(?:\s*,\s*|\s+)"
+    rf"(?:(?P<pages>{_TITLELESS_PAGE})\s*,?\s*\((?P<year>(?:19|20)\d{{2}})\)"
+    rf"|\((?P<year_first>(?:19|20)\d{{2}})\)\s+(?P<pages_last>{_TITLELESS_PAGE}))[.,]?"
+)
+_TITLELESS_NAME_WORD = r"[A-ZÀ-ÖØ-Þ][^\W\d_]+(?:[-’'][A-ZÀ-ÖØ-Þ]?[^\W\d_]+)*"
+_TITLELESS_SURNAME_WORD = r"[A-ZÀ-ÖØ-Þ][^\W\d_]*(?:[-’'][^\W\d_]+)*"
+_TITLELESS_PARTICLES = r"(?:de|del|da|di|du|degli|van|von|la|le|den|der)\s+"
+_TITLELESS_INITIAL = r"[A-Z][a-z]?\s*\.\s*(?:-\s*)?"
+_TITLELESS_AUTHOR_RE = re.compile(
+    rf"(?P<initials>(?:{_TITLELESS_INITIAL})+)"
+    rf"(?P<family>(?:{_TITLELESS_PARTICLES})*{_TITLELESS_SURNAME_WORD}"
+    rf"(?:\s+(?:{_TITLELESS_PARTICLES})*{_TITLELESS_SURNAME_WORD}){{0,2}})"
+)
+_TITLELESS_FULL_AUTHOR_RE = re.compile(
+    rf"{_TITLELESS_NAME_WORD}(?:\s+(?:{_TITLELESS_NAME_WORD}|[A-Z]\.)){{0,2}}"
+    rf"\s+(?:{_TITLELESS_PARTICLES})*{_TITLELESS_SURNAME_WORD}"
+)
+_TITLELESS_OTHERS_RE = re.compile(r"(?:,\s*|\s+)et\.?\s+al\.?$")
+
+
+def _parse_titleless_physics(cleaned: str) -> dict[str, Any] | None:
+    match = _TITLELESS_PHYSICS_RE.fullmatch(cleaned)
+    if match is None:
+        return None
+    author_text = match["authors"]
+    truncated = _TITLELESS_OTHERS_RE.search(author_text)
+    if truncated:
+        author_text = author_text[:truncated.start()].rstrip()
+    authors = re.split(r",\s*(?:and\s+)?|\s+and\s+", author_text)
+    explicit_and = author_text.endswith("and " + authors[-1])
+    for index, author in enumerate(authors):
+        name = _TITLELESS_AUTHOR_RE.fullmatch(author)
+        if name is not None:
+            # Preserve an explicit family particle inside a compound surname.
+            # BibTeX's comma form prevents interpreting its first part as a given name.
+            if re.search(rf"\s+{_TITLELESS_PARTICLES}", name["family"]):
+                authors[index] = f"{name['family']}, {name['initials'].strip()}"
+            continue
+        # A full name at the end of a comma-only list is ambiguous with a
+        # title. Require an explicit author conjunction or an actual initial.
+        if not _TITLELESS_FULL_AUTHOR_RE.fullmatch(author) or (
+            index and index == len(authors) - 1 and not explicit_and
+            and not re.search(r"\b[A-Z]\.", author)
+        ):
+            return None
+    fields = {
+        "author": " and ".join([*authors, "others"] if truncated else authors),
+        "title": "",
+        "journal": match["journal"],
+        "volume": match["volume"],
+        "pages": match["pages"] or match["pages_last"],
+        "year": match["year"] or match["year_first"],
+        "ENTRYTYPE": "article",
+    }
+    if truncated:
+        fields["_authors_truncated"] = True
+    return fields
+
+
+# Some bibliographies typeset a surname's accent over a roman letter in
+# inline math. Only convert these exact mid-word notations once a titleless
+# journal citation has already been recognized.
+_ROMAN_NAME_ACCENTS = {"ddot": "\u0308", "tilde": "\u0303", "hat": "\u0302"}
+_ROMAN_NAME_ACCENT_RE = re.compile(
+    r"(?<=[^\W\d_])\$\\(ddot|tilde|hat)\{\\(?:textrm|rm)\{([A-Za-z])\}\}\$(?=[^\W\d_])"
+)
+
+
+def _transparent_locator_text(raw: str, cleaned: str) -> bool:
+    """Require the exact parsed text to survive only known, transparent LaTeX markup."""
+    text = _decode_latex_diacritics(raw)
+    # The general command reader also accepts optional arguments and incomplete
+    # brace groups, so rule those out before using it for a lossless assertion.
+    if "[" in text or "]" in text:
+        return False
+    depth = 0
+    for character in text:
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    if depth:
+        return False
+    # Fonts and explicit spacing do not change the bibliographic content. The
+    # general cleaner also discards unknown control words and math wrappers;
+    # those transformations are too uncertain for a locator-ready assertion.
+    for _ in range(3):
+        for command in ("textbf", "textit", "textrm", "emph"):
+            text = _replace_cmd(text, command, 1, lambda args: args[0])
+        text = re.sub(r"\{\\(?:bf|it|rm|em|bfseries|itshape)\b\s*([^{}]*)\}", r"\1", text)
+    text = text.replace(r"\ ", " ").replace("~", " ")
+    # Plain balanced groups (e.g. {J. Xu}) also preserve their contents.
+    for _ in range(3):
+        text = re.sub(r"\{([^{}\\$]*)\}", r"\1", text)
+    return not re.search(r"[\\{}$]", text) and " ".join(text.split()) == cleaned
+
+
+def _parse_dated_url_reference(raw: str, opt_year: str) -> dict[str, Any] | None:
+    """Parse separately marked title and year followed by a month and URL."""
+    match = re.fullmatch(
+        r"(?P<authors>[^,;{}\\]+),\s*\\emph\{(?P<title>[^{}]+)\},\s*"
+        r"\\emph\{(?P<year>(?:19|20)\d{2})\},\s*"
+        r"(?P<month>January|February|March|April|May|June|July|August|September|October|November|December),\s*"
+        r"\\url\{https?://[^\s{}]+\}(?:,\s*\\emph\{(?P<publisher>[^{}]+)\})?\.?",
+        raw.strip(),
+    )
+    if not match or (opt_year and match["year"] != opt_year):
+        return None
+    names = _clean_latex_text(match["authors"]).split(" and ")
+    if not all(re.fullmatch(r"[^\W\d_][\w.’'-]*(?: [^\W\d_][\w.’'-]*){1,5}", name) for name in names):
+        return None
+    title = _clean_latex_text(match["title"])
+    if not title or re.search(r"\\|https?://", match["title"]):
+        return None
+    result = {
+        "ENTRYTYPE": "misc", "title": title, "author": " and ".join(names),
+        "year": match["year"], "month": match["month"],
+    }
+    if match["publisher"]:
+        result["publisher"] = _clean_latex_text(match["publisher"])
+    return result
+
+
+def _parse_emphasized_reference(
+    raw_body: str, previous: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Recognize a single explicitly emphasized title after an author block."""
+    emphasized = _find_cmd_args(raw_body, "emph", 1)
+    if len(emphasized) != 1:
+        return None
+    start, end, args = emphasized[0]
+    author_block = raw_body[:start].strip().rstrip(",").strip()
+    author_source = ""
+    if author_block == r"\bysame":
+        if not previous or not previous.get("author") or (
+            previous.get("_extraction_review") and not previous.get("_author_repeated_from")
+        ):
+            return None
+        author = previous["author"]
+        author_source = previous["ID"]
+    else:
+        author_text = _clean_latex_text(author_block)
+        names = re.split(r",\s*(?:and\s+)?|\s+and\s+", author_text)
+        if not all(_TITLELESS_AUTHOR_RE.fullmatch(name) for name in names):
+            return None
+        author = " and ".join(names)
+    title = _clean_latex_text(args[0]).strip(" .,;")
+    if not title:
+        return None
+    tail = _clean_latex_text(raw_body[end:]).strip(" .,;")
+    journal = _ELSARTICLE_JOURNAL_RE.fullmatch(", " + tail)
+    fields: dict[str, Any] = {"author": author, "title": title, "ENTRYTYPE": "misc"}
+    if journal:
+        fields.update({key: value for key, value in journal.groupdict().items() if value})
+        fields["ENTRYTYPE"] = "article"
+    elif re.fullmatch(r"preprint", tail, re.I):
+        pass
+    elif author_source:
+        # The explicitly delimited title and preceding author are clear. Retain
+        # the unknown container in the raw reference rather than guessing its type.
+        date = re.search(r"\(((?:19|20)\d{2})\)$", tail)
+        if date:
+            fields["year"] = date[1]
+    else:
+        return None
+    if author_source:
+        fields["_author_repeated_from"] = author_source
+    return fields
+
+
 def _parse_single_bibitem(
     key: str,
     opt_arg: str,
     raw_body: str,
     *,
     source_file: str = "",
+    previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Parse one \\bibitem[opt]{key} body into a clean BibTeX-compatible dict."""
     opt_year_m = _YEAR_RE.search(_clean_latex_text(opt_arg)) if opt_arg else None
@@ -766,6 +1042,22 @@ def _parse_single_bibitem(
     title = ""
     venue_blocks: list[str] = []
     year = ""
+    extraction_review = False
+    locator_ready = False
+    publication_fields: dict[str, Any] = {}
+
+    # Author-year styles such as AAAI put the publication year in its own
+    # block before the title. A conflicting citation label is ambiguous.
+    year_block = None
+    if len(blocks) >= 2:
+        year_block = re.fullmatch(r"((?:19|20)\d{2})[a-z]?\.?", _clean_latex_text(blocks[1]).strip())
+    if year_block:
+        block_year = year_block.group(1)
+        if len(blocks) >= 3 and (opt_year == block_year or (not opt_year and len(blocks) >= 4)):
+            year = block_year
+            del blocks[1]
+        else:
+            extraction_review = True
 
     if len(blocks) >= 2:
         first_raw = _decode_latex_diacritics(blocks[0])
@@ -780,7 +1072,7 @@ def _parse_single_bibitem(
         else:
             # Standard natbib / plain / unsrt / abbrv / IEEEtran with \newblock before title
             ym_first = _YEAR_RE.search(_clean_latex_text(first_raw))
-            if ym_first:
+            if ym_first and not year:
                 year = ym_first.group(1)
             author = _format_bbl_authors(first_raw)
 
@@ -863,25 +1155,83 @@ def _parse_single_bibitem(
             from citesieve.project.intake import literal_fields
 
             cleaned_flat = _clean_latex_text(raw_decoded)
-            parsed = literal_fields(cleaned_flat, 1)
-            title = str(parsed.get("title") or "")
-            title, trailing_yr = _strip_trailing_year(title)
-            author = str(parsed.get("author") or "")
-            year = str(parsed.get("year") or trailing_yr or opt_year or "")
-            doi = doi or str(parsed.get("doi") or "")
-            arxiv_id = arxiv_id or str(parsed.get("eprint") or "")
-            url = url or str(parsed.get("url") or "")
-            # Pass only the post-title tail to venue extraction so author+title never leak into journal
-            tail_blocks: list[str] = []
-            if title:
-                t_idx = cleaned_flat.find(title)
-                if t_idx >= 0:
-                    tail = cleaned_flat[t_idx + len(title) :].strip(" .,;:")
-                    if tail:
-                        tail_blocks = [tail]
-            etype, venue_fld, venue_val = _extract_venue_and_type(
-                tail_blocks, arxiv_id=arxiv_id, url=url
-            )
+            numeric_fields = _parse_titleless_physics(cleaned_flat)
+            if numeric_fields is not None:
+                extraction_review = True
+                locator_raw = _ROMAN_NAME_ACCENT_RE.sub(
+                    lambda match: unicodedata.normalize("NFC", match[2] + _ROMAN_NAME_ACCENTS[match[1]]), raw_body
+                )
+                if locator_raw != raw_body:
+                    corrected_text = _clean_latex_text(locator_raw)
+                    corrected_fields = _parse_titleless_physics(corrected_text)
+                    if (
+                        corrected_fields is not None
+                        and all(corrected_fields[field] == value for field, value in numeric_fields.items() if field != "author")
+                        and _transparent_locator_text(locator_raw, corrected_text)
+                    ):
+                        cleaned_flat = corrected_text
+                        numeric_fields = corrected_fields
+                    else:
+                        locator_raw = raw_body
+                transparent = (
+                    (not opt_year or opt_year == numeric_fields["year"])
+                    and _transparent_locator_text(locator_raw, cleaned_flat)
+                )
+                if numeric_fields.get("_authors_truncated"):
+                    if not transparent:
+                        numeric_fields = None
+                else:
+                    locator_ready = transparent
+            else:
+                numeric_fields = _parse_dated_url_reference(raw_body, opt_year) or _parse_emphasized_reference(
+                    raw_body, previous
+                )
+                if numeric_fields is not None:
+                    extraction_review = bool(numeric_fields.get("_author_repeated_from"))
+                else:
+                    numeric_fields = _parse_elsarticle_numeric(cleaned_flat)
+            if numeric_fields is not None:
+                title = numeric_fields.pop("title")
+                author = numeric_fields.pop("author")
+                year = numeric_fields.pop("year", opt_year)
+                etype = numeric_fields.pop("ENTRYTYPE")
+                venue_fld = "journal"
+                venue_val = numeric_fields.pop("journal", "")
+                publication_fields = numeric_fields
+            else:
+                extraction_review = True
+                parsed = literal_fields(cleaned_flat, 1)
+                title = str(parsed.get("title") or "")
+                title, trailing_yr = _strip_trailing_year(title)
+                author = str(parsed.get("author") or "")
+                year = str(parsed.get("year") or trailing_yr or opt_year or "")
+                doi = doi or str(parsed.get("doi") or "")
+                arxiv_id = arxiv_id or str(parsed.get("eprint") or "")
+                url = url or str(parsed.get("url") or "")
+                # Pass only the post-title tail to venue extraction so author+title never leak into journal
+                tail_blocks: list[str] = []
+                if title:
+                    t_idx = cleaned_flat.find(title)
+                    if t_idx >= 0:
+                        tail = cleaned_flat[t_idx + len(title) :].strip(" .,;:")
+                        if tail:
+                            tail_blocks = [tail]
+                etype, venue_fld, venue_val = _extract_venue_and_type(
+                    tail_blocks, arxiv_id=arxiv_id, url=url
+                )
+
+    # A second bracketed journal reference following a complete citation
+    # can be a translated edition. Do not accept it as a clean title.
+    if len(blocks) == 2 and re.search(r"\(\d{4}\)\.?$", _clean_latex_text(blocks[0])) and re.fullmatch(
+        r"\[.+\(\d{4}\)\]\.?", _clean_latex_text(blocks[1])
+    ):
+        extraction_review = True
+
+    if year_block and re.match(r"^In\s+(?:Proceedings|Proc\.)\b", title, re.I):
+        # No title between the standalone year and the proceedings block.
+        etype, venue_fld, venue_val = _extract_venue_and_type(blocks[1:], arxiv_id=arxiv_id, url=url)
+        title = ""
+        extraction_review = True
 
     entry: dict[str, Any] = {
         "ID": key,
@@ -890,7 +1240,8 @@ def _parse_single_bibitem(
         "_raw_reference": raw_body.strip(),
         "_source_file": source_file,
         "_source_format": "bbl",
-        "_extraction_review": False,
+        "_extraction_review": extraction_review,
+        **publication_fields,
     }
     if author:
         entry["author"] = author
@@ -905,6 +1256,8 @@ def _parse_single_bibitem(
         entry["archiveprefix"] = "arXiv"
     if url:
         entry["url"] = url
+    if locator_ready and locator_query(entry):
+        entry["_locator_ready"] = True
     entry["_declared_fields"] = {k: v for k, v in entry.items() if not k.startswith("_")}
     return entry
 
@@ -936,15 +1289,31 @@ def _parse_bibitem_bbl(text: str, *, source_file: str = "") -> list[dict[str, An
         items.append((m.start(), key_end, opt_arg, key.strip()))
         pos = key_end
 
+    repeat_definitions = [
+        args[1].strip()
+        for command in ("newcommand", "providecommand", "renewcommand")
+        for _, _, args in _find_cmd_args(text, command, 2)
+        if args[0].strip() == r"\bysame"
+    ]
+    repeat_author = len(repeat_definitions) == 1 and bool(re.fullmatch(
+        r"(?:\\leavevmode\s*)?\\hbox\s*to\s*\d+(?:\.\d+)?em\s*\{\\hrulefill\}\s*(?:\\thinspace)?",
+        repeat_definitions[0],
+    ))
     entries: list[dict[str, Any]] = []
     for idx, (_cmd_start, body_start, opt_arg, key) in enumerate(items):
         body_end = items[idx + 1][0] if idx + 1 < len(items) else len(region)
         raw_body = region[body_start:body_end].strip()
-        if not key:
-            key = f"bbl-{idx + 1:03d}"
-        entries.append(
-            _parse_single_bibitem(key, opt_arg, raw_body, source_file=source_file)
+        entry = _parse_single_bibitem(
+            key or f"bbl-{idx + 1:03d}", opt_arg, raw_body, source_file=source_file,
+            previous=entries[-1] if repeat_author and entries else None,
         )
+        if not key:
+            entry.pop("_locator_ready", None)
+        entries.append(entry)
+    key_counts = Counter(entry["ID"] for entry in entries)
+    for entry in entries:
+        if key_counts[entry["ID"]] > 1:
+            entry.pop("_locator_ready", None)
     return entries
 
 
@@ -958,11 +1327,68 @@ def parse_bbl(text: str, *, source_file: str = "") -> list[dict[str, Any]]:
     return []
 
 
+def disambiguate_bbl_keys(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep repeated bibliographic records apart using unique, local working keys."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        groups.setdefault(entry["ID"], []).append(entry)
+    reserved = set(groups)
+    diagnostics = []
+    for original_key, group in groups.items():
+        if len(group) == 1:
+            continue
+        for entry in group:
+            entry["_original_key"] = original_key
+            entry.pop("_locator_ready", None)
+            # A citation to the original key cannot identify which record was intended.
+            entry.pop("_citation_locations", None)
+        number = 2
+        for entry in group[1:]:
+            working_key = f"{original_key}__duplicate_{number}"
+            while working_key in reserved:
+                number += 1
+                working_key = f"{original_key}__duplicate_{number}"
+            reserved.add(working_key)
+            entry["ID"] = working_key
+            number += 1
+        working_keys = ", ".join(entry["ID"] for entry in group)
+        diagnostics.append({
+            "code": "DUPLICATE_BBL_KEY",
+            "key": original_key,
+            "file": group[0].get("_source_file", ""),
+            "severity": "warning",
+            "message": (
+                f"Duplicate bibliography key '{original_key}': retained {len(group)} records "
+                f"with working keys {working_keys}. Citations to this key are ambiguous; "
+                "review the original manuscript before assigning them to a record."
+            ),
+        })
+    return diagnostics
+
+
+def omit_ambiguous_bbl_contexts(
+    entries: list[dict[str, Any]], contexts: dict[str, list[dict[str, Any]]]
+) -> dict[str, list[dict[str, Any]]]:
+    """Do not associate manuscript claims with any record sharing a citation key."""
+    ambiguous = {key for entry in entries if "_original_key" in entry
+                 for key in (entry["ID"], entry["_original_key"])}
+    if not ambiguous:
+        return contexts
+    return {
+        key: [
+            {**item, "co_cited_keys": [k for k in item.get("co_cited_keys", []) if k not in ambiguous]}
+            for item in items
+        ]
+        for key, items in contexts.items() if key not in ambiguous
+    }
+
+
 def inspect_bbl(
     path_or_text: Path | str,
     *,
     is_text: bool = False,
     source_file: str = "",
+    disambiguate_keys: bool = True,
 ) -> BibInput:
     """Read and parse a .bbl file (or raw .bbl text) into a BibInput object."""
     if is_text:
@@ -984,6 +1410,8 @@ def inspect_bbl(
                 "message": "No bibliography entries found in .bbl source",
             }
         )
+    if disambiguate_keys:
+        diagnostics.extend(disambiguate_bbl_keys(entries))
     return BibInput(entries=entries, diagnostics=diagnostics, raw_text=raw_text)
 
 

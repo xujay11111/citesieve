@@ -48,7 +48,7 @@ CiteSieve is built for unpublished academic manuscripts under peer review. Prote
 If you discover a security vulnerability (SSRF bypass, archive extraction escape, XSS in HTML reports or the Web Workbench, token bypass, or secret leakage):
 
 1. **Please do NOT open a public GitHub issue** with exploit details before maintainers have had a chance to patch it.
-2. Report privately via **GitHub Security Advisories** (`Security` → `Advisories` → `Report a vulnerability`) on [`https://github.com/XUJay111/citesieve`](https://github.com/XUJay111/citesieve), or contact the maintainer privately with:
+2. Report privately via **GitHub Security Advisories** (`Security` → `Advisories` → `Report a vulnerability`) on [`https://github.com/xujay11111/citesieve`](https://github.com/xujay11111/citesieve), or contact the maintainer privately with:
    - Affected version and component (e.g., `sources/http.py`, `project/arxiv_source.py`, `web/app.js`);
    - Minimal offline reproduction steps or proof-of-concept;
    - Impact assessment and suggested remediation (if known).

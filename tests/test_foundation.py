@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import citesieve
 from citesieve.i18n import (
     DEFAULT_LANG,
@@ -27,7 +30,9 @@ from citesieve.models import (
 
 
 def test_version_and_constants() -> None:
-    assert citesieve.__version__ == "0.2.0"
+    config = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    version = re.search(r'^version = "([^"]+)"$', config, re.MULTILINE)
+    assert version and citesieve.__version__ == version[1]
     assert SCHEMA_VERSION == 2
     assert ENTRY_STATUSES == ("OK", "WARNING", "ERROR", "NOT_FOUND", "UNVERIFIED")
     assert RISK_LEVELS == ("high", "medium", "low", "unknown", "none")

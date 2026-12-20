@@ -41,6 +41,18 @@ DISTINCTIVE_TITLE_WORDS: int = 4
 _NON_PAPER_TYPES = frozenset({"online", "software", "webpage", "manual"})
 _BOOK_TYPES = frozenset({"book", "inbook", "booklet"})
 _NON_PAPER_PATH_RE = re.compile(r"/(?:blog|docs|documentation|help)(?:[/?#]|$)", re.I)
+_HF_REPO_PATH = r"[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*/?"
+_HF_HOWPUBLISHED_RE = re.compile(
+    r"Hugging Face (?:"
+    r"model card,\s*https?://(?:www\.)?huggingface\.co/"
+    r"(?!(?:api|blog|collections|datasets|docs|models|organizations|papers|settings|spaces|users)/)"
+    r"|dataset,\s*https?://(?:www\.)?huggingface\.co/datasets/"
+    r")" + _HF_REPO_PATH,
+    re.I | re.ASCII,
+)
+_NVD_RECORD_RE = re.compile(
+    r"https?://nvd\.nist\.gov/vuln/detail/(CVE-\d{4}-\d{4,})/?", re.I | re.ASCII
+)
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 DISTINCTIVE_CJK_CHARS: int = 8
 
@@ -49,14 +61,15 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "RES_TYPE": "条目明确声明为软件、网页或手册",
         "RES_GITHUB": "链接指向 GitHub 仓库或项目页",
         "RES_HF": "链接指向 Hugging Face 平台页面",
+        "RES_NVD_CVE": "链接指向与题名编号一致的 NIST 国家漏洞数据库记录",
         "RES_HF_DOI": "DOI 属于 Hugging Face 模型/数据集前缀（10.57967/hf/*）",
         "RES_GITHUB_IO": "链接指向 GitHub Pages 项目主页",
         "RES_DOCS_HOST": "链接指向文档站点（docs.*）",
         "RES_BLOG_PATH": "链接指向博客、文档或帮助中心路径",
         "RETRACTED": "外部权威数据库标记该文献已撤稿",
-        "ARXIV_NOT_FOUND": "引用的 arXiv 编号不存在",
+        "ARXIV_NOT_FOUND": "未查到引用的 arXiv 编号",
         "ARXIV_MISMATCH": "arXiv 编号与按题名找到的文献不一致",
-        "DOI_ABSENT": "DOI 在 Crossref 与 DataCite 均不存在",
+        "DOI_ABSENT": "Crossref 与 DataCite 均未查到该 DOI",
         "ID_TITLE_MISMATCH": "标识符指向题名不同的另一篇文献",
         "ARXIV_TITLE_MISMATCH": "引用的 arXiv 记录与提交的题名不一致",
         "ARXIV_DOI_MISMATCH": "arXiv 记录的 DOI 与提交的 DOI 不一致，请核对所引版本",
@@ -68,7 +81,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "图书/专著条目在学术论文数据库中覆盖有限，暂无法仅凭论文检索确认存在性，请核对 ISBN 或出版商目录"
         ),
         "PDF_GLUED_UNKNOWN": "题名疑似包含 PDF 提取粘连伪影（长连续无空格词段），暂无法确认文献存在性，请对照原文核对",
-        "NEAR_TITLE_NO_OVERLAP": "存在题名几乎相同的文献「{title}」，但作者没有交集",
+        "NEAR_TITLE_NO_OVERLAP": "存在题名几乎相同的文献「{title}」，但未能确认两份署名一致",
         "MULTI_SOURCE_NOT_FOUND": "已完成检索的 {count} 个来源均未找到匹配记录",
         "MULTI_SOURCE_NOT_FOUND_FAILED": "（另有 {failed} 个来源未能访问）",
         "PRIMARY_REGISTRY_UNAVAILABLE": (
@@ -79,7 +92,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "题名过于常见（{words} 个词），匹配到的可能是同名文献；请补充 DOI 或 arXiv 编号后复核"
         ),
         "AUTHOR_MAJORITY_MISMATCH": "{prefix}题名一致或相近，但至少半数作者与来源不一致（{wrong}/{declared} 位）",
-        "AUTHOR_SIGNIFICANT_MISMATCH": "{prefix}题名一致或相近，但多位或较高比例作者与来源不一致（{wrong}/{declared} 位），疑似局部篡改或拼接",
+        "AUTHOR_SIGNIFICANT_MISMATCH": "{prefix}题名一致或相近，但多位或较高比例作者与来源不一致（{wrong}/{declared} 位），请核对原始署名",
         "AUTHOR_PARTIAL_MISMATCH": "{prefix}少数作者与来源不一致（{wrong}/{declared} 位），可能是姓名格式或署名错误",
         "AUTHOR_CONFLICT_NEUTRAL": "{prefix}题名一致或相近，但作者名单与来源存在冲突，请核对原始署名",
         "TITLE_MISMATCH_MED": "找到的最接近文献题名存在关键差异（否定词、反义词、编号或整体不同）",
@@ -114,6 +127,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "RES_TYPE": "entry explicitly declared as software, webpage, or manual",
         "RES_GITHUB": "URL points to a GitHub repository/page",
         "RES_HF": "URL points to a Hugging Face page",
+        "RES_NVD_CVE": "URL points to a NIST National Vulnerability Database record matching the cited CVE identifier",
         "RES_HF_DOI": "DOI belongs to Hugging Face model/dataset prefix (10.57967/hf/*)",
         "RES_GITHUB_IO": "URL points to a GitHub Pages site",
         "RES_DOCS_HOST": "URL points to a documentation host (docs.*)",
@@ -139,7 +153,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "cannot determine existence without checking the original source"
         ),
         "NEAR_TITLE_NO_OVERLAP": (
-            "A work with a nearly identical title exists ('{title}'), but its authors do not overlap"
+            "A work with a nearly identical title exists ('{title}'), but the author match is uncertain"
         ),
         "MULTI_SOURCE_NOT_FOUND": "No matching record found across {count} completed title searches",
         "MULTI_SOURCE_NOT_FOUND_FAILED": " ({failed} additional sources failed to respond)",
@@ -158,7 +172,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "AUTHOR_SIGNIFICANT_MISMATCH": (
             "{prefix}Title matches or is similar, but a substantial share of authors differ "
-            "({wrong}/{declared} unmatched); suspected partial coauthor swap"
+            "({wrong}/{declared} unmatched); verify original authorship"
         ),
         "AUTHOR_PARTIAL_MISMATCH": (
             "{prefix}A small share of authors differ from source ({wrong}/{declared} unmatched); "
@@ -256,6 +270,17 @@ def resource_reasons(result: dict[str, Any], *, lang: str = "zh") -> list[str]:
 
     url = str(fields.get("url") or "").strip()
     if not url:
+        if kind == "misc" and not any(
+            fields.get(name) for name in ("eprint", "pmid", "pmcid", "isbn", "issn")
+        ):
+            howpublished = str(fields.get("howpublished") or "").strip()
+            note = str(fields.get("note") or "").strip()
+            if _HF_HOWPUBLISHED_RE.fullmatch(howpublished):
+                signals.append(_msg("RES_HF", resolved_lang))
+            elif (match := _NVD_RECORD_RE.fullmatch(note)) and (
+                match.group(1).casefold() == str(fields.get("title") or "").strip().casefold()
+            ):
+                signals.append(_msg("RES_NVD_CVE", resolved_lang))
         return signals
 
     try:
@@ -714,6 +739,9 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
     resolved_lang = normalize_lang(lang)
     status = str(result.get("status") or "")
     codes = _issue_codes(result)
+    if (result.get("locator_lookup") or result.get("manual_only")) and status == "UNVERIFIED" and "RETRACTED" not in codes:
+        return {"level": "unknown", "label": risk_label("unknown", resolved_lang),
+                "reasons": result["issues"][:1]}
     fields = _entry_fields(result)
     trace = result.get("source_trace") or []
 

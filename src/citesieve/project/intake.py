@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
+from bisect import bisect_right
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,13 @@ _ARXIV_RE = re.compile(
     re.I,
 )
 _URL_RE = re.compile(r'https?://[^\s<>"{}]+', re.I)
-_HEADING_RE = re.compile(r"(?im)^\s*(?:\d+[.\s]+)?(?:references|bibliography|参考文献)\s*$")
+_HEADING_RE = re.compile(r"(?im)^\s*(?:\d+[.\s]+)?(?:references|reference[ \t]+list|bibliography|参考文献)[ \t]*:?[ \t]*$")
+_FLATTENED_APA_HEADING_RE = re.compile(
+    r"(?m)^[ \t]*(?i:references|bibliography)[ \t]+"
+    r"[A-ZÀ-ÖØ-Þ][\w’' -]+,[ \t]+[A-Z]\.[^\n]+"
+    r"\((?:19|20)\d{2}[a-z]?\)\.[^\n]+"
+    r"\((?:19|20)\d{2}[a-z]?\)\."
+)
 _POST_REF_HEADING_WORDS = (
     r"appendix|appendices|"
     r"supplementary[ \t]+(?:materials?|information|tables?|figures?|fig\.?|methods?|notes?|text|data)|"
@@ -63,6 +70,7 @@ _SECTION_END_RE = re.compile(
     r")[ \t]*$"
 )
 _ALPHA_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]{2,}|[\u4e00-\u9fff]{2,}")
+_PDF_REFERENCE_SPACING_RE = re.compile(r"(?<=\w)-\s+(?=[a-z])|\s+")
 _APA_PERSON_RE = re.compile(
     r"(?:^|[,;&]\s*|\band\s+)([\w’\' ¸´-]+),\s*((?:[A-Z]\.(?:[A-Za-z]\.)*(?:-[A-Za-z]\.)?\s*)+)"
 )
@@ -213,12 +221,19 @@ def _clean_pdf_page(text: str, number: int, repeated_edges: set[str]) -> str:
     text = re.sub(r"(?m)(?:^[ \t]*\d+[ \t]*\n){5,}", "", text)
     lines = text.splitlines()
     first = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if first is not None and lines[first].strip() == str(number) and lines[first].startswith(" "):
+        lines.pop(first)
+        first = next((i for i, line in enumerate(lines) if line.strip()), None)
     if first is not None and _page_edge(lines[first], number) in repeated_edges:
         lines.pop(first)
     while lines and not lines[-1].strip():
         lines.pop()
     if lines and lines[-1].strip() == str(number):
         lines.pop()
+    if len(lines) >= 2 and lines[-1].strip().isdigit() and re.fullmatch(r"_{10,}", lines[-2].strip()):
+        # Some documents print their own folio below a horizontal divider.
+        # The folio may differ from the physical PDF page index.
+        del lines[-2:]
     return "\n".join(lines)
 
 
@@ -268,10 +283,32 @@ def _apa_author_prefix(text: str) -> str:
     return text[:cursor].rstrip() if cursor else ""
 
 
+_CHICAGO_AUTHOR_DATE_RE = re.compile(
+    r'(?m)^[ \t]*(?P<authors>[A-ZÀ-ÖØ-Þ][^\d“”"/:\n]{1,240}'
+    r'(?:\n[A-ZÀ-ÖØ-Þ][^\d“”"/:\n]{1,160}){0,2}?)'
+    r'\.\s+(?P<date>(?:19|20)\d{2}[a-z]?\.|n\.d\.)\s+(?=[“"])'
+)
+_CHICAGO_TITLE_DATE_RE = re.compile(
+    r'(?m)^[ \t]*[“"][^“”"\n]{4,250}[”"]\s+(?:n\.d\.|(?:19|20)\d{2}[a-z]?\.)'
+)
+
+
 def _reference_parts(raw: str) -> tuple[str, str, str, str]:
     text = " ".join(raw.split())
     text = re.sub(r"\b([A-Z])[ \t]+\.", r"\1.", text)
     text = re.sub(r"^(?:\[\d+\]|\d+[.)])\s+", "", text)
+    # Author–date bibliographies also use '(year):' with full given names
+    # and a first surname before a comma.
+    colon_date = re.match(r"^(.{2,400}?)\s+(\((?:19|20)\d{2}[a-z]?\):)\s+", text)
+    if colon_date and not re.search(r"[:/]", colon_date[1]):
+        return text, colon_date[1], text[colon_date.end():], colon_date[2]
+    chicago_date = _CHICAGO_AUTHOR_DATE_RE.match(text)
+    if chicago_date:
+        return text, chicago_date["authors"], text[chicago_date.end():], chicago_date["date"]
+    chicago_title = _CHICAGO_TITLE_DATE_RE.match(text)
+    if chicago_title:
+        date = re.search(r"(?:n\.d\.|(?:19|20)\d{2}[a-z]?\.)$", chicago_title[0])
+        return text, "", text, date[0] if date else ""
     dated = re.search(r"\((?:19|20)\d{2}[a-z]?\)\.\s+", text)
     apa_prefix = _apa_author_prefix(text)
     if (
@@ -472,15 +509,28 @@ def split_references(text: str) -> list[str]:
     text = text.strip()
     if not text:
         return []
-    bracket_starts = list(re.finditer(r"(?m)^[ \t]*\[\d+\][ \t]+", text))
+    bracket_starts = list(re.finditer(r"(?m)^[ \t]*\[\d+\][ \t]+(?=\S)", text))
     if re.match(r"\[\d+\]", text) or len(bracket_starts) >= 2:
         starts = bracket_starts
     else:
-        starts = list(re.finditer(r"(?m)^[ \t]*\d{1,3}[.)][ \t]+", text))
+        # A wrapped page range can end with a line such as "148. ".
+        # Treat decimal labels as numbering only when the section begins with one.
+        starts = list(re.finditer(r"(?m)^[ \t]*\d{1,3}[.)][ \t]+(?=\S)", text))
+        if starts and starts[0].start() != 0:
+            starts = []
     if starts:
         return [
             text[m.start() : starts[i + 1].start() if i + 1 < len(starts) else len(text)].strip()
             for i, m in enumerate(starts)
+        ]
+    chicago_starts = sorted(
+        match.start() for pattern in (_CHICAGO_AUTHOR_DATE_RE, _CHICAGO_TITLE_DATE_RE)
+        for match in pattern.finditer(text)
+    )
+    if len(chicago_starts) >= 2 and chicago_starts[0] == 0:
+        return [
+            text[start:end].strip()
+            for start, end in zip(chicago_starts, chicago_starts[1:] + [len(text)], strict=True)
         ]
     author_start = re.compile(r"^[ \t]*[A-ZÀ-ÖØ-Þ][\w’' -]+,[ \t]+[A-Z]\.")
     blocks: list[str] = []
@@ -523,6 +573,37 @@ _TITLE_VENUE_SPLIT_RE = re.compile(
     r")"
 )
 
+_SPACED_JOURNAL_TAIL_RE = re.compile(
+    # Require a title boundary, capitalized venue, volume(issue), locator and year.
+    # Keep terminal question marks and exclamation marks in the title.
+    r"(?:\.|。|(?<=[?!？！]))\s+"
+    r"(?=[A-Z][a-z]+(?:[ -]+[A-Z][a-z]+){0,5}\s*,\s*"
+    r"\d+\s*\(\s*\d+\s*\)\s*[:,]\s*"
+    r"[A-Za-z]?\d+(?:\s*[-–—]\s*\d+)?\s*,\s*(?:19|20)\d{2}[a-z]?\b)"
+)
+
+
+_APA_JOURNAL_TAIL_RE = re.compile(
+    r"(?:\.|。|(?<=[?!？！]))\s+"
+    r"(?=[A-Z][\w &'’()/–-]{1,95},\s*\d{1,5}\s*"
+    r"(?:\(\s*\d{1,4}(?:\s*[–-]\s*\d{1,4})?\s*\))?\s*,\s*"
+    r"[A-Za-z]?\d{1,9}(?:\s*[–—-]\s*\d{1,9})?\s*(?:\.|$))"
+)
+
+_COLON_DATE_TITLE_TAIL_RE = re.compile(
+    r",\s+(?=(?:in:\s|\d{1,2}(?:st|nd|rd|th)?\.?\s+Ed\.|"
+    r"available online\b|[A-Z][\w ]{1,60}\s+(?:Research|Discussion) Paper\b))",
+    re.I,
+)
+
+
+# Require an explicit numbered series after a capitalized institution.
+# A comma inside a title by itself does not establish a publisher boundary.
+_SERIES_TAIL_RE = re.compile(
+    r",\s+(?=[A-Z][\w&/-]*(?: [A-Z][\w&/-]*){1,7},\s+"
+    r"(?:[A-Z]{2,9} \d{1,6} )?(?:Discussion|Working|Research) Paper (?:No\. )?\d[\d/-]*)"
+)
+
 
 def literal_fields(raw: str, index: int) -> dict[str, Any]:
     dois = _literal_dois(raw)
@@ -532,11 +613,31 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
         quoted = None
     leading_year = re.match(r"^((?:19|20)\d{2}[a-z]?)\.\s+", rest)
     rest = re.sub(r"^(?:19|20)\d{2}[a-z]?\.\s+", "", rest)
+    journal_tail = _SPACED_JOURNAL_TAIL_RE.search(rest)
+    if explicit_date and not journal_tail:
+        journal_tail = _APA_JOURNAL_TAIL_RE.search(rest)
+    if explicit_date.endswith(":") and not journal_tail:
+        journal_tail = _SERIES_TAIL_RE.search(rest) or _COLON_DATE_TITLE_TAIL_RE.search(rest)
+    if explicit_date.endswith(":") and rest.startswith("“"):
+        # Inner curly quotes must not end the title before the closing quotation.
+        outer = re.match(r"“((?:[^“”]|“[^“”]*”)+)”(?=,|\.|$)", rest)
+        if outer:
+            quoted = outer
+    title_text = rest[: journal_tail.start()] if journal_tail else rest
     title = (
         quoted.group(1).strip().rstrip("., ")
         if quoted
-        else _TITLE_VENUE_SPLIT_RE.split(rest, maxsplit=1)[0].strip().rstrip(".")
+        else _TITLE_VENUE_SPLIT_RE.split(title_text, maxsplit=1)[0].strip().rstrip(".")
     )
+    if quoted and explicit_date.endswith(":"):
+        title = " ".join(title.split())
+    if not quoted:
+        title = re.sub(
+            r"\s+\(arXiv\s*:\s*\d{4}\.\s*\d{4,5}(?:v\d+)?\)$",
+            "",
+            title,
+            flags=re.I,
+        )
     # If rest itself starts with an identifier/URL (e.g. 'arXiv:2606.07080'), avoid
     # using the identifier line as the title when prefix holds the actual title.
     if title and re.match(r"^(?:arXiv(?:\s+preprint)?[\s:]|https?://|doi\s*:|10\.\d{4,9}/)", title, re.I):
@@ -570,6 +671,13 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
     )
     year = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", year_src)
     authors = _literal_authors(prefix)
+    if not authors and (explicit_date.endswith(":") or _CHICAGO_AUTHOR_DATE_RE.match(text)) and "," in prefix:
+        surname, _, remaining = prefix.partition(",")
+        parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", remaining.strip(), maxsplit=1)
+        given = parts[0]
+        if surname.strip() and re.fullmatch(r"[A-ZÀ-ÖØ-Þ][\w’' .-]*", given):
+            first = f"{given} {surname.strip()}"
+            authors = _literal_authors(" and ".join([first, *parts[1:]]))
     single_truncated = re.fullmatch(r"([A-Z][\w-]{2,})\s+et\s+al\.?", prefix)
     if not authors and single_truncated:
         authors = single_truncated[1] + " and others"
@@ -628,8 +736,38 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
     return entry
 
 
+def _reference_start(text: str) -> int | None:
+    heading = _HEADING_RE.search(text)
+    if heading:
+        return heading.end()
+    # Some journals start the bibliography directly with [1]. A list in
+    # the body is insufficient: require a run of dated publication entries.
+    markers = list(re.finditer(r"(?m)^[ \t]*\[(\d{1,4})\][ \t]+", text))
+    for idx, first in enumerate(markers):
+        if first[1] != "1":
+            continue
+        run = markers[idx:idx + 6]
+        if [m[1] for m in run] != ["1", "2", "3", "4", "5", "6"]:
+            continue
+        if all(
+            re.match(r"(?:[A-Z]\.\s*)+[^\W\d_]", text[m.end():m.end() + 80])
+            and re.search(r"\d+\s*,\s*[A-Za-z]?\d+\s*\((?:19|20)\d{2}\)\.?\s*$",
+                          text[m.end():n.start()])
+            for m, n in zip(run, run[1:], strict=False)
+        ):
+            return first.start()
+    return None
+
+
 def _truncate_post_reference_section(section: str) -> str:
     """Stop reference extraction at the first post-reference top-level heading."""
+    # A collaboration author roster may follow numbered references without
+    # its own heading. Require repeated numbered affiliations on two lines.
+    roster = re.search(r"(?m)^(?=[A-Z]\.)(?=(?:[^\n,\d]{2,60},\d+(?:,\d+)* ){3})[^\n]+\n"
+                       r"(?=[A-Z]\.)(?:[^\n,\d]{2,60},\d+(?:,\d+)* ){2}", section)
+    if roster:
+        section = section[:roster.start()]
+    section = re.split(r"(?im)^[ \t]*figure[ \t]+legends[ \t]*:?[ \t]*$", section, maxsplit=1)[0]
     end = next(
         (
             match
@@ -716,11 +854,86 @@ def _rejoin_fragmented_pdf_lines(section: str) -> str:
     return "\n\n".join(out)
 
 
+def _pdf_fields(raw: str, index: int) -> dict[str, Any]:
+    """Preserve complete numeric locators when the printed entry has no title."""
+    from citesieve.core.locator import locator_query
+    from citesieve.project.bbl import _parse_titleless_physics
+    from citesieve.project.numbered import parse_numbered_biomed
+
+    fields = None
+    if re.match(r"^\[\d+\]\s+", raw):
+        body = re.sub(r"^\[\d+\]\s+", "", " ".join(raw.split()))
+        fields = _parse_titleless_physics(body)
+        if fields and not locator_query(fields):
+            fields = None
+    elif re.match(r"^\d{1,3}\.\s+", raw):
+        fields = parse_numbered_biomed(raw)
+    if not fields:
+        # Wrapped URL continuations must not silently resolve to a root domain.
+        normalized = re.sub(r"(https?://)\s*\n\s*(?=[\w-]+\.)", r"\1", raw)
+        normalized = re.sub(r"(https?://[\w-]+)\s*\n\s*(?=\.[a-z]+\.)", r"\1", normalized)
+        normalized = re.sub(r"(https?://\S+\?)\s*\n\s*(?=\w+=)", r"\1", normalized)
+        normalized = re.sub(r"(https?://[^\s/]+/)\s*\n\s*(?=[\w‑-]+/[\w-]+/)", r"\1", normalized)
+        normalized = re.sub(r"https?://\S+", lambda m: m[0].replace("‑", "-"), normalized)
+        fields = literal_fields(normalized, index)
+        if re.match(r"^\[\d+\]\s+", raw):
+            # Reject a venue or arXiv ID mistaken for a title. Limit this to
+            # initial-first signatures followed directly by publication data.
+            signature = r"(?:[A-Z]\.\s*)+[\w’'-]+"
+            authors = rf"{signature}(?:(?:,\s*(?:and\s+)?|\s+and\s+){signature})*(?:\s+et al\.)?"
+            citation = re.fullmatch(rf"(?P<authors>{authors}),\s*(?P<tail>.+)", body)
+            if citation:
+                tail = citation["tail"]
+                historical = re.fullmatch(
+                    r"(?P<journal>Sitzungsber\. K\. Preuss\. Akad\. Wiss\.|Proc\. R\. Soc\. A)\s+"
+                    r"(?P<volume>\d+),\s*(?P<pages>\d+)\s*\((?P<year>\d{4})\)\.", tail
+                )
+                if historical:
+                    fields.update(author=citation["authors"], title="", **historical.groupdict())
+                elif (fields.get("eprint") and tail.startswith("arXiv:")) or re.fullmatch(
+                    r"(?:[A-Z][a-z]+\.? ){1,9}\d+,\s*\d+\s*\(\d{4}\)\.", tail
+                ):
+                    fields["title"] = ""
+            # The generic sentence splitter can start a title at the final
+            # "No." of a report or at a journal suffix after a bare URL.
+            if fields.get("url"):
+                title = fields.get("title", "")
+                if (citation and re.match(r"https?://", citation["tail"])) or ("http" in title and re.search(
+                    r"\bNo\.\s*[^,]+,\s*\d{4},\s*https?://", body
+                )):
+                    fields["title"] = ""
+                elif "http://" in title or "https://" in title:
+                    prefix = re.split(r"https?://", title, maxsplit=1)[0].rstrip(" ,.")
+                    if prefix.startswith("[") or "available for download at" in prefix.lower():
+                        fields.pop("author", None)
+                        prefix = ""
+                    fields["title"] = prefix
+            elif lone := re.fullmatch(rf"({signature}) \(unpublished\)\.?", body):
+                fields.update(author=lone[1], title="")
+            elif re.fullmatch(rf"{signature} et al\. \([^()]+ Collaboration\), "
+                              r"Living Rev\. Relativity \d+, \d+ \(\d{4}\)\.", body):
+                fields["title"] = ""
+            elif re.match(rf"{signature} et al\.,\s*in[A-Z]", body) and ", edited by " in body:
+                fields["title"] = ""
+        if not any(fields.get(key) for key in ("title", "url", "doi", "eprint")):
+            fields["_unparsed_reference"] = True
+        fields.pop("_declared_fields", None)
+    entry = {"ID": f"ref-{index:03d}", **fields, "_raw_reference": raw, "_extraction_review": True}
+    entry["_declared_fields"] = {k: v for k, v in entry.items() if not k.startswith("_")}
+    return entry
+
+
 def _is_degenerate_pdf_entry(entry: dict[str, Any]) -> bool:
     """Return True if a PDF-extracted entry is a non-reference garbage/table fragment."""
-    if entry.get("doi") or entry.get("eprint") or entry.get("url"):
+    if entry.get("doi") or entry.get("eprint") or entry.get("url") or (entry.get("volume") and entry.get("pages")):
         return False
     raw_text = str(entry.get("_raw_reference") or "").strip()
+    if (
+        re.match(r"^\[\d+\]\s+(?:[A-Z]\.\s*)+[^\W\d_]", raw_text)
+        and re.search(r"\b(?:19|20)\d{2}\b|\(unpublished\)", raw_text)
+        and len(_ALPHA_WORD_RE.findall(raw_text)) >= 2
+    ):
+        return False
     if len(raw_text) < 25:
         return True
     text_for_words = f"{entry.get('title') or ''} {entry.get('author') or ''}"
@@ -769,24 +982,24 @@ def _extract_reference_section_from_text(
     *,
     all_anchors: list[tuple[int, float]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    heading = _HEADING_RE.search(text)
-    if not heading:
+    start = _reference_start(text)
+    if start is None:
         return (
             "",
             [_diag("REFERENCE_SECTION_NOT_FOUND", "No References/Bibliography heading found in PDF")],
         )
 
-    section = _truncate_post_reference_section(text[heading.end() :])
+    section = _truncate_post_reference_section(text[start :])
     if _is_fragmented_pdf_section(section):
         section = _rejoin_fragmented_pdf_lines(section)
         section = _truncate_post_reference_section(section)
-    elif all_anchors:
+    elif all_anchors and not re.match(r"\s*(?:\[\d+\]|\d+[.)])\s+", section):
         section = _hanging_reference_breaks(
             section,
             [
-                (pos - heading.end(), x)
+                (pos - start, x)
                 for pos, x in all_anchors
-                if heading.end() <= pos < heading.end() + len(section)
+                if start <= pos < start + len(section)
             ],
         )
 
@@ -835,6 +1048,23 @@ def _extract_pdf_references(data: bytes) -> tuple[str, list[dict[str, Any]], lis
     except Exception as exc:
         raise ValueError(f"Failed to read PDF: {exc}") from exc
 
+    # In some PDFs a spacing glyph decodes to WHITE SQUARE throughout
+    # words and headings. Only repair pages with systematic evidence.
+    for page in pages:
+        text = page["text"]
+        if text.count("□") >= 12 and len(re.findall(r"(?<=\w)□(?=\w)", text)) >= 6:
+            page["text"] = text.replace("□", " ")
+    # Remove a repeated running journal footer only with a matching
+    # article-number/page-number line at the very end of each page.
+    footers = []
+    for page in pages:
+        match = re.search(r"(?m)^([^\n]{20,160})\n(\d{4,})-(\d{1,3})\s*\Z", page["text"])
+        if match and int(match[3]) == page["page"] and match[2] in match[1]:
+            footers.append((page, match))
+    repeated = Counter(m[1] for _, m in footers)
+    for page, match in footers:
+        if repeated[match[1]] >= 3:
+            page["text"] = page["text"][:match.start()]
     edges: Counter[str] = Counter()
     for page in pages:
         lines = [
@@ -865,7 +1095,73 @@ def _extract_pdf_references(data: bytes) -> tuple[str, list[dict[str, Any]], lis
         raise ValueError("PDF has insufficient extractable text (scanned PDFs require OCR)")
 
     section, notes = _extract_reference_section_from_text(text, all_anchors=all_anchors)
+    if _FLATTENED_APA_HEADING_RE.search(text):
+        # Some pypdf versions flatten positioned bibliography paragraphs onto
+        # one line. Re-read their layout before assigning identifiers to rows.
+        try:
+            layout_pages = [
+                {
+                    "page": idx + 1,
+                    "text": _clean_pdf_page(
+                        page.extract_text(extraction_mode="layout") or "", idx + 1, repeated_edges
+                    ),
+                }
+                for idx, page in enumerate(reader.pages)
+            ]
+        except Exception:
+            notes.append(
+                _diag(
+                    "PDF_LAYOUT_FALLBACK",
+                    "PDF layout extraction failed; retained plain text extraction. "
+                    "Verify reference boundaries against the paper",
+                    "warning",
+                )
+            )
+        else:
+            layout_text = "\n".join(page["text"] for page in layout_pages)
+            layout_section, layout_notes = _extract_reference_section_from_text(layout_text)
+            if len(split_references(layout_section)) > len(split_references(section)):
+                return layout_section, layout_pages, layout_notes
     return section, pages, notes
+
+
+def _locate_pdf_references(
+    entries: list[dict[str, Any]], pages: list[dict[str, Any]]
+) -> None:
+    page_starts: list[int] = []
+    offset = 0
+    for page in pages:
+        page_starts.append(offset)
+        offset += len(page["text"]) + 1
+
+    text = "\n".join(page["text"] for page in pages)
+    offset_start = _reference_start(text)
+    if offset_start is None:
+        return
+    section = _truncate_post_reference_section(text[offset_start :])
+
+    # Match complete blocks in extraction order. Keep offsets into the text before
+    # whitespace removal so wrapped references retain their original excerpt and start page.
+    source_positions: list[int] = []
+    cursor = 0
+    for match in _PDF_REFERENCE_SPACING_RE.finditer(section):
+        source_positions.extend(range(cursor, match.start()))
+        cursor = match.end()
+    source_positions.extend(range(cursor, len(section)))
+    searchable = _PDF_REFERENCE_SPACING_RE.sub("", section)
+
+    cursor = 0
+    for entry in entries:
+        needle = _PDF_REFERENCE_SPACING_RE.sub("", entry.get("_raw_reference") or "")
+        start = searchable.find(needle, cursor) if needle else -1
+        if start < 0:
+            continue
+        cursor = start + len(needle)
+        source_start = source_positions[start]
+        source_end = source_positions[cursor - 1] + 1
+        page_index = bisect_right(page_starts, offset_start + source_start) - 1
+        entry.setdefault("_source_page", pages[page_index]["page"])
+        entry["_raw_reference"] = section[source_start:source_end]
 
 
 # ── Optional pure-Python HTTP LLM grounded extraction ────────────────────────
@@ -1112,10 +1408,13 @@ def _preview_zip(
             entries.append(e)
 
         selected_rel = _rel(project["main_tex"]) if project["main_tex"] else chosen_main
+        from citesieve.project.bbl import omit_ambiguous_bbl_contexts
         from citesieve.project.claims import extract_citation_contexts
 
         try:
-            citation_contexts = extract_citation_contexts(root, main=selected_rel)
+            citation_contexts = omit_ambiguous_bbl_contexts(
+                entries, extract_citation_contexts(root, main=selected_rel)
+            )
         except Exception:
             citation_contexts = {}
         return {
@@ -1125,7 +1424,7 @@ def _preview_zip(
             "diagnostics": diagnostics,
             "tex_files": tex_list or [_rel(p) for p in project["tex_files"]],
             "selected_main": selected_rel,
-            "extraction_review_required": False,
+            "extraction_review_required": any(entry.get("_extraction_review") for entry in entries),
             "raw_bib": project["raw_bib"] or None,
             "citation_contexts": citation_contexts,
         }
@@ -1157,7 +1456,7 @@ def _preview_bib_text(text: str, filename: str) -> dict[str, Any]:
         "diagnostics": diagnostics,
         "tex_files": [],
         "selected_main": "",
-        "extraction_review_required": False,
+        "extraction_review_required": any(e.get("_extraction_review") for e in entries),
         "raw_bib": text,
     }
 
@@ -1177,19 +1476,22 @@ def _preview_bbl_text(text: str, filename: str) -> dict[str, Any]:
         "diagnostics": diagnostics,
         "tex_files": [],
         "selected_main": "",
-        "extraction_review_required": False,
+        "extraction_review_required": any(entry.get("_extraction_review") for entry in entries),
         "raw_bib": None,
     }
 
 
 def _preview_tex_text(text: str, filename: str) -> dict[str, Any]:
-    from citesieve.project.bbl import parse_bbl
+    from citesieve.project.bbl import inspect_bbl, omit_ambiguous_bbl_contexts
 
     entries: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
     # Check for inline \bibitem entries via native .bbl parser
     if "\\bibitem" in text or "\\begin{thebibliography}" in text:
-        entries = parse_bbl(text, source_file=filename)
+        parsed = inspect_bbl(text, is_text=True, source_file=filename)
+        entries = list(parsed.entries)
+        if entries:
+            diagnostics.extend(parsed.diagnostics)
         for entry in entries:
             entry["_source_file"] = filename
     if not entries:
@@ -1210,9 +1512,11 @@ def _preview_tex_text(text: str, filename: str) -> dict[str, Any]:
         "diagnostics": diagnostics,
         "tex_files": [filename],
         "selected_main": filename,
-        "extraction_review_required": False,
+        "extraction_review_required": any(entry.get("_extraction_review") for entry in entries),
         "raw_bib": None,
-        "citation_contexts": extract_citation_contexts_from_tex(text, file=filename),
+        "citation_contexts": omit_ambiguous_bbl_contexts(
+            entries, extract_citation_contexts_from_tex(text, file=filename)
+        ),
     }
 
 
@@ -1272,6 +1576,17 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
                     )
                     for entry in grobid_entries:
                         entry["_source_file"] = filename
+                    if any(
+                        entry.get("_raw_reference") and not entry.get("_source_page")
+                        for entry in grobid_entries
+                    ):
+                        try:
+                            _, pages, _ = _extract_pdf_references(raw_bytes)
+                        except ValueError:
+                            # Structured extraction also works without local PDF text.
+                            pass
+                        else:
+                            _locate_pdf_references(grobid_entries, pages)
                     return {
                         "filename": filename,
                         "format": "pdf",
@@ -1299,15 +1614,12 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
                 )
                 notes.extend(llm_notes)
             else:
-                entries = [literal_fields(raw, i + 1) for i, raw in enumerate(blocks)]
+                entries = [_pdf_fields(raw, i + 1) for i, raw in enumerate(blocks)]
             entries = _filter_pdf_entries(entries, notes)
+            _locate_pdf_references(entries, pages)
             for entry in entries:
                 entry["_source_file"] = filename
-                frag = " ".join(entry.get("_raw_reference", "").split())[:60]
-                entry["_source_page"] = next(
-                    (p["page"] for p in pages if frag and frag in " ".join(p["text"].split())),
-                    None,
-                )
+                entry.setdefault("_source_page", None)
             return {
                 "filename": filename,
                 "format": "pdf",

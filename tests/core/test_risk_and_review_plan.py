@@ -107,6 +107,75 @@ def test_p0_rule3_strong_non_paper_signals_become_unknown(fields: dict) -> None:
     assert assess_risk(res, lang="en")["level"] == "unknown"
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {
+            "title": "gliner2-privacy-filter-PII-multi",
+            "howpublished": "Hugging Face model card, https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi",
+        },
+        {
+            "title": "synthetic_pii_finance_multilingual",
+            "howpublished": "Hugging Face dataset, https://huggingface.co/datasets/gretelai/synthetic_pii_finance_multilingual",
+        },
+        {"title": "CVE-2022-36043", "note": "https://nvd.nist.gov/vuln/detail/CVE-2022-36043"},
+    ],
+)
+def test_misc_huggingface_howpublished_and_exact_nvd_note(fields: dict) -> None:
+    result = {
+        "status": "NOT_FOUND",
+        "original_fields": {"ENTRYTYPE": "misc", **fields},
+        "source_trace": _trace(
+            ("crossref_title", "no_match"),
+            ("openalex_title", "no_match"),
+            ("arxiv_title", "no_match"),
+        ),
+    }
+    for lang in ("en", "zh"):
+        assert resource_reasons(result, lang=lang)
+        assert assess_risk(result, lang=lang)["level"] == "unknown"
+        assert assess_risk({**result, "retracted": True}, lang=lang)["level"] == "high"
+        assert assess_risk(
+            {**result, "issue_details": [{"code": "ARXIV_NOT_FOUND"}]}, lang=lang
+        )["level"] == "high"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"howpublished": "Hugging Face model card"},
+        {"howpublished": "Hugging Face model card, https://huggingface.co.example.org/org/model"},
+        {"howpublished": "Hugging Face model card, https://huggingface.co@evil.org/org/model"},
+        {"howpublished": "Hugging Face model card, https://huggingface.co/docs/transformers"},
+        {"howpublished": "Hugging Face model card, https://huggingface.co/org/model/tree/main"},
+        {"howpublished": "Hugging Face dataset, https://huggingface.co/org/model"},
+        {"howpublished": "Hugging Face dataset, https://huggingface.co/datasets/org"},
+        {"howpublished": "Hugging Face model card, https://huggingface.co/org/model", "ENTRYTYPE": "article"},
+        {"howpublished": "Hugging Face model card, https://huggingface.co/org/model", "journal": "Journal of Example Studies"},
+        {"howpublished": "Hugging Face model card, https://huggingface.co/org/model", "doi": "10.1000/paper"},
+        {"howpublished": "Hugging Face model card, https://huggingface.co/org/model", "eprint": "2501.00001"},
+        {"title": "CVE-2022-36043", "note": "https://nvd.nist.gov/vuln/detail/CVE-2022-36044"},
+        {"title": "CVE-2022-36043", "note": "https://nvd.nist.gov.example.org/vuln/detail/CVE-2022-36043"},
+        {"title": "CVE-2022-36043", "note": "https://nvd.nist.gov/search/CVE-2022-36043"},
+        {"title": "CVE-2022-36043", "note": "See https://nvd.nist.gov/vuln/detail/CVE-2022-36043"},
+        {"title": "An analysis of CVE-2022-36043", "note": "https://nvd.nist.gov/vuln/detail/CVE-2022-36043"},
+        {"title": "CVE-2022-36043", "note": "https://nvd.nist.gov/vuln/detail/CVE-2022-36043", "booktitle": "NeurIPS"},
+    ],
+)
+def test_misc_resource_fields_do_not_downgrade_ambiguous_links_or_papers(fields: dict) -> None:
+    result = {
+        "status": "NOT_FOUND",
+        "original_fields": {"ENTRYTYPE": "misc", "title": "A scholarly paper title", **fields},
+        "source_trace": _trace(
+            ("crossref_title", "no_match"),
+            ("openalex_title", "no_match"),
+            ("arxiv_title", "no_match"),
+        ),
+    }
+    assert resource_reasons(result, lang="en") == []
+    assert assess_risk(result, lang="en")["level"] == "high"
+
+
 def test_p0_rule3_pdf_glued_title_becomes_unknown() -> None:
     res = {
         "key": "glued1",

@@ -188,6 +188,8 @@ def test_crossref_and_datacite_title_search(monkeypatch: pytest.MonkeyPatch) -> 
                             "container-title": ["CVPR"],
                             "DOI": "10.1109/CVPR.2016.90",
                             "type": "proceedings-article",
+                            "page": "770-778",
+                            "article-number": "012345",
                         }
                     ]
                 }
@@ -226,6 +228,8 @@ def test_crossref_and_datacite_title_search(monkeypatch: pytest.MonkeyPatch) -> 
     assert len(cr) == 1
     assert cr[0]["entry_type"] == "inproceedings"
     assert cr[0]["year"] == "2016"
+    assert cr[0]["pages"] == "770-778"
+    assert cr[0]["article_number"] == "012345"
     assert seen_timeouts == [15.0]
 
     dc_list = search_datacite_title("Deep Residual Learning", rows=3)

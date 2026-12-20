@@ -1,4 +1,4 @@
-"""Local HTTP workbench server implementing all 14 locked /api/* endpoints."""
+"""Local HTTP workbench server implementing the /api/* endpoints."""
 
 from __future__ import annotations
 
@@ -18,8 +18,13 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from citesieve import __version__, sources
 from citesieve.i18n import DEFAULT_LANG, SUPPORTED_LANGS, normalize_lang, risk_label, status_label
-from citesieve.project.intake import MAX_REQUEST_BYTES, _check_provider_url, preview_input
-from citesieve.workflow.jobs import AuditJobs
+from citesieve.project.intake import (
+    MAX_PROJECT_BYTES,
+    MAX_REQUEST_BYTES,
+    _check_provider_url,
+    preview_input,
+)
+from citesieve.workflow.jobs import AuditJobs, JobActiveError, JobNotCompletedError
 
 _CSP_HEADER = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "
@@ -380,7 +385,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         supplied = self.headers.get("X-CiteSieve-Token") or ""
         return bool(supplied) and secrets.compare_digest(supplied, self.server.token)
 
-    def _read_json_body(self, *, allow_empty: bool = False) -> dict[str, Any]:
+    def _read_json_body(self, *, allow_empty: bool = False, preview: bool = False) -> dict[str, Any]:
         raw_len = self.headers.get("Content-Length")
         if raw_len is None or raw_len.strip() == "" or raw_len.strip() == "0":
             if allow_empty:
@@ -390,8 +395,13 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             size = int(raw_len)
         except ValueError as exc:
             raise ValueError("Invalid Content-Length header") from exc
-        if size < 0 or size > MAX_REQUEST_BYTES:
-            raise ValueError(f"Request body exceeds maximum size ({MAX_REQUEST_BYTES} bytes)")
+        # Uploaded PDFs and archives expand by 4/3 when encoded for JSON.
+        # Keep the decoded limit in intake and do not raise other routes' limits.
+        envelope = 64 * 1024
+        max_encoded = 4 * ((MAX_PROJECT_BYTES + 2) // 3)
+        limit = max_encoded + envelope if preview else MAX_REQUEST_BYTES
+        if size < 0 or size > limit:
+            raise ValueError(f"Request body exceeds maximum size ({limit} bytes)")
         if size == 0:
             if allow_empty:
                 return {}
@@ -406,6 +416,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             raise ValueError("Request body is not valid UTF-8 JSON") from exc
         if not isinstance(parsed, dict):
             raise ValueError("Request JSON payload must be an object")
+        if size > MAX_REQUEST_BYTES:
+            encoded = parsed.get("content_base64") or parsed.get("file_base64")
+            if (
+                not isinstance(encoded, str)
+                or len(encoded) > max_encoded
+                or size - len(encoded) > envelope
+            ):
+                raise ValueError("Oversized preview requires a bounded base64 upload")
         return parsed
 
     def do_GET(self) -> None:
@@ -418,6 +436,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
         except KeyError:
             self._send_error_json(404, "Job or resource not found", code="NOT_FOUND")
+        except JobNotCompletedError as exc:
+            self._send_error_json(409, str(exc), code="JOB_NOT_COMPLETED")
         except ValueError as exc:
             self._send_error_json(400, str(exc)[:400], code="BAD_REQUEST")
         except Exception:
@@ -442,9 +462,12 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path.startswith("/api/jobs/"):
+        if path == "/api/jobs" or path.startswith("/api/jobs/"):
             if not self._check_token():
                 self._send_error_json(403, "Missing or invalid X-CiteSieve-Token", code="INVALID_TOKEN")
+                return
+            if path == "/api/jobs":
+                self._send(200, {"jobs": self.server.jobs.list_recent(limit=None)})
                 return
             parts = path.strip("/").split("/")
             # /api/jobs/<id>
@@ -498,14 +521,24 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             "/": "index.html",
             "/index.html": "index.html",
             "/app.js": "app.js",
+            "/batch.js": "batch.js",
+            "/review.js": "review.js",
+            "/pdf.js": "pdf.js",
+            "/pdf.min.mjs": "pdf.min.mjs",
+            "/pdf.worker.min.mjs": "pdf.worker.min.mjs",
             "/style.css": "style.css",
+            "/demo.json": "demo.json",
         }
         if path in static_map:
             asset = self.server.web_dir / static_map[path]
             if not asset.is_file():
                 self._send_error_json(404, "Static asset not found", code="NOT_FOUND")
                 return
-            mime = mimetypes.guess_type(str(asset))[0] or "application/octet-stream"
+            mime = (
+                "text/javascript"
+                if asset.suffix == ".mjs"
+                else mimetypes.guess_type(str(asset))[0] or "application/octet-stream"
+            )
             if mime.startswith("text/") or mime in {"application/javascript", "text/javascript"}:
                 mime = f"{mime}; charset=utf-8"
             self._send(200, asset.read_bytes(), content_type=mime)
@@ -528,6 +561,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_error_json(404, "Job or key not found", code="NOT_FOUND")
         except (sources.ApiRequestError, sources.SourceNotFound) as exc:
             self._send_error_json(502, str(exc)[:400], code="BAD_GATEWAY")
+        except JobNotCompletedError as exc:
+            self._send_error_json(409, str(exc), code="JOB_NOT_COMPLETED")
+        except JobActiveError as exc:
+            self._send_error_json(409, str(exc), code="JOB_ACTIVE")
         except (ValueError, TypeError, UnicodeError) as exc:
             self._send_error_json(400, str(exc)[:400], code="BAD_REQUEST")
         except Exception:
@@ -537,7 +574,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
 
         if path == "/api/preview":
-            payload = self._read_json_body(allow_empty=False)
+            payload = self._read_json_body(preview=True)
             payload["allow_private_provider"] = self.server.allow_private_provider
             if payload.get("arxiv_id") or payload.get("openreview_id") or payload.get("pdf_url"):
                 rt = sources.Runtime(cache_dir=self.server.cache_dir)
@@ -595,6 +632,10 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             parts = path.strip("/").split("/")
             if len(parts) == 4:
                 job_id, action = parts[2], parts[3]
+                if action == "delete":
+                    self._read_json_body(allow_empty=True)
+                    self._send(200, self.server.jobs.delete(job_id))
+                    return
                 if action == "cancel":
                     self._read_json_body(allow_empty=True)
                     self._send(200, self.server.jobs.cancel(job_id))

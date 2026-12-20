@@ -256,6 +256,9 @@ def _extract_crossref_record(
         extra["publisher_url"] = publisher_url
     if raw_type:
         extra["crossref_type"] = raw_type
+    article_number = clean_text(msg.get("article-number"))
+    if article_number:
+        extra["article_number"] = article_number
     abstract = strip_jats_xml(msg.get("abstract"))
     if abstract:
         extra["abstract"] = abstract
@@ -308,6 +311,10 @@ def search_crossref_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
         params={"query.bibliographic": cleaned, "rows": count},
         timeout=15.0,
     )
+    return _crossref_search_results(data)
+
+
+def _crossref_search_results(data: Any) -> list[dict[str, Any]]:
     if not isinstance(data, dict):
         raise ApiRequestError("Crossref returned no usable search response")
     message = data.get("message")
@@ -319,6 +326,39 @@ def search_crossref_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
         for item in items
         if isinstance(item, dict)
     ]
+
+
+def search_crossref_locator(query: str) -> list[dict[str, Any]]:
+    """Search a complete journal locator, with a narrow PRC modern-ISSN fallback."""
+    cleaned = clean_text(query)
+    records = search_crossref_title(cleaned, rows=5)
+    prc = re.fullmatch(
+        r"(Physical Review C ([1-9]\d*) [A-Za-z]?\d+ ((?:19|20)\d{2})) (.+)",
+        cleaned,
+    )
+    if not prc or int(prc[3]) < 2016:
+        return records
+    if any(
+        re.sub(r"[.\s]", "", str(record.get("venue") or "")).lower() in {"physicalreviewc", "physrevc"}
+        and str(record.get("volume") or "").strip() == prc[2]
+        for record in records
+    ):
+        return records
+
+    # Physical Review C adopted ISSN 2469-9985 in 2016. Its broad search can
+    # return other APS journals or volumes, so scope a second query to that
+    # ISSN and send the declared surname separately.
+    fallback = http_get(
+        CR_URL.rstrip("/"),
+        params={
+            "query.bibliographic": prc[1],
+            "query.author": prc[4],
+            "rows": 5,
+            "filter": "issn:2469-9985",
+        },
+        timeout=15.0,
+    )
+    return _crossref_search_results(fallback) or records
 
 
 def _extract_datacite_record(

@@ -1,5 +1,7 @@
 # CiteSieve Cross-Discipline Public Benchmarks
 
+[Round four and five validation, targeted rechecks and unresolved cases](../docs/stage4-validation.md)
+
 CiteSieve evaluates hallucination detection and false-positive control transparently across **both adversarial fabrications and uncurated real multi-discipline papers**, with **zero `OK`-prefilter circularity**.
 
 ## Design Principles
@@ -36,17 +38,29 @@ PYTHONPATH=src python scripts/benchmark_runner.py \
   --out-dir tmp/bench-offline
 ```
 
-Pass `--strict` to exit with status code `1` whenever any release exit criterion fails (useful for CI gates).
+Use `--strict` for a nonempty run with all applicable checks passing. Absent categories are reported as untested. CI also uses `--release`, which requires the default 100 positive controls, a nonempty negative snapshot, unique IDs, complete replay and all four thresholds. Collection writes per-paper extraction and sampling counts to `paper_manifest.jsonl`, including empty bibliographies.
 
-To combine the 100 adversarial positives with the committed 50-case fully-traced 5-discipline real-paper snapshot (`benchmarks/real_public_replay.jsonl`) for joint Recall + FPR + Triage Burden evaluation completely offline:
+See the [stage four audit](../docs/stage4-audit.md) and [third holdout protocol](../docs/holdout-round3.md). Keep the 15 original records in `holdout_round3.jsonl` separate from the seven updated inputs in `round3_recheck.jsonl` and the ten targeted PDF records in `pdf_recheck.jsonl`.
+
+To combine the 100 adversarial positives with the committed 50-case public-paper adapter recording (`benchmarks/real_public_recorded.jsonl`) for joint Recall + FPR + Triage Burden evaluation completely offline:
 
 ```bash
 PYTHONPATH=src python scripts/benchmark_runner.py \
   --mode offline \
   --dataset benchmarks/adversarial_hallucinations.jsonl \
-  --real-snapshot benchmarks/real_public_replay.jsonl \
-  --strict
+  --real-snapshot benchmarks/real_public_recorded.jsonl \
+  --strict --release
 ```
+
+The recording uses the same 50 references from `benchmarks/real_public_replay.jsonl`, including unsuccessful lookups, with normalized source responses and recorded source failures. It preserves explicit empty results and the OpenAlex circuit-breaker skip. Capture a new recording with:
+
+```bash
+PYTHONPATH=src python scripts/capture_public_replay.py \
+  --input benchmarks/real_public_replay.jsonl \
+  --output tmp/public-recorded.jsonl
+```
+
+The offline runner reports complete, partial and unreplayable rows. When an adapter requested by verification has no retained evidence, the row is partial and its triage outcome is provisional. A real snapshot without any usable source evidence is unreplayable. Strict mode requires all rows to be completely replayable in addition to meeting the risk thresholds. The original compact public snapshot and historical collection snapshots may have partial or unreplayable rows.
 
 ### 2. Collect Real Cross-Discipline Paper Benchmark (`--mode collect`)
 
@@ -61,7 +75,7 @@ PYTHONPATH=src python scripts/benchmark_runner.py \
   --out-dir tmp/bench-collect
 ```
 
-`--mode collect` saves `real_results.jsonl`, `real_snapshot.jsonl` (including full `source_trace` and `api_errors` for faithful offline `UNVERIFIED` / circuit-breaker replay — note that legacy pre-`source_trace` snapshots replay missing adapters as `no_match`), `metrics.json`, and `summary.md`.
+`--mode collect` saves `real_results.jsonl`, `real_snapshot.jsonl` (including retained `source_trace` and `api_errors` for replay of documented outcomes and failures), `metrics.json`, and `summary.md`.
 
 ### 3. Live Dataset Evaluation (`--mode live`)
 
@@ -72,3 +86,20 @@ PYTHONPATH=src python scripts/benchmark_runner.py \
   --workers 4 \
   --out-dir tmp/bench-live
 ```
+
+### Extended replay of 206 public references
+
+The extended run adds 156 distinct inputs from the same ten-paper sample to the 50 used in CI. Each input retains its original bibliography fields and the observed first-pass adapter results, including failed and paused sources. Six resource entries were subsequently reclassified from high to unknown. Conference corroboration subsequently resolved eight low-risk ties. All eight retain their source links. Use the runner to compute current results. The recorded labels describe the capture run.
+
+```bash
+mkdir -p tmp
+cat benchmarks/real_public_recorded.jsonl benchmarks/real_public_additional.jsonl > tmp/public-206.jsonl
+PYTHONPATH=src python scripts/benchmark_runner.py --mode offline \
+  --real-snapshot tmp/public-206.jsonl --out-dir tmp/extended --strict
+```
+
+This run includes the 50 CI references. Both sets preserve the original PDF extraction defects. The older snapshot with missing evidence remains incomplete. See [validation notes](../docs/review-validation.md).
+
+### Titleless journal regression
+
+[locator_recheck.jsonl](locator_recheck.jsonl) contains four post-diagnosis public Crossref rechecks. Keep these separate from the original second holdout and the 206-reference fixed baseline. See the [inputs, evidence and replay command](../docs/holdout-round2.md#titleless-nuclear-physics-references).

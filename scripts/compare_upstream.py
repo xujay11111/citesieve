@@ -29,6 +29,8 @@ from scripts.benchmark_runner import (  # noqa: E402
     run_offline_mode,
 )
 
+from citesieve import __version__  # noqa: E402
+
 
 def _default_upstream_dir() -> Path:
     return _REPO_ROOT.parent / "upstream-main"
@@ -218,7 +220,7 @@ def render_comparison_markdown(data: dict[str, Any]) -> str:
             "",
             "## 2. Capability & Input Coverage Matrix",
             "",
-            "| Capability | CiteSieve (`v0.2.0`) | Upstream `bibtex-verifier` |",
+            f"| Capability | CiteSieve (`v{__version__}`) | Upstream `bibtex-verifier` |",
             "| --- | --- | --- |",
             "| Input formats | `.zip`, `.tex`, `.bib`, `.bbl`, `.pdf`, `.txt`, `arxiv:<id>`, `openreview:<id>`, PDF URL, optional GROBID | `.bib` only |",
             "| Authoritative registries | Crossref, OpenAlex, arXiv (batch), OpenReview, DataCite, ACL FTS5, DBLP, S2, Europe PMC, Open Library, GitHub/Web | Crossref, DataCite, OpenAlex |",

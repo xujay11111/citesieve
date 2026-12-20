@@ -131,3 +131,41 @@ def test_cjk_paper_chimera_stays_medium_risk() -> None:
     assert compared["checks"]["title"]["state"] == "matched"
     assert compared["checks"]["authors"]["state"] == "mismatch"
     assert assess_risk(compared, lang="zh")["level"] == "medium"
+
+
+@pytest.mark.parametrize(
+    ("cited_title", "source_title", "difference"),
+    [
+        (
+            "基于有监督学习的遥感图像分析方法研究",
+            "基于半监督学习的遥感图像分析方法研究",
+            ("有监督", "半监督"),
+        ),
+        (
+            "基於全監督學習的遙測影像分類方法研究",
+            "基於弱監督學習的遙測影像分類方法研究",
+            ("全監督", "弱監督"),
+        ),
+        (
+            "新藥對高血壓患者長期預後有顯著影響",
+            "新藥對高血壓患者長期預後無顯著影響",
+            ("無",),
+        ),
+    ],
+)
+def test_cjk_scientific_title_conflicts_raise_risk(
+    cited_title: str, source_title: str, difference: tuple[str, ...]
+) -> None:
+    kind, words = title_word_difference(normalize_title(cited_title), normalize_title(source_title))
+    assert kind == "critical"
+    assert all(word in words for word in difference)
+
+    compared = compare_entry(
+        {"ID": "cjk", "title": cited_title, "author": "周志华", "year": "2024"},
+        api_data={"title": source_title, "authors": ["周志华"], "year": "2024"},
+        source="crossref",
+        match_score=99,
+        lang="zh",
+    )
+    assert compared["checks"]["title"]["state"] == "mismatch"
+    assert assess_risk(compared, lang="zh")["level"] == "medium"

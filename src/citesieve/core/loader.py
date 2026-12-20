@@ -170,6 +170,29 @@ def _scan_entry_spans(parsed_text: str) -> dict[str, deque[tuple[int, int, int, 
     return spans_by_key
 
 
+_NOTE_PREPRINT = re.compile(
+    r'(?P<author>[^,;:"“”]{3,350}),\s*["“](?P<title>[^"“”]+)["”],?\s+'
+    r'(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.?\s+)?'
+    r'(?P<year>(?:19|20)\d{2}),\s*arXiv:\s*(?P<eprint>\d{4}\.\d{4,5}(?:v\d+)?)\.?'
+)
+
+
+def _resolve_note_only(entry: dict[str, Any], declared: dict[str, Any]) -> None:
+    """Keep note-only citations reviewable while preserving the original field map."""
+    if set(declared) != {"ID", "ENTRYTYPE", "note"} or declared["ENTRYTYPE"].lower() != "misc":
+        return
+    note = declared["note"].strip()
+    if not note:
+        return
+    entry.update(_raw_reference=note, _extraction_review=True)
+    match = _NOTE_PREPRINT.fullmatch(" ".join(note.split()))
+    if match and match["title"].strip(" ,"):
+        entry.update(author=match["author"].strip(), title=match["title"].strip(" ,"),
+                     year=match["year"], eprint=match["eprint"], archiveprefix="arXiv")
+    else:
+        entry["_unparsed_reference"] = True
+
+
 def _attach_entry_metadata(
     entries: list[dict[str, Any]],
     parsed_text: str,
@@ -194,6 +217,7 @@ def _attach_entry_metadata(
             span = lower_spans[key.casefold()].popleft()
 
         entry["_declared_fields"] = declared
+        _resolve_note_only(entry, declared)
         entry["_inherited_fields"] = {}
         entry["_source_file"] = source_file
         if span is not None:

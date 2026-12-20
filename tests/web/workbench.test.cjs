@@ -13,6 +13,18 @@ const JS_PATH = path.join(WEB_DIR, "app.js");
 const ui = require(JS_PATH);
 
 describe("CiteSieve Web Workbench — Pure Logic", () => {
+  it("only retries known references with unresolved failures, once per key", () => {
+    const report = {
+      references: [{ key: "a" }, { key: "b" }],
+      source_failures: { items: [
+        { key: "a" }, { key: "a", unresolved: true }, { key: "b", unresolved: false },
+        { key: "unknown" }, "global outage",
+      ] },
+    };
+    assert.deepEqual(ui.affectedKeys(report), ["a"]);
+    assert.deepEqual(ui.affectedKeys({}), []);
+  });
+
   it("sorts references in strict risk-descending order (retracted first, then high -> medium -> unknown -> low -> none, then key)", () => {
     const refs = [
       { key: "clean_b", status: "OK", hallucination_risk: { level: "none" } },
@@ -256,8 +268,8 @@ describe("CiteSieve Web Workbench — Pure Logic", () => {
   });
 
   it("renders bilingual zh/en text and builds valid Scholar links", () => {
-    assert.equal(ui.getText("risk.high", "zh"), "疑似捏造");
-    assert.equal(ui.getText("risk.high", "en"), "Suspected Fabrication");
+    assert.equal(ui.getText("risk.high", "zh"), "高优先级复核");
+    assert.equal(ui.getText("risk.high", "en"), "High priority");
     assert.equal(ui.getText("triage.ackProgress", "zh", { checked: 2, total: 5 }), "已人工确认 2 / 5");
     assert.equal(ui.getText("triage.ackProgress", "en", { checked: 2, total: 5 }), "Reviewed 2 / 5");
 
@@ -342,13 +354,13 @@ describe("CiteSieve Web Workbench — Pure Logic", () => {
 
     const zhRow = ui.buildFieldDiffRows(retractedRef, "zh").find((r) => r.field === "retraction");
     assert.equal(zhRow.label, "撤稿状态");
-    assert.equal(zhRow.inputValue, "未撤稿");
+    assert.equal(zhRow.inputValue, "未提供");
     assert.equal(zhRow.sourceValue, "Retraction Note: Data integrity issues");
     assert.equal(zhRow.stateLabel, "不一致");
 
     const enRow = ui.buildFieldDiffRows(retractedRef, "en").find((r) => r.field === "retraction");
     assert.equal(enRow.label, "Retraction");
-    assert.equal(enRow.inputValue, "Not retracted");
+    assert.equal(enRow.inputValue, ui.getText("field.empty", "en"));
     assert.equal(enRow.sourceValue, "Retraction Note: Data integrity issues");
     assert.equal(enRow.stateLabel, "Mismatch");
 
@@ -488,7 +500,7 @@ describe("CiteSieve Web Workbench — Pure Logic", () => {
       },
       "zh"
     );
-    assert.equal(convZh, "较上一轮：高危 2→0 · 中危 1→0 · 已解决 3 条");
+    assert.equal(convZh, "较上一轮：高优先级复核 2→0 · 重点复核 1→0 · 已解决 3 条");
 
     const convEn = ui.formatConvergenceSummary(
       {
@@ -498,7 +510,7 @@ describe("CiteSieve Web Workbench — Pure Logic", () => {
       },
       "en"
     );
-    assert.equal(convEn, "vs. previous: High 2→0 · Medium 1→0 · 3 resolved");
+    assert.equal(convEn, "vs. previous: High priority 2→0 · Needs review 1→0 · 3 resolved");
   });
 });
 
@@ -588,8 +600,8 @@ describe("CiteSieve Web Workbench — HTML & CSS Structural Audits", () => {
     const mobileCss = css.slice(mobileIdx);
     assert.match(mobileCss, /\.preview-table[\s\S]*display:\s*block/);
     assert.match(mobileCss, /\.preview-table\s+thead\s*\{[^}]*display:\s*none/);
-    assert.match(mobileCss, /\.triage-grid\s*\{[^}]*grid-template-columns:\s*1fr/);
-    assert.match(mobileCss, /\.toolbar-search-wrap\s*\{[^}]*flex:\s*0\s+0\s+auto/);
+    assert.match(mobileCss, /\.triage-grid\s*\{[^}]*flex-wrap:\s*wrap/);
+    assert.match(mobileCss, /\.toolbar-search-wrap\s*\{[^}]*flex:\s*1\s+1\s+100%/);
     assert.match(mobileCss, /\.arxiv-input\s*\{[^}]*flex:\s*0\s+0\s+auto/);
     assert.match(mobileCss, /\.claim-compare-grid\s*\{[^}]*grid-template-columns:\s*1fr/);
     assert.match(mobileCss, /\.dup-popover\s*\{[^}]*position:\s*static/);
@@ -609,4 +621,48 @@ describe("CiteSieve Web Workbench — HTML & CSS Structural Audits", () => {
 
     assert.equal(ui.parseContentDispositionFilename("", "fallback.csv"), "fallback.csv");
   });
+});
+
+describe("Evidence highlights", () => {
+  it("preserves exact text and highlights a changed Chinese negation", () => {
+    const row = {
+      inputValue: "方法有显著影响", sourceValue: "方法无显著影响",
+      field: "title", state: "mismatch",
+    };
+    assert.deepEqual(ui.fieldDifference(row), [["方法", "有", "显著影响"], ["方法", "无", "显著影响"]]);
+    assert.equal(ui.fieldDifference({ ...row, state: "match" })[0][1], "");
+  });
+
+  it("keeps added words, punctuation and author lists intact", () => {
+    const diff = ui.fieldDifference({
+      inputValue: "Deep residual learning without supervision for image recognition",
+      sourceValue: "Deep residual learning for image recognition",
+      field: "title", state: "mismatch",
+    });
+    assert.equal(diff[0][1], "without supervision");
+    assert.equal(diff[1][1], "");
+    const sample = JSON.parse(fs.readFileSync(path.join(WEB_DIR, "demo.json"), "utf8"));
+    const ref = sample.report.references.find((item) => item.key === "devlin2019bert");
+    const authors = ui.buildFieldDiffRows(ref).find((row) => row.field === "authors");
+    const [input, source] = ui.fieldDifference(authors);
+    assert.equal(input.join(""), authors.inputValue);
+    assert.equal(source.join(""), authors.sourceValue);
+    assert.equal(input[1], "Marcus Vance and Elena Rostova");
+    assert.equal(source[1], "Ming-Wei Chang、Kenton Lee");
+    assert.doesNotMatch(source[1], /Kristina Toutanova/);
+  });
+});
+
+it("keeps extraction filters disjoint and clamps the last preview page after deletion", () => {
+  const rows = Array.from({ length: 26 }, (_, i) => ({ ID: String(i), _extraction_review: true, _locator_ready: true }));
+  rows.push({ ID: "ambiguous", _extraction_review: true }, { ID: "book" });
+  rows.push({ ID: "partial", _extraction_review: true, _authors_truncated: true });
+  assert.deepEqual(ui.previewWindow(rows, "partial", 0).indices, [28]);
+  assert.deepEqual(ui.previewWindow(rows, "locators", 1).indices, [25]);
+  assert.deepEqual(ui.previewWindow(rows, "flagged", 0).indices, [26]);
+  const merged = ui.mergePreviewRows(rows, 1);
+  assert.equal(merged[0]._locator_ready, undefined);
+  assert.equal(ui.previewWindow(merged, "locators", 1).page, 0);
+  assert.equal(ui.previewWindow(merged, "locators", 1).indices.length, 24);
+  assert.equal(ui.previewWindow([], "locators", 2).group, "all");
 });

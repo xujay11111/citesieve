@@ -14,7 +14,11 @@ from urllib.parse import urlsplit, urlunsplit
 from rapidfuzz import fuzz
 
 from citesieve import core, sources
+from citesieve.core.corroboration import corroborating_conference_records
+from citesieve.core.locator import locator_query
+from citesieve.core.submitted_links import attach_submitted_links
 from citesieve.i18n import t
+from citesieve.workflow.locator import attach_locator, candidate_records
 
 SUPPLEMENTARY_SOURCES: frozenset[str] = frozenset(
     {
@@ -211,6 +215,55 @@ def _spacing_variant(left: str, right: str) -> bool:
     return len(compact_l) >= 12 and compact_l == compact_r
 
 
+def unrelated_component(title: str, candidate: dict[str, Any]) -> bool:
+    """Do not use a fuzzy match to a figure or supplement as its parent paper."""
+    return (
+        candidate.get("crossref_type") == "component"
+        and core.normalize_title(title) != core.normalize_title(str(candidate.get("title") or ""))
+    )
+
+
+def distant_title_candidate(
+    comparison: dict[str, Any],
+    candidate: dict[str, Any],
+) -> bool:
+    """Identify fuzzy title hits with conflicting dates and little author overlap."""
+    title = comparison["checks"]["title"]
+    exact_title = core.normalize_title(title["input_value"]) == core.normalize_title(
+        title["source_value"]
+    )
+    year = comparison["checks"]["year"]
+    declared = str(year["input_value"] or "")
+    returned = str(year["source_value"] or "")
+    if not all(re.fullmatch(r"[1-9][0-9]{3}", value) for value in (declared, returned)):
+        return False
+    if abs(int(declared) - int(returned)) < 5:
+        return False
+
+    dates = candidate.get("publication_dates") or {}
+    if any(
+        re.fullmatch(r"[1-9][0-9]{3}(?:-[0-9]{2}(?:-[0-9]{2})?)?", str(dates.get(kind, "")))
+        and abs(int(declared) - int(str(dates[kind])[:4])) < 5
+        for kind in ("published-print", "published-online", "published", "issued")
+    ):
+        return False
+
+    return any(
+        issue["code"] == "AUTHOR_MISMATCH"
+        and issue["matched_count"] <= (0 if exact_title else 1)
+        and 2 * issue["matched_count"] <= issue["declared_count"]
+        and 2 * issue["matched_count"] < issue["source_count"]
+        for issue in comparison["issue_details"]
+    )
+
+
+def _candidate_summary(candidate: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **{key: candidate.get(key) for key in ("source", "title", "year", "venue", "doi", "url")},
+        "arxiv_id": record_arxiv_id(candidate) or None,
+    }
+
+
 def candidate_identity(candidate: dict[str, Any], position: int) -> tuple[Any, ...]:
     """Return a canonical identity tuple for deduplication and ambiguity checks."""
     doi = core.normalize_doi(str(candidate.get("doi") or "")).casefold()
@@ -294,6 +347,7 @@ def unverified_reference(
             "source_value": None,
         }
     result["hallucination_risk"] = core.assess_risk(result, lang=lang)
+    attach_submitted_links(result)
     return result
 
 
@@ -326,6 +380,8 @@ def _verify_reference_impl(
     arxiv_issue: tuple[str, str] | None = None
 
     candidate_evidence: list[dict[str, Any]] = []
+    tied_candidates: list[dict[str, Any]] = []
+    corroborating_records: list[dict[str, Any]] = []
     version_evidence: list[dict[str, Any]] = []
     version_variant: dict[str, Any] | None = None
     inspected_histories: set[str] = set()
@@ -601,7 +657,7 @@ def _verify_reference_impl(
         or (
             url
             and not (entry.get("journal") or entry.get("booktitle"))
-            and str(entry.get("ENTRYTYPE") or "").lower() == "misc"
+            and (str(entry.get("ENTRYTYPE") or "").lower() == "misc" or not str(entry.get("title") or "").strip())
             and not doi
             and not arxiv_id
         )
@@ -627,6 +683,14 @@ def _verify_reference_impl(
 
     # ── Phase 2: Layered Concurrent Title Search ─────────────────────────────
     title = str(entry.get("title") or "").strip()
+    query = locator_query(entry) if not (data or title or doi or arxiv_id or web_reference or identifier_issue) else ""
+    locator = None
+    if query and not is_cancelled():
+        locator = lookup(
+            "crossref_bibliographic",
+            lambda: candidate_records(entry, sources.search_crossref_locator(query)),
+            query=query,
+        ) or []
     if data is None and non_paper_url:
         with trace_lock:
             trace.append(
@@ -708,19 +772,34 @@ def _verify_reference_impl(
                     for right in actual_authors
                 )
             )
-            evidence.append(
-                {
-                    "source": cand_source,
-                    "title": cand_title,
-                    "doi": candidate.get("doi"),
-                    "url": candidate.get("url"),
-                    "title_similarity": round(float(score), 1),
-                    "status": comparison["status"],
-                    "issue_codes": [i["code"] for i in comparison.get("issue_details", [])],
-                    "selection": "rejected_identity" if unrelated else "eligible",
-                }
+            candidate_doi = core.normalize_doi(str(candidate.get("doi") or "")).casefold()
+            candidate_arxiv = record_arxiv_id(candidate)
+            exact_identifier = bool(
+                (doi and candidate_doi == doi.casefold())
+                or (arxiv_id and candidate_arxiv == arxiv_id)
             )
-            if unrelated:
+            selection = "eligible"
+            if not exact_identifier and unrelated_component(title, candidate):
+                selection = "rejected_component"
+            elif unrelated and not exact_identifier:
+                selection = "rejected_identity"
+            elif not exact_identifier and distant_title_candidate(comparison, candidate):
+                selection = "rejected_year_author_conflict"
+            match_evidence = {
+                "source": cand_source,
+                "title": cand_title,
+                "doi": candidate.get("doi"),
+                "url": candidate.get("url"),
+                "title_similarity": round(float(score), 1),
+                "status": comparison["status"],
+                "issue_codes": [i["code"] for i in comparison.get("issue_details", [])],
+                "selection": selection,
+            }
+            if selection in {"rejected_year_author_conflict", "rejected_identity"}:
+                match_evidence["year"] = candidate.get("year")
+                match_evidence["authors"] = actual_authors
+            evidence.append(match_evidence)
+            if selection != "eligible":
                 return evidence, None
             rank = (
                 comparison["status"] == "OK",
@@ -737,6 +816,7 @@ def _verify_reference_impl(
         ) -> bool:
             """Run a concurrent tier of search sources; return True if an OK match was found."""
             nonlocal data, source, identifier_issue, identifier_issue_code, candidate_evidence
+            nonlocal tied_candidates, corroborating_records
             if not tier_specs or is_cancelled():
                 return False
 
@@ -776,18 +856,31 @@ def _verify_reference_impl(
                 if identifier_issue_code == "CANDIDATE_AMBIGUOUS":
                     identifier_issue = None
                     identifier_issue_code = "IDENTIFIER_UNVERIFIED"
-                top_identities = {
-                    candidate_identity(cand, pos)
-                    for pos, (rk, cand) in enumerate(eligible)
-                    if rk == best_rank
-                }
-                if len(top_identities) > 1:
-                    identifier_issue = (
-                        "Multiple distinct candidates tied for best match; manual selection required"
-                        if lang == "en"
-                        else "存在同分且标识符不同的候选，需要人工确认"
-                    )
-                    identifier_issue_code = "CANDIDATE_AMBIGUOUS"
+                # Check every top-ranked observation before deduplication. A
+                # duplicate DOI must not conceal a conflicting conference record.
+                top = [cand for rank, cand in eligible if rank == best_rank]
+                distinct: dict[tuple[Any, ...], dict[str, Any]] = {}
+                for pos, cand in enumerate(top):
+                    distinct.setdefault(candidate_identity(cand, pos), cand)
+                tied_candidates = []
+                corroborating_records = []
+                if len(distinct) > 1:
+                    if (
+                        best_rank[0] and not doi and not arxiv_id and not identifier_issue
+                        and corroborating_conference_records(top)
+                    ):
+                        corroborating_records = [
+                            {**_candidate_summary(cand), "metadata_route": cand.get("metadata_route")}
+                            for cand in top
+                        ]
+                    else:
+                        identifier_issue = (
+                            "Multiple distinct candidates tied for best match; manual selection required"
+                            if lang == "en"
+                            else "存在同分且标识符不同的候选，需要人工确认"
+                        )
+                        identifier_issue_code = "CANDIDATE_AMBIGUOUS"
+                        tied_candidates = [_candidate_summary(cand) for cand in distinct.values()]
                 if bool(best_rank[0]):
                     return True
             return False
@@ -887,13 +980,16 @@ def _verify_reference_impl(
 
     if doi and source not in {"crossref", "datacite"} and data:
         doi_msg = (
-            "Submitted DOI was not found in Crossref/DataCite; verify identifier"
+            "Submitted DOI could not be confirmed by Crossref or DataCite. Check the identifier."
             if lang == "en"
             else "原 DOI 未通过注册库核验；保留查询记录，请检查标识符"
         )
         identifier_issue = f"{identifier_issue}; {doi_msg}" if identifier_issue else doi_msg
 
-    if not data and not title and not doi and not arxiv_id and not web_reference:
+    manual_only = bool(
+        entry.get("_unparsed_reference") and locator is None and not (data or title or doi or arxiv_id or web_reference)
+    )
+    if not manual_only and locator is None and not data and not title and not doi and not arxiv_id and not web_reference:
         errors.append(
             "Missing verifiable title or identifier"
             if lang == "en"
@@ -922,6 +1018,28 @@ def _verify_reference_impl(
         identifier_issue_severity=identifier_issue_severity,
         lang=lang,
     )
+
+    if not data and any(
+        candidate["selection"] == "rejected_year_author_conflict"
+        for candidate in candidate_evidence
+    ):
+        message = (
+            "A similar title was found, but its year and author list do not establish "
+            "that it is the cited work."
+            if lang == "en"
+            else "检索到题名相近的候选，但年份相差较大且作者重合度低，需核实原引用。"
+        )
+        result["issues"].append(message)
+        result["issue_details"].append(
+            {
+                "code": "TITLE_CANDIDATE_IDENTITY_CONFLICT",
+                "field": "existence",
+                "severity": "unverified",
+                "input_value": title,
+                "source_value": None,
+                "message": message,
+            }
+        )
 
     if arxiv_id:
         if not arxiv_issue and source in {
@@ -1054,7 +1172,26 @@ def _verify_reference_impl(
             "claim_support_checked": False,
         }
     )
+    if manual_only:
+        message = (
+            "Check the original citation. No usable title, identifier or journal locator was extracted."
+            if lang == "en" else "未提取到可用的题名、标识符或卷页信息，请对照原文补充。"
+        )
+        result.update(
+            status="UNVERIFIED", manual_only=True, issues=[message],
+            issue_details=[{"code": "EXTRACTION_INCOMPLETE", "field": "existence",
+                            "severity": "unverified", "message": message,
+                            "input_value": None, "source_value": None}],
+            raw_reference=entry.get("_raw_reference", ""),
+        )
+    if locator is not None:
+        attach_locator(result, entry, locator, bool(errors), lang)
+    if tied_candidates:
+        result["tied_candidates"] = tied_candidates
+    if corroborating_records:
+        result["corroborating_records"] = corroborating_records
     result["hallucination_risk"] = core.assess_risk(result, lang=lang)
+    attach_submitted_links(result)
     return result
 
 

@@ -1,0 +1,1783 @@
+{
+  "id": "demo-paper",
+  "parent_job_id": null,
+  "status": "completed",
+  "filename": "demo_paper.zip",
+  "created_at": "2026-12-19T13:50:47.693584+00:00",
+  "updated_at": "2026-12-19T13:50:47.693584+00:00",
+  "progress": {
+    "checked": 7,
+    "total": 7,
+    "phase": "completed"
+  },
+  "report": {
+    "schema_version": 2,
+    "lang": "zh",
+    "run": {
+      "checked_at": "2026-12-19T13:50:47.693584+00:00",
+      "tool_version": "0.2.0",
+      "selected_input": "demo_paper.zip",
+      "input_files": [
+        "demo_paper.zip"
+      ],
+      "scope": "bibliography_metadata",
+      "claim_support_checked": false,
+      "completed": true,
+      "cache_hits": 0,
+      "execution_status": "completed"
+    },
+    "coverage": {
+      "input_complete": true,
+      "bibliography_entries": 7,
+      "checked_entries": 7,
+      "unverified_entries": 1,
+      "extraction_review_required": false,
+      "unused_entries": 0,
+      "used_keys": null
+    },
+    "summary": {
+      "counts": {
+        "OK": 1,
+        "WARNING": 2,
+        "ERROR": 3,
+        "NOT_FOUND": 0,
+        "UNVERIFIED": 1
+      },
+      "risk_counts": {
+        "high": 3,
+        "medium": 1,
+        "low": 2,
+        "unknown": 0,
+        "none": 1
+      },
+      "duplicate_groups": 1,
+      "needs_review": true
+    },
+    "diagnostics": [
+      {
+        "code": "UNUSED_ENTRIES",
+        "message": "参考书目中存在 1 条正文未引用的条目。",
+        "severity": "warning"
+      }
+    ],
+    "source_failures": [
+      {
+        "key": "mehra2020retracted",
+        "source": "dblp_expanded_title",
+        "kind": "access_denied",
+        "reason": "DBLP returned an anti-bot challenge page (source paused)",
+        "potentially_retryable": false,
+        "action": "检查来源访问条件或改用同文献的其他官方来源",
+        "unresolved": true
+      },
+      {
+        "key": "mehra2020retracted",
+        "source": "semantic_scholar_expanded_title",
+        "kind": "rate_limited",
+        "reason": "HTTP 429 rate limited on api.semanticscholar.org (source paused; cached and other sources remain available)",
+        "potentially_retryable": true,
+        "action": "等待来源允许的时间后再补查；可先查其他来源或配置 API Key",
+        "unresolved": true
+      },
+      {
+        "key": "fake2025doi",
+        "source": "arxiv_title",
+        "kind": "source_failure",
+        "reason": "HTTP response read deadline exceeded",
+        "potentially_retryable": false,
+        "action": "查看逐条来源记录，核对输入或补充明确来源",
+        "unresolved": true
+      },
+      {
+        "key": "fake2025doi",
+        "source": "dblp_title",
+        "kind": "access_denied",
+        "reason": "DBLP returned an anti-bot challenge page",
+        "potentially_retryable": false,
+        "action": "检查来源访问条件或改用同文献的其他官方来源",
+        "unresolved": true
+      },
+      {
+        "key": "fake2025doi",
+        "source": "semantic_scholar_title",
+        "kind": "rate_limited",
+        "reason": "HTTP 429 rate limited on api.semanticscholar.org (source paused; cached and other sources remain available)",
+        "potentially_retryable": true,
+        "action": "等待来源允许的时间后再补查；可先查其他来源或配置 API Key",
+        "unresolved": true
+      },
+      {
+        "key": "fake2025doi",
+        "source": "dblp_expanded_title",
+        "kind": "access_denied",
+        "reason": "DBLP returned an anti-bot challenge page (source paused)",
+        "potentially_retryable": false,
+        "action": "检查来源访问条件或改用同文献的其他官方来源",
+        "unresolved": true
+      },
+      {
+        "key": "fake2025doi",
+        "source": "semantic_scholar_expanded_title",
+        "kind": "rate_limited",
+        "reason": "HTTP 429 rate limited on api.semanticscholar.org (source paused; cached and other sources remain available)",
+        "potentially_retryable": true,
+        "action": "等待来源允许的时间后再补查；可先查其他来源或配置 API Key",
+        "unresolved": true
+      },
+      {
+        "key": "he2016unsupervised",
+        "source": "dblp_expanded_title",
+        "kind": "access_denied",
+        "reason": "DBLP returned an anti-bot challenge page (source paused)",
+        "potentially_retryable": false,
+        "action": "检查来源访问条件或改用同文献的其他官方来源",
+        "unresolved": true
+      },
+      {
+        "key": "he2016unsupervised",
+        "source": "semantic_scholar_expanded_title",
+        "kind": "rate_limited",
+        "reason": "HTTP 429 rate limited on api.semanticscholar.org (source paused; cached and other sources remain available)",
+        "potentially_retryable": true,
+        "action": "等待来源允许的时间后再补查；可先查其他来源或配置 API Key",
+        "unresolved": true
+      },
+      {
+        "key": "devlin2019bert",
+        "source": "dblp_title",
+        "kind": "access_denied",
+        "reason": "DBLP returned an anti-bot challenge page (source paused)",
+        "potentially_retryable": false,
+        "action": "检查来源访问条件或改用同文献的其他官方来源",
+        "unresolved": true
+      },
+      {
+        "key": "devlin2019bert",
+        "source": "semantic_scholar_title",
+        "kind": "rate_limited",
+        "reason": "HTTP 429 rate limited on api.semanticscholar.org",
+        "potentially_retryable": true,
+        "action": "等待来源允许的时间后再补查；可先查其他来源或配置 API Key",
+        "unresolved": true
+      },
+      {
+        "key": "devlin2019bert",
+        "source": "dblp_expanded_title",
+        "kind": "access_denied",
+        "reason": "DBLP returned an anti-bot challenge page (source paused)",
+        "potentially_retryable": false,
+        "action": "检查来源访问条件或改用同文献的其他官方来源",
+        "unresolved": true
+      },
+      {
+        "key": "devlin2019bert",
+        "source": "semantic_scholar_expanded_title",
+        "kind": "rate_limited",
+        "reason": "HTTP 429 rate limited on api.semanticscholar.org (source paused; cached and other sources remain available)",
+        "potentially_retryable": true,
+        "action": "等待来源允许的时间后再补查；可先查其他来源或配置 API Key",
+        "unresolved": true
+      },
+      {
+        "key": "lison2021acl",
+        "source": "arxiv_title",
+        "kind": "source_failure",
+        "reason": "HTTP response read deadline exceeded",
+        "potentially_retryable": false,
+        "action": "查看逐条来源记录，核对输入或补充明确来源",
+        "unresolved": false
+      }
+    ],
+    "duplicates": [
+      {
+        "group_id": "dup-1",
+        "keys": [
+          "vaswani2017attention",
+          "vaswani2017dup"
+        ],
+        "canonical_key": "vaswani2017attention",
+        "match_basis": "arxiv",
+        "title": "Attention Is All You Need",
+        "reason": "多条引用共享相同的 arXiv 编号（1706.03762），建议合并为规范条目 `vaswani2017attention`。"
+      }
+    ],
+    "references": [
+      {
+        "key": "vaswani2017attention",
+        "status": "WARNING",
+        "bib_title": "Attention Is All You Need",
+        "bib_authors": "Ashish Vaswani and Noam Shazeer and Niki Parmar and Jakob Uszkoreit and Llion Jones and Aidan N. Gomez and Lukasz Kaiser and Illia Polosukhin",
+        "bib_year": "2017",
+        "bib_doi": "",
+        "source": "arxiv",
+        "match_score": 100,
+        "api_data": {
+          "source": "arxiv",
+          "title": "Attention Is All You Need",
+          "authors": [
+            "Ashish Vaswani",
+            "Noam Shazeer",
+            "Niki Parmar",
+            "Jakob Uszkoreit",
+            "Llion Jones",
+            "Aidan N. Gomez",
+            "Lukasz Kaiser",
+            "Illia Polosukhin"
+          ],
+          "year": "2017",
+          "doi": "",
+          "venue": "arXiv",
+          "url": "http://arxiv.org/abs/1706.03762v7",
+          "retracted": false,
+          "arxiv_id": "1706.03762v7",
+          "entry_type": "misc",
+          "metadata_route": "arxiv_atom",
+          "publication_dates": {
+            "published": "2017-06-12",
+            "updated": "2023-08-02"
+          },
+          "raw_id": "1706.03762v7",
+          "metadata_url": "https://export.arxiv.org/api/query?id_list=1706.03762&max_results=1",
+          "requested_identifier": "1706.03762",
+          "returned_identifier": "1706.03762v7",
+          "requested_version": null,
+          "returned_version": "v7",
+          "date_basis": {
+            "year_field": "atom:published",
+            "published": "2017-06-12T17:57:34Z",
+            "updated": "2023-08-02T00:41:18Z"
+          }
+        },
+        "checks": {
+          "title": {
+            "state": "matched",
+            "input_value": "Attention Is All You Need",
+            "source_value": "Attention Is All You Need"
+          },
+          "authors": {
+            "state": "matched",
+            "input_value": "Ashish Vaswani and Noam Shazeer and Niki Parmar and Jakob Uszkoreit and Llion Jones and Aidan N. Gomez and Lukasz Kaiser and Illia Polosukhin",
+            "source_value": [
+              "Ashish Vaswani",
+              "Noam Shazeer",
+              "Niki Parmar",
+              "Jakob Uszkoreit",
+              "Llion Jones",
+              "Aidan N. Gomez",
+              "Lukasz Kaiser",
+              "Illia Polosukhin"
+            ]
+          },
+          "year": {
+            "state": "matched",
+            "input_value": "2017",
+            "source_value": "2017"
+          },
+          "identifier": {
+            "state": "not_provided",
+            "input_value": "",
+            "source_value": ""
+          },
+          "venue": {
+            "state": "needs_review",
+            "input_value": "Advances in Neural Information Processing Systems",
+            "source_value": "arXiv"
+          },
+          "url": {
+            "state": "not_provided",
+            "input_value": null,
+            "source_value": "http://arxiv.org/abs/1706.03762v7"
+          },
+          "arxiv": {
+            "state": "matched",
+            "input_value": "1706.03762",
+            "source_value": "http://arxiv.org/abs/1706.03762v7",
+            "evidence_route": "arxiv"
+          }
+        },
+        "issues": [
+          "发表场所不同：提交=Advances in Neural Information Processing Systems，来源=arXiv；请核查缩写或版本。"
+        ],
+        "issue_details": [
+          {
+            "code": "VENUE_DIFFERENCE",
+            "field": "venue",
+            "severity": "warning",
+            "input_value": "Advances in Neural Information Processing Systems",
+            "source_value": "arXiv",
+            "message": "发表场所不同：提交=Advances in Neural Information Processing Systems，来源=arXiv；请核查缩写或版本。"
+          }
+        ],
+        "original_fields": {
+          "archiveprefix": "arXiv",
+          "eprint": "1706.03762",
+          "year": "2017",
+          "booktitle": "Advances in Neural Information Processing Systems",
+          "author": "Ashish Vaswani and Noam Shazeer and Niki Parmar and Jakob Uszkoreit and Llion Jones and Aidan N. Gomez and Lukasz Kaiser and Illia Polosukhin",
+          "title": "Attention Is All You Need",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "vaswani2017attention"
+        },
+        "retracted": false,
+        "api_errors": [],
+        "resolved_fields": {
+          "archiveprefix": "arXiv",
+          "eprint": "1706.03762",
+          "year": "2017",
+          "booktitle": "Advances in Neural Information Processing Systems",
+          "author": "Ashish Vaswani and Noam Shazeer and Niki Parmar and Jakob Uszkoreit and Llion Jones and Aidan N. Gomez and Lukasz Kaiser and Illia Polosukhin",
+          "title": "Attention Is All You Need",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "vaswani2017attention"
+        },
+        "inherited_fields": {},
+        "source_file": "refs.bib",
+        "source_line": 5,
+        "manuscript_locations": [
+          {
+            "file": "main.tex",
+            "line": 13
+          }
+        ],
+        "source_trace": [
+          {
+            "source": "arxiv",
+            "query": "1706.03762",
+            "outcome": "found",
+            "elapsed_ms": 0,
+            "cached": true
+          }
+        ],
+        "candidates": [],
+        "evidence_url": "http://arxiv.org/abs/1706.03762v7",
+        "scope": "bibliography_metadata",
+        "claim_support_checked": false,
+        "hallucination_risk": {
+          "level": "low",
+          "label": "书目瑕疵",
+          "reasons": [
+            "书目信息与来源存在差异：VENUE_DIFFERENCE"
+          ]
+        },
+        "evidence_id": "7d3b3be89bf6413284f21cb90b404052:vaswani2017attention"
+      },
+      {
+        "key": "mehra2020retracted",
+        "status": "ERROR",
+        "bib_title": "Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis",
+        "bib_authors": "Mandeep R. Mehra and Sapan S. Desai and Frank Ruschitzka and Amit N. Patel",
+        "bib_year": "2020",
+        "bib_doi": "10.1016/S0140-6736(20)31180-6",
+        "source": "crossref",
+        "match_score": 96,
+        "api_data": {
+          "source": "crossref",
+          "title": "RETRACTED: Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis",
+          "authors": [
+            "Mandeep R Mehra",
+            "Sapan S Desai",
+            "Frank Ruschitzka",
+            "Amit N Patel"
+          ],
+          "year": "2020",
+          "doi": "10.1016/s0140-6736(20)31180-6",
+          "venue": "The Lancet",
+          "url": "https://doi.org/10.1016/s0140-6736(20)31180-6",
+          "retracted": true,
+          "entry_type": "article",
+          "publisher": "Elsevier BV",
+          "publication_dates": {
+            "published-print": "2020",
+            "published": "2020",
+            "issued": "2020"
+          },
+          "retraction_notice": "Retraction (DOI: 10.1016/s0140-6736(20)31174-0); Retraction (DOI: 10.1016/s0140-6736(20)31290-3); Retraction (DOI: 10.1016/s0140-6736(20)31324-6); Retraction (DOI: 10.1016/s0140-6736(20)31528-2)",
+          "raw_id": "10.1016/s0140-6736(20)31180-6",
+          "author_names": [
+            {
+              "given": "Mandeep R",
+              "family": "Mehra"
+            },
+            {
+              "given": "Sapan S",
+              "family": "Desai"
+            },
+            {
+              "given": "Frank",
+              "family": "Ruschitzka"
+            },
+            {
+              "given": "Amit N",
+              "family": "Patel"
+            }
+          ],
+          "publisher_url": "https://linkinghub.elsevier.com/retrieve/pii/S0140673620311806",
+          "crossref_type": "journal-article"
+        },
+        "checks": {
+          "title": {
+            "state": "needs_review",
+            "input_value": "Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis",
+            "source_value": "RETRACTED: Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis"
+          },
+          "authors": {
+            "state": "matched",
+            "input_value": "Mandeep R. Mehra and Sapan S. Desai and Frank Ruschitzka and Amit N. Patel",
+            "source_value": [
+              "Mandeep R Mehra",
+              "Sapan S Desai",
+              "Frank Ruschitzka",
+              "Amit N Patel"
+            ]
+          },
+          "year": {
+            "state": "matched",
+            "input_value": "2020",
+            "source_value": "2020"
+          },
+          "identifier": {
+            "state": "matched",
+            "input_value": "10.1016/S0140-6736(20)31180-6",
+            "source_value": "10.1016/s0140-6736(20)31180-6"
+          },
+          "venue": {
+            "state": "matched",
+            "input_value": "The Lancet",
+            "source_value": "The Lancet"
+          },
+          "url": {
+            "state": "not_provided",
+            "input_value": null,
+            "source_value": "https://doi.org/10.1016/s0140-6736(20)31180-6"
+          },
+          "retraction": {
+            "state": "mismatch",
+            "input_value": false,
+            "source_value": "Retraction (DOI: 10.1016/s0140-6736(20)31174-0); Retraction (DOI: 10.1016/s0140-6736(20)31290-3); Retraction (DOI: 10.1016/s0140-6736(20)31324-6); Retraction (DOI: 10.1016/s0140-6736(20)31528-2)"
+          }
+        },
+        "issues": [
+          "标题与来源存在细微词语差异（retracted，相似度 96.0%），请对照原文确认。",
+          "外部数据库记录该文献已被撤稿（Retraction (DOI: 10.1016/s0140-6736(20)31174-0); Retraction (DOI: 10.1016/s0140-6736(20)31290-3); Retraction (DOI: 10.1016/s0140-6736(20)31324-6); Retraction (DOI: 10.1016/s0140-6736(20)31528-2)）。"
+        ],
+        "issue_details": [
+          {
+            "code": "TITLE_MINOR_DIFFERENCE",
+            "field": "title",
+            "severity": "warning",
+            "input_value": "Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis",
+            "source_value": "RETRACTED: Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis",
+            "message": "标题与来源存在细微词语差异（retracted，相似度 96.0%），请对照原文确认。",
+            "similarity": 96.0
+          },
+          {
+            "code": "RETRACTED",
+            "field": "retraction",
+            "severity": "error",
+            "input_value": "Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis",
+            "source_value": "Retraction (DOI: 10.1016/s0140-6736(20)31174-0); Retraction (DOI: 10.1016/s0140-6736(20)31290-3); Retraction (DOI: 10.1016/s0140-6736(20)31324-6); Retraction (DOI: 10.1016/s0140-6736(20)31528-2)",
+            "message": "外部数据库记录该文献已被撤稿（Retraction (DOI: 10.1016/s0140-6736(20)31174-0); Retraction (DOI: 10.1016/s0140-6736(20)31290-3); Retraction (DOI: 10.1016/s0140-6736(20)31324-6); Retraction (DOI: 10.1016/s0140-6736(20)31528-2)）。"
+          }
+        ],
+        "original_fields": {
+          "doi": "10.1016/S0140-6736(20)31180-6",
+          "year": "2020",
+          "journal": "The Lancet",
+          "author": "Mandeep R. Mehra and Sapan S. Desai and Frank Ruschitzka and Amit N. Patel",
+          "title": "Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis",
+          "ENTRYTYPE": "article",
+          "ID": "mehra2020retracted"
+        },
+        "retracted": true,
+        "api_errors": [],
+        "resolved_fields": {
+          "doi": "10.1016/S0140-6736(20)31180-6",
+          "year": "2020",
+          "journal": "The Lancet",
+          "author": "Mandeep R. Mehra and Sapan S. Desai and Frank Ruschitzka and Amit N. Patel",
+          "title": "Hydroxychloroquine or chloroquine with or without a macrolide for treatment of COVID-19: a multinational registry analysis",
+          "ENTRYTYPE": "article",
+          "ID": "mehra2020retracted"
+        },
+        "inherited_fields": {},
+        "source_file": "refs.bib",
+        "source_line": 14,
+        "manuscript_locations": [
+          {
+            "file": "main.tex",
+            "line": 18
+          }
+        ],
+        "source_trace": [
+          {
+            "source": "crossref",
+            "query": "10.1016/S0140-6736(20)31180-6",
+            "outcome": "found",
+            "elapsed_ms": 1061,
+            "cached": false
+          }
+        ],
+        "candidates": [],
+        "evidence_url": "https://doi.org/10.1016/s0140-6736(20)31180-6",
+        "scope": "bibliography_metadata",
+        "claim_support_checked": false,
+        "hallucination_risk": {
+          "level": "high",
+          "label": "高优先级复核",
+          "reasons": [
+            "外部权威数据库标记该文献已撤稿"
+          ]
+        },
+        "evidence_id": "7d3b3be89bf6413284f21cb90b404052:mehra2020retracted",
+        "follow_up": {
+          "outcome": "NEEDS_REVIEW",
+          "explanation": "补查尚未取得足以解释全部差异的证据，仍需人工复核。",
+          "completed": true,
+          "evidence": [
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2020",
+                  "published": "2020",
+                  "issued": "2020"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2020",
+                  "published": "2020",
+                  "issued": "2020"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2020",
+                  "published": "2020",
+                  "issued": "2020"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2020",
+                  "published": "2020",
+                  "issued": "2020"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2020",
+                  "published": "2020",
+                  "issued": "2020"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2020",
+                  "published": "2020",
+                  "issued": "2020"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "key": "fake2025doi",
+        "status": "UNVERIFIED",
+        "bib_title": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+        "bib_authors": "Elena Vance and Marcus Thorne",
+        "bib_year": "2025",
+        "bib_doi": "10.1038/s41586-099-99999-0",
+        "source": null,
+        "match_score": 0,
+        "api_data": null,
+        "checks": {
+          "title": {
+            "state": "unverified",
+            "input_value": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "source_value": null
+          },
+          "authors": {
+            "state": "unverified",
+            "input_value": "Elena Vance and Marcus Thorne",
+            "source_value": null
+          },
+          "year": {
+            "state": "unverified",
+            "input_value": "2025",
+            "source_value": null
+          },
+          "identifier": {
+            "state": "unverified",
+            "input_value": "10.1038/s41586-099-99999-0",
+            "source_value": null
+          },
+          "venue": {
+            "state": "unverified",
+            "input_value": "Nature Machine Intelligence",
+            "source_value": null
+          },
+          "url": {
+            "state": "not_provided",
+            "input_value": null,
+            "source_value": null
+          }
+        },
+        "issues": [
+          "未完成核验，部分外部来源请求失败：arxiv_title: HTTP response read deadline exceeded"
+        ],
+        "issue_details": [
+          {
+            "code": "SOURCE_UNAVAILABLE",
+            "field": "existence",
+            "severity": "unverified",
+            "input_value": null,
+            "source_value": null,
+            "message": "未完成核验，部分外部来源请求失败：arxiv_title: HTTP response read deadline exceeded"
+          }
+        ],
+        "original_fields": {
+          "doi": "10.1038/s41586-099-99999-0",
+          "year": "2025",
+          "journal": "Nature Machine Intelligence",
+          "author": "Elena Vance and Marcus Thorne",
+          "title": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+          "ENTRYTYPE": "article",
+          "ID": "fake2025doi"
+        },
+        "retracted": false,
+        "api_errors": [
+          "arxiv_title: HTTP response read deadline exceeded"
+        ],
+        "supplementary_source_failures": [
+          "dblp_title: DBLP returned an anti-bot challenge page",
+          "semantic_scholar_title: HTTP 429 rate limited on api.semanticscholar.org (source paused; cached and other sources remain available)"
+        ],
+        "resolved_fields": {
+          "doi": "10.1038/s41586-099-99999-0",
+          "year": "2025",
+          "journal": "Nature Machine Intelligence",
+          "author": "Elena Vance and Marcus Thorne",
+          "title": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+          "ENTRYTYPE": "article",
+          "ID": "fake2025doi"
+        },
+        "inherited_fields": {},
+        "source_file": "refs.bib",
+        "source_line": 22,
+        "manuscript_locations": [
+          {
+            "file": "main.tex",
+            "line": 19
+          }
+        ],
+        "source_trace": [
+          {
+            "source": "crossref",
+            "query": "10.1038/s41586-099-99999-0",
+            "outcome": "no_match",
+            "elapsed_ms": 1935,
+            "cached": false
+          },
+          {
+            "source": "datacite",
+            "query": "10.1038/s41586-099-99999-0",
+            "outcome": "no_match",
+            "elapsed_ms": 2154,
+            "cached": false
+          },
+          {
+            "source": "openalex_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "found",
+            "elapsed_ms": 1845,
+            "cached": false
+          },
+          {
+            "source": "crossref_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "found",
+            "elapsed_ms": 4192,
+            "cached": false
+          },
+          {
+            "source": "openreview_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "found",
+            "elapsed_ms": 5558,
+            "cached": false
+          },
+          {
+            "source": "arxiv_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "failed",
+            "reason": "HTTP response read deadline exceeded",
+            "elapsed_ms": 11352,
+            "cached": false
+          },
+          {
+            "source": "acl_anthology_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "no_match",
+            "elapsed_ms": 0,
+            "cached": false
+          },
+          {
+            "source": "dblp_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "failed",
+            "reason": "DBLP returned an anti-bot challenge page",
+            "elapsed_ms": 1245,
+            "cached": false
+          },
+          {
+            "source": "europe_pmc_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "no_match",
+            "elapsed_ms": 3644,
+            "cached": false
+          },
+          {
+            "source": "datacite_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "found",
+            "elapsed_ms": 3726,
+            "cached": false
+          },
+          {
+            "source": "semantic_scholar_title",
+            "query": "Quantum-Entangled Citation Synthesis Engine for Autonomous Peer Review",
+            "outcome": "failed",
+            "reason": "HTTP 429 rate limited on api.semanticscholar.org (source paused; cached and other sources remain available)",
+            "elapsed_ms": 17227,
+            "cached": false
+          }
+        ],
+        "candidates": [],
+        "evidence_url": null,
+        "scope": "bibliography_metadata",
+        "claim_support_checked": false,
+        "hallucination_risk": {
+          "level": "high",
+          "label": "高优先级复核",
+          "reasons": [
+            "DOI 在 Crossref 与 DataCite 均不存在"
+          ]
+        },
+        "evidence_id": "7d3b3be89bf6413284f21cb90b404052:fake2025doi",
+        "follow_up": {
+          "outcome": "UNVERIFIED",
+          "explanation": "补查来源受限或查询失败，保留初检结论，仍需复核。",
+          "completed": true,
+          "evidence": []
+        }
+      },
+      {
+        "key": "he2016unsupervised",
+        "status": "ERROR",
+        "bib_title": "Deep Residual Learning without Supervision for Image Recognition",
+        "bib_authors": "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun",
+        "bib_year": "2016",
+        "bib_doi": "10.1109/CVPR.2016.90",
+        "source": "crossref",
+        "match_score": 81,
+        "api_data": {
+          "source": "crossref",
+          "title": "Deep Residual Learning for Image Recognition",
+          "authors": [
+            "Kaiming He",
+            "Xiangyu Zhang",
+            "Shaoqing Ren",
+            "Jian Sun"
+          ],
+          "year": "2016",
+          "doi": "10.1109/cvpr.2016.90",
+          "venue": "2016 IEEE Conference on Computer Vision and Pattern Recognition (CVPR)",
+          "url": "https://doi.org/10.1109/cvpr.2016.90",
+          "retracted": false,
+          "entry_type": "inproceedings",
+          "pages": "770-778",
+          "publisher": "IEEE",
+          "publication_dates": {
+            "published-print": "2016",
+            "published": "2016",
+            "issued": "2016"
+          },
+          "raw_id": "10.1109/cvpr.2016.90",
+          "author_names": [
+            {
+              "given": "Kaiming",
+              "family": "He"
+            },
+            {
+              "given": "Xiangyu",
+              "family": "Zhang"
+            },
+            {
+              "given": "Shaoqing",
+              "family": "Ren"
+            },
+            {
+              "given": "Jian",
+              "family": "Sun"
+            }
+          ],
+          "publisher_url": "http://ieeexplore.ieee.org/document/7780459/",
+          "crossref_type": "proceedings-article"
+        },
+        "checks": {
+          "title": {
+            "state": "mismatch",
+            "input_value": "Deep Residual Learning without Supervision for Image Recognition",
+            "source_value": "Deep Residual Learning for Image Recognition"
+          },
+          "authors": {
+            "state": "matched",
+            "input_value": "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun",
+            "source_value": [
+              "Kaiming He",
+              "Xiangyu Zhang",
+              "Shaoqing Ren",
+              "Jian Sun"
+            ]
+          },
+          "year": {
+            "state": "matched",
+            "input_value": "2016",
+            "source_value": "2016"
+          },
+          "identifier": {
+            "state": "matched",
+            "input_value": "10.1109/CVPR.2016.90",
+            "source_value": "10.1109/cvpr.2016.90"
+          },
+          "venue": {
+            "state": "matched",
+            "input_value": "CVPR",
+            "source_value": "2016 IEEE Conference on Computer Vision and Pattern Recognition (CVPR)"
+          },
+          "url": {
+            "state": "not_provided",
+            "input_value": null,
+            "source_value": "https://doi.org/10.1109/cvpr.2016.90"
+          }
+        },
+        "issues": [
+          "题名与来源记录不匹配（相似度 81.5%）。"
+        ],
+        "issue_details": [
+          {
+            "code": "TITLE_MISMATCH",
+            "field": "title",
+            "severity": "error",
+            "input_value": "Deep Residual Learning without Supervision for Image Recognition",
+            "source_value": "Deep Residual Learning for Image Recognition",
+            "message": "题名与来源记录不匹配（相似度 81.5%）。",
+            "similarity": 81.5
+          }
+        ],
+        "original_fields": {
+          "doi": "10.1109/CVPR.2016.90",
+          "year": "2016",
+          "booktitle": "CVPR",
+          "author": "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun",
+          "title": "Deep Residual Learning without Supervision for Image Recognition",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "he2016unsupervised"
+        },
+        "retracted": false,
+        "api_errors": [],
+        "resolved_fields": {
+          "doi": "10.1109/CVPR.2016.90",
+          "year": "2016",
+          "booktitle": "CVPR",
+          "author": "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun",
+          "title": "Deep Residual Learning without Supervision for Image Recognition",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "he2016unsupervised"
+        },
+        "inherited_fields": {},
+        "source_file": "refs.bib",
+        "source_line": 30,
+        "manuscript_locations": [
+          {
+            "file": "main.tex",
+            "line": 15
+          }
+        ],
+        "source_trace": [
+          {
+            "source": "crossref",
+            "query": "10.1109/CVPR.2016.90",
+            "outcome": "found",
+            "elapsed_ms": 1806,
+            "cached": false
+          }
+        ],
+        "candidates": [],
+        "evidence_url": "https://doi.org/10.1109/cvpr.2016.90",
+        "scope": "bibliography_metadata",
+        "claim_support_checked": false,
+        "hallucination_risk": {
+          "level": "high",
+          "label": "高优先级复核",
+          "reasons": [
+            "标识符指向题名不同的另一篇文献"
+          ]
+        },
+        "evidence_id": "7d3b3be89bf6413284f21cb90b404052:he2016unsupervised",
+        "follow_up": {
+          "outcome": "NEEDS_REVIEW",
+          "explanation": "补查尚未取得足以解释全部差异的证据，仍需人工复核。",
+          "completed": true,
+          "evidence": [
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2016",
+                  "published": "2016",
+                  "issued": "2016"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2016",
+                  "published": "2016",
+                  "issued": "2016"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2016",
+                  "published": "2016",
+                  "issued": "2016"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2016",
+                  "published": "2016",
+                  "issued": "2016"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "key": "devlin2019bert",
+        "status": "ERROR",
+        "bib_title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+        "bib_authors": "Jacob Devlin and Marcus Vance and Elena Rostova and Kristina Toutanova",
+        "bib_year": "2019",
+        "bib_doi": "",
+        "source": "crossref",
+        "match_score": 100,
+        "api_data": {
+          "source": "crossref",
+          "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+          "authors": [
+            "Jacob Devlin",
+            "Ming-Wei Chang",
+            "Kenton Lee",
+            "Kristina Toutanova"
+          ],
+          "year": "2019",
+          "doi": "10.18653/v1/n19-1423",
+          "venue": "Proceedings of the 2019 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies, Volume 1 (Long and Short Papers)",
+          "url": "https://doi.org/10.18653/v1/n19-1423",
+          "retracted": false,
+          "entry_type": "inproceedings",
+          "pages": "4171-4186",
+          "publisher": "Association for Computational Linguistics",
+          "publication_dates": {
+            "published-print": "2019",
+            "published": "2019",
+            "issued": "2019"
+          },
+          "raw_id": "10.18653/v1/n19-1423",
+          "author_names": [
+            {
+              "given": "Jacob",
+              "family": "Devlin"
+            },
+            {
+              "given": "Ming-Wei",
+              "family": "Chang"
+            },
+            {
+              "given": "Kenton",
+              "family": "Lee"
+            },
+            {
+              "given": "Kristina",
+              "family": "Toutanova"
+            }
+          ],
+          "publisher_url": "https://aclanthology.org/N19-1423",
+          "crossref_type": "proceedings-article"
+        },
+        "checks": {
+          "title": {
+            "state": "matched",
+            "input_value": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "source_value": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"
+          },
+          "authors": {
+            "state": "mismatch",
+            "input_value": "Jacob Devlin and Marcus Vance and Elena Rostova and Kristina Toutanova",
+            "source_value": [
+              "Jacob Devlin",
+              "Ming-Wei Chang",
+              "Kenton Lee",
+              "Kristina Toutanova"
+            ]
+          },
+          "year": {
+            "state": "matched",
+            "input_value": "2019",
+            "source_value": "2019"
+          },
+          "identifier": {
+            "state": "not_provided",
+            "input_value": "",
+            "source_value": "10.18653/v1/n19-1423"
+          },
+          "venue": {
+            "state": "matched",
+            "input_value": "NAACL",
+            "source_value": "Proceedings of the 2019 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies, Volume 1 (Long and Short Papers)"
+          },
+          "url": {
+            "state": "not_provided",
+            "input_value": null,
+            "source_value": "https://doi.org/10.18653/v1/n19-1423"
+          }
+        },
+        "issues": [
+          "作者名单与来源记录冲突（未匹配作者：Marcus Vance; Elena Rostova）。",
+          "作者数量或列表不完整：来源中还有 Ming-Wei Chang; Kenton Lee"
+        ],
+        "issue_details": [
+          {
+            "code": "AUTHOR_MISMATCH",
+            "field": "authors",
+            "severity": "error",
+            "input_value": "Jacob Devlin and Marcus Vance and Elena Rostova and Kristina Toutanova",
+            "source_value": [
+              "Jacob Devlin",
+              "Ming-Wei Chang",
+              "Kenton Lee",
+              "Kristina Toutanova"
+            ],
+            "message": "作者名单与来源记录冲突（未匹配作者：Marcus Vance; Elena Rostova）。",
+            "unmatched_count": 2,
+            "declared_count": 4,
+            "matched_count": 2,
+            "source_count": 4
+          },
+          {
+            "code": "AUTHORS_INCOMPLETE",
+            "field": "authors",
+            "severity": "warning",
+            "input_value": "Jacob Devlin and Marcus Vance and Elena Rostova and Kristina Toutanova",
+            "source_value": [
+              "Jacob Devlin",
+              "Ming-Wei Chang",
+              "Kenton Lee",
+              "Kristina Toutanova"
+            ],
+            "message": "作者数量或列表不完整：来源中还有 Ming-Wei Chang; Kenton Lee"
+          }
+        ],
+        "original_fields": {
+          "year": "2019",
+          "booktitle": "NAACL",
+          "author": "Jacob Devlin and Marcus Vance and Elena Rostova and Kristina Toutanova",
+          "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "devlin2019bert"
+        },
+        "retracted": false,
+        "api_errors": [],
+        "supplementary_source_failures": [
+          "dblp_title: DBLP returned an anti-bot challenge page (source paused)",
+          "semantic_scholar_title: HTTP 429 rate limited on api.semanticscholar.org"
+        ],
+        "resolved_fields": {
+          "year": "2019",
+          "booktitle": "NAACL",
+          "author": "Jacob Devlin and Marcus Vance and Elena Rostova and Kristina Toutanova",
+          "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "devlin2019bert"
+        },
+        "inherited_fields": {},
+        "source_file": "refs.bib",
+        "source_line": 38,
+        "manuscript_locations": [
+          {
+            "file": "main.tex",
+            "line": 14
+          }
+        ],
+        "source_trace": [
+          {
+            "source": "openalex_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "found",
+            "elapsed_ms": 1930,
+            "cached": false
+          },
+          {
+            "source": "crossref_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "found",
+            "elapsed_ms": 5052,
+            "cached": false
+          },
+          {
+            "source": "openreview_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "found",
+            "elapsed_ms": 7919,
+            "cached": false
+          },
+          {
+            "source": "arxiv_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "found",
+            "elapsed_ms": 16572,
+            "cached": false
+          },
+          {
+            "source": "acl_anthology_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "no_match",
+            "elapsed_ms": 0,
+            "cached": false
+          },
+          {
+            "source": "dblp_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "failed",
+            "reason": "DBLP returned an anti-bot challenge page (source paused)",
+            "elapsed_ms": 33,
+            "cached": false
+          },
+          {
+            "source": "datacite_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "found",
+            "elapsed_ms": 2315,
+            "cached": false
+          },
+          {
+            "source": "europe_pmc_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "no_match",
+            "elapsed_ms": 4464,
+            "cached": false
+          },
+          {
+            "source": "semantic_scholar_title",
+            "query": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "outcome": "failed",
+            "reason": "HTTP 429 rate limited on api.semanticscholar.org",
+            "elapsed_ms": 16015,
+            "cached": false
+          }
+        ],
+        "candidates": [
+          {
+            "source": "crossref",
+            "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "doi": "10.18653/v1/n19-1423",
+            "url": "https://doi.org/10.18653/v1/n19-1423",
+            "title_similarity": 100.0,
+            "status": "ERROR",
+            "issue_codes": [
+              "AUTHOR_MISMATCH",
+              "AUTHORS_INCOMPLETE"
+            ],
+            "selection": "eligible"
+          },
+          {
+            "source": "openalex",
+            "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "doi": "10.18653/v1/n19-1423",
+            "url": "https://openalex.org/W2963341956",
+            "title_similarity": 100.0,
+            "status": "ERROR",
+            "issue_codes": [
+              "AUTHOR_MISMATCH",
+              "AUTHORS_INCOMPLETE"
+            ],
+            "selection": "eligible"
+          },
+          {
+            "source": "arxiv_title",
+            "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "doi": "",
+            "url": "http://arxiv.org/abs/1810.04805v2",
+            "title_similarity": 100.0,
+            "status": "ERROR",
+            "issue_codes": [
+              "AUTHOR_MISMATCH",
+              "AUTHORS_INCOMPLETE",
+              "YEAR_DIFFERENCE",
+              "VENUE_DIFFERENCE"
+            ],
+            "selection": "eligible"
+          },
+          {
+            "source": "openreview_title",
+            "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "doi": "",
+            "url": "https://openreview.net/forum?id=IHXLDcoUk_p",
+            "title_similarity": 100.0,
+            "status": "ERROR",
+            "issue_codes": [
+              "AUTHOR_MISMATCH",
+              "AUTHORS_INCOMPLETE",
+              "YEAR_DIFFERENCE",
+              "VENUE_DIFFERENCE"
+            ],
+            "selection": "eligible"
+          },
+          {
+            "source": "openreview_title",
+            "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "doi": "",
+            "url": "https://openreview.net/forum?id=n3RqlfIy5r",
+            "title_similarity": 100.0,
+            "status": "ERROR",
+            "issue_codes": [
+              "AUTHOR_MISMATCH",
+              "AUTHORS_INCOMPLETE",
+              "YEAR_DIFFERENCE",
+              "SOURCE_VENUE_MISSING"
+            ],
+            "selection": "eligible"
+          },
+          {
+            "source": "datacite_title",
+            "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            "doi": "10.48550/arxiv.1810.04805",
+            "url": "https://arxiv.org/abs/1810.04805",
+            "title_similarity": 100.0,
+            "status": "ERROR",
+            "issue_codes": [
+              "AUTHOR_MISMATCH",
+              "AUTHORS_INCOMPLETE",
+              "YEAR_DIFFERENCE",
+              "VENUE_DIFFERENCE"
+            ],
+            "selection": "eligible"
+          }
+        ],
+        "evidence_url": "https://doi.org/10.18653/v1/n19-1423",
+        "scope": "bibliography_metadata",
+        "claim_support_checked": false,
+        "hallucination_risk": {
+          "level": "medium",
+          "label": "重点复核",
+          "reasons": [
+            "题名一致或相近，但至少半数作者与来源不一致（2/4 位）"
+          ]
+        },
+        "evidence_id": "7d3b3be89bf6413284f21cb90b404052:devlin2019bert",
+        "follow_up": {
+          "outcome": "NEEDS_REVIEW",
+          "explanation": "补查尚未取得足以解释全部差异的证据，仍需人工复核。",
+          "completed": true,
+          "evidence": [
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2019",
+                  "published": "2019",
+                  "issued": "2019"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2019",
+                  "published": "2019",
+                  "issued": "2019"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "crossref",
+                "publication_dates": {
+                  "published-print": "2019",
+                  "published": "2019",
+                  "issued": "2019"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "arxiv_title",
+                "publication_dates": {
+                  "published": "2018-10-11",
+                  "updated": "2019-05-24"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "arxiv",
+                "publication_dates": {
+                  "published": "2018-10-11",
+                  "updated": "2018-10-11"
+                }
+              }
+            },
+            {
+              "record": {
+                "source": "arxiv_abstract_html",
+                "publication_dates": {
+                  "citation_date": "2018/10/11",
+                  "citation_online_date": "2019/05/24"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "key": "vaswani2017dup",
+        "status": "WARNING",
+        "bib_title": "Attention Is All You Need",
+        "bib_authors": "Ashish Vaswani and Noam Shazeer",
+        "bib_year": "2017",
+        "bib_doi": "",
+        "source": "arxiv",
+        "match_score": 100,
+        "api_data": {
+          "source": "arxiv",
+          "title": "Attention Is All You Need",
+          "authors": [
+            "Ashish Vaswani",
+            "Noam Shazeer",
+            "Niki Parmar",
+            "Jakob Uszkoreit",
+            "Llion Jones",
+            "Aidan N. Gomez",
+            "Lukasz Kaiser",
+            "Illia Polosukhin"
+          ],
+          "year": "2017",
+          "doi": "",
+          "venue": "arXiv",
+          "url": "http://arxiv.org/abs/1706.03762v7",
+          "retracted": false,
+          "arxiv_id": "1706.03762v7",
+          "entry_type": "misc",
+          "metadata_route": "arxiv_atom",
+          "publication_dates": {
+            "published": "2017-06-12",
+            "updated": "2023-08-02"
+          },
+          "raw_id": "1706.03762v7",
+          "metadata_url": "https://export.arxiv.org/api/query?id_list=1706.03762&max_results=1",
+          "requested_identifier": "1706.03762",
+          "returned_identifier": "1706.03762v7",
+          "requested_version": null,
+          "returned_version": "v7",
+          "date_basis": {
+            "year_field": "atom:published",
+            "published": "2017-06-12T17:57:34Z",
+            "updated": "2023-08-02T00:41:18Z"
+          }
+        },
+        "checks": {
+          "title": {
+            "state": "matched",
+            "input_value": "Attention Is All You Need",
+            "source_value": "Attention Is All You Need"
+          },
+          "authors": {
+            "state": "needs_review",
+            "input_value": "Ashish Vaswani and Noam Shazeer",
+            "source_value": [
+              "Ashish Vaswani",
+              "Noam Shazeer",
+              "Niki Parmar",
+              "Jakob Uszkoreit",
+              "Llion Jones",
+              "Aidan N. Gomez",
+              "Lukasz Kaiser",
+              "Illia Polosukhin"
+            ]
+          },
+          "year": {
+            "state": "matched",
+            "input_value": "2017",
+            "source_value": "2017"
+          },
+          "identifier": {
+            "state": "not_provided",
+            "input_value": "",
+            "source_value": ""
+          },
+          "venue": {
+            "state": "needs_review",
+            "input_value": "NeurIPS",
+            "source_value": "arXiv"
+          },
+          "url": {
+            "state": "not_provided",
+            "input_value": null,
+            "source_value": "http://arxiv.org/abs/1706.03762v7"
+          },
+          "arxiv": {
+            "state": "needs_review",
+            "input_value": "1706.03762",
+            "source_value": "http://arxiv.org/abs/1706.03762v7",
+            "evidence_route": "arxiv"
+          }
+        },
+        "issues": [
+          "作者数量或列表不完整：来源中还有 Niki Parmar; Jakob Uszkoreit; Llion Jones; Aidan N. Gomez; Lukasz Kaiser; Illia Polosukhin",
+          "发表场所不同：提交=NeurIPS，来源=arXiv；请核查缩写或版本。"
+        ],
+        "issue_details": [
+          {
+            "code": "AUTHORS_INCOMPLETE",
+            "field": "authors",
+            "severity": "warning",
+            "input_value": "Ashish Vaswani and Noam Shazeer",
+            "source_value": [
+              "Ashish Vaswani",
+              "Noam Shazeer",
+              "Niki Parmar",
+              "Jakob Uszkoreit",
+              "Llion Jones",
+              "Aidan N. Gomez",
+              "Lukasz Kaiser",
+              "Illia Polosukhin"
+            ],
+            "message": "作者数量或列表不完整：来源中还有 Niki Parmar; Jakob Uszkoreit; Llion Jones; Aidan N. Gomez; Lukasz Kaiser; Illia Polosukhin"
+          },
+          {
+            "code": "VENUE_DIFFERENCE",
+            "field": "venue",
+            "severity": "warning",
+            "input_value": "NeurIPS",
+            "source_value": "arXiv",
+            "message": "发表场所不同：提交=NeurIPS，来源=arXiv；请核查缩写或版本。"
+          }
+        ],
+        "original_fields": {
+          "archiveprefix": "arXiv",
+          "eprint": "1706.03762",
+          "year": "2017",
+          "booktitle": "NeurIPS",
+          "author": "Ashish Vaswani and Noam Shazeer",
+          "title": "Attention Is All You Need",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "vaswani2017dup"
+        },
+        "retracted": false,
+        "api_errors": [],
+        "resolved_fields": {
+          "archiveprefix": "arXiv",
+          "eprint": "1706.03762",
+          "year": "2017",
+          "booktitle": "NeurIPS",
+          "author": "Ashish Vaswani and Noam Shazeer",
+          "title": "Attention Is All You Need",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "vaswani2017dup"
+        },
+        "inherited_fields": {},
+        "source_file": "refs.bib",
+        "source_line": 45,
+        "manuscript_locations": [
+          {
+            "file": "main.tex",
+            "line": 21
+          }
+        ],
+        "source_trace": [
+          {
+            "source": "arxiv",
+            "query": "1706.03762",
+            "outcome": "found",
+            "elapsed_ms": 0,
+            "cached": true
+          },
+          {
+            "source": "arxiv_history",
+            "query": "1706.03762",
+            "outcome": "found",
+            "elapsed_ms": 20043,
+            "cached": false
+          }
+        ],
+        "candidates": [],
+        "evidence_url": "http://arxiv.org/abs/1706.03762v7",
+        "scope": "bibliography_metadata",
+        "claim_support_checked": false,
+        "hallucination_risk": {
+          "level": "low",
+          "label": "书目瑕疵",
+          "reasons": [
+            "书目信息与来源存在差异：AUTHORS_INCOMPLETE、VENUE_DIFFERENCE"
+          ]
+        },
+        "evidence_id": "7d3b3be89bf6413284f21cb90b404052:vaswani2017dup"
+      },
+      {
+        "key": "lison2021acl",
+        "status": "OK",
+        "bib_title": "Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions",
+        "bib_authors": "Pierre Lison and Ildikó Pilán and David Sanchez and Montserrat Batet and Lilja Øvrelid",
+        "bib_year": "2021",
+        "bib_doi": "",
+        "source": "crossref",
+        "match_score": 100,
+        "api_data": {
+          "source": "crossref",
+          "title": "Anonymisation Models for Text Data: State of the art, Challenges and Future Directions",
+          "authors": [
+            "Pierre Lison",
+            "Ildikó Pilán",
+            "David Sanchez",
+            "Montserrat Batet",
+            "Lilja Øvrelid"
+          ],
+          "year": "2021",
+          "doi": "10.18653/v1/2021.acl-long.323",
+          "venue": "Proceedings of the 59th Annual Meeting of the Association for Computational Linguistics and the 11th International Joint Conference on Natural Language Processing (Volume 1: Long Papers)",
+          "url": "https://doi.org/10.18653/v1/2021.acl-long.323",
+          "retracted": false,
+          "entry_type": "inproceedings",
+          "pages": "4188-4203",
+          "publisher": "Association for Computational Linguistics",
+          "publication_dates": {
+            "published-print": "2021",
+            "published": "2021",
+            "issued": "2021"
+          },
+          "raw_id": "10.18653/v1/2021.acl-long.323",
+          "author_names": [
+            {
+              "given": "Pierre",
+              "family": "Lison"
+            },
+            {
+              "given": "Ildikó",
+              "family": "Pilán"
+            },
+            {
+              "given": "David",
+              "family": "Sanchez"
+            },
+            {
+              "given": "Montserrat",
+              "family": "Batet"
+            },
+            {
+              "given": "Lilja",
+              "family": "Øvrelid"
+            }
+          ],
+          "publisher_url": "https://aclanthology.org/2021.acl-long.323",
+          "crossref_type": "proceedings-article"
+        },
+        "checks": {
+          "title": {
+            "state": "matched",
+            "input_value": "Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions",
+            "source_value": "Anonymisation Models for Text Data: State of the art, Challenges and Future Directions"
+          },
+          "authors": {
+            "state": "matched",
+            "input_value": "Pierre Lison and Ildikó Pilán and David Sanchez and Montserrat Batet and Lilja Øvrelid",
+            "source_value": [
+              "Pierre Lison",
+              "Ildikó Pilán",
+              "David Sanchez",
+              "Montserrat Batet",
+              "Lilja Øvrelid"
+            ]
+          },
+          "year": {
+            "state": "matched",
+            "input_value": "2021",
+            "source_value": "2021"
+          },
+          "identifier": {
+            "state": "not_provided",
+            "input_value": "",
+            "source_value": "10.18653/v1/2021.acl-long.323"
+          },
+          "venue": {
+            "state": "matched",
+            "input_value": "Proceedings of the 59th Annual Meeting of the Association for Computational Linguistics and the 11th International Joint Conference on Natural Language Processing (Volume 1: Long Papers)",
+            "source_value": "Proceedings of the 59th Annual Meeting of the Association for Computational Linguistics and the 11th International Joint Conference on Natural Language Processing (Volume 1: Long Papers)"
+          },
+          "url": {
+            "state": "not_provided",
+            "input_value": null,
+            "source_value": "https://doi.org/10.18653/v1/2021.acl-long.323"
+          }
+        },
+        "issues": [],
+        "issue_details": [],
+        "original_fields": {
+          "year": "2021",
+          "booktitle": "Proceedings of the 59th Annual Meeting of the Association for Computational Linguistics and the 11th International Joint Conference on Natural Language Processing (Volume 1: Long Papers)",
+          "author": "Pierre Lison and Ildikó Pilán and David Sanchez and Montserrat Batet and Lilja Øvrelid",
+          "title": "Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "lison2021acl"
+        },
+        "retracted": false,
+        "api_errors": [
+          "arxiv_title: HTTP response read deadline exceeded"
+        ],
+        "resolved_fields": {
+          "year": "2021",
+          "booktitle": "Proceedings of the 59th Annual Meeting of the Association for Computational Linguistics and the 11th International Joint Conference on Natural Language Processing (Volume 1: Long Papers)",
+          "author": "Pierre Lison and Ildikó Pilán and David Sanchez and Montserrat Batet and Lilja Øvrelid",
+          "title": "Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions",
+          "ENTRYTYPE": "inproceedings",
+          "ID": "lison2021acl"
+        },
+        "inherited_fields": {},
+        "source_file": "refs.bib",
+        "source_line": 54,
+        "manuscript_locations": [
+          {
+            "file": "main.tex",
+            "line": 20
+          }
+        ],
+        "source_trace": [
+          {
+            "source": "openalex_title",
+            "query": "Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions",
+            "outcome": "found",
+            "elapsed_ms": 1712,
+            "cached": false
+          },
+          {
+            "source": "crossref_title",
+            "query": "Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions",
+            "outcome": "found",
+            "elapsed_ms": 3906,
+            "cached": false
+          },
+          {
+            "source": "arxiv_title",
+            "query": "Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions",
+            "outcome": "failed",
+            "reason": "HTTP response read deadline exceeded",
+            "elapsed_ms": 12269,
+            "cached": false
+          },
+          {
+            "source": "openreview_title",
+            "query": "Anonymisation Models for Text Data: State of the Art, Challenges and Future Directions",
+            "outcome": "found",
+            "elapsed_ms": 12810,
+            "cached": false
+          }
+        ],
+        "candidates": [
+          {
+            "source": "crossref",
+            "title": "Anonymisation Models for Text Data: State of the art, Challenges and Future Directions",
+            "doi": "10.18653/v1/2021.acl-long.323",
+            "url": "https://doi.org/10.18653/v1/2021.acl-long.323",
+            "title_similarity": 100.0,
+            "status": "OK",
+            "issue_codes": [],
+            "selection": "eligible"
+          },
+          {
+            "source": "openalex",
+            "title": "Anonymisation Models for Text Data: State of the art, Challenges and Future Directions",
+            "doi": "10.18653/v1/2021.acl-long.323",
+            "url": "https://openalex.org/W3175115403",
+            "title_similarity": 100.0,
+            "status": "WARNING",
+            "issue_codes": [
+              "SOURCE_VENUE_MISSING"
+            ],
+            "selection": "eligible"
+          },
+          {
+            "source": "openreview_title",
+            "title": "Anonymisation Models for Text Data: State of the art, Challenges and Future Directions",
+            "doi": "10.18653/v1/2021.acl-long.323",
+            "url": "https://openreview.net/forum?id=HJ8oLvBMW_T",
+            "title_similarity": 100.0,
+            "status": "OK",
+            "issue_codes": [],
+            "selection": "eligible"
+          }
+        ],
+        "evidence_url": "https://doi.org/10.18653/v1/2021.acl-long.323",
+        "scope": "bibliography_metadata",
+        "claim_support_checked": false,
+        "hallucination_risk": {
+          "level": "none",
+          "label": "未见异常",
+          "reasons": []
+        },
+        "evidence_id": "7d3b3be89bf6413284f21cb90b404052:lison2021acl"
+      }
+    ],
+    "follow_up": {
+      "enabled": true,
+      "target_entries": 6,
+      "checked_entries": 4,
+      "counts": {
+        "NEEDS_REVIEW": 3,
+        "UNVERIFIED": 1
+      },
+      "remaining_entries": 2,
+      "completed": false
+    }
+  },
+  "review_plan": {},
+  "acknowledgements": {},
+  "error": null
+}

@@ -23,6 +23,7 @@ from citesieve import __version__, core, sources
 from citesieve.i18n import normalize_lang, risk_label, status_label
 from citesieve.models import ENTRY_STATUSES, RISK_LEVELS
 from citesieve.project.arxiv_source import fetch_arxiv_paper, parse_arxiv_spec
+from citesieve.project.bbl import omit_ambiguous_bbl_contexts
 from citesieve.project.bib_patch import build_bib_patch
 from citesieve.project.claims import extract_citation_contexts
 from citesieve.project.intake import preview_input
@@ -265,7 +266,7 @@ def _load_cli_input(
             "protected_inputs": input_files,
             "unused_entries": len(proj["uncited_keys"]),
             "used_keys": len(proj["cited_keys"]) if proj["main_tex"] else None,
-            "citation_contexts": contexts,
+            "citation_contexts": omit_ambiguous_bbl_contexts(proj["entries"], contexts),
         }
 
     suffix = input_path.suffix.lower()
@@ -823,8 +824,8 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     table.add_column("Paper" if lang == "en" else "论文 / 输入", style="bold")
     table.add_column("Refs" if lang == "en" else "引用", justify="right")
     table.add_column("Retracted" if lang == "en" else "撤稿", justify="right")
-    table.add_column("High" if lang == "en" else "高危", justify="right")
-    table.add_column("Medium" if lang == "en" else "中危", justify="right")
+    table.add_column(risk_label("high", lang), justify="right")
+    table.add_column(risk_label("medium", lang), justify="right")
     table.add_column("Dup" if lang == "en" else "重复", justify="right")
     for rank, p in enumerate(batch_report["papers"], 1):
         table.add_row(
@@ -939,7 +940,7 @@ def _cmd_index_update(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="citesieve",
-        description="CiteSieve — Evidence-linked citation verification and hallucination triage.",
+        description="CiteSieve — Evidence-linked citation verification and review prioritization.",
     )
     parser.add_argument("-V", "--version", action="version", version=f"citesieve {__version__}")
     sub = parser.add_subparsers(dest="command")

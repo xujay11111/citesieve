@@ -457,7 +457,10 @@ def _failure_kind(reason: str | None, *, lang: str = "zh") -> tuple[str, bool, s
         )
     if any(
         token in value
-        for token in ("timeout", "urlerror", "network", "网络", "http 500", "http 502", "http 503", "http 504")
+        for token in (
+            "timeout", "timed out", "deadline exceeded", "urlerror", "network", "网络",
+            "http 500", "http 502", "http 503", "http 504",
+        )
     ):
         return (
             "transient_access",

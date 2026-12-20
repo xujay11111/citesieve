@@ -72,7 +72,94 @@ def test_tiered_concurrent_propagates_runtime_and_early_stops_on_neurips() -> No
     # Canonical NeurIPS match produced OK and early-stopped BEFORE Tier 2!
     assert result["status"] == "OK"
     assert result["hallucination_risk"]["level"] == "none"
+    assert "tied_candidates" not in result
     assert tier2_called == []
+
+
+@pytest.mark.parametrize("tier_two", ["skipped", "tied", "better"])
+def test_tied_candidates_expose_only_distinct_final_top_matches(
+    monkeypatch: pytest.MonkeyPatch, tier_two: str
+) -> None:
+    entry = {
+        "ID": "peva",
+        "ENTRYTYPE": "inproceedings",
+        "title": "Whole-body conditioned egocentric video prediction",
+        "author": "Yutong Bai and Danny Tran",
+        "year": "2025",
+        "booktitle": "NeurIPS",
+    }
+    common = {
+        "title": "Whole-Body Conditioned Egocentric Video Prediction",
+        "authors": ["Yutong Bai", "Danny Tran"],
+        "year": "2025" if tier_two == "skipped" else "2024",
+        "venue": "NeurIPS",
+        "abstract": "Large metadata omitted from candidate summaries",
+    }
+    crossref = {
+        **common,
+        "source": "crossref",
+        "doi": "10.52202/085713-5482",
+        "url": "https://doi.org/10.52202/085713-5482",
+    }
+    openalex = {
+        **crossref,
+        "source": "openalex",
+        "url": "https://openalex.org/W4415184884",
+    }
+    openreview = {
+        **common,
+        "source": "openreview_title",
+        "url": "https://openreview.net/forum?id=XDTTwmjhAg",
+    }
+    lower_rank = {
+        **openreview,
+        "url": "https://openreview.net/forum?id=other",
+        "venue": "arXiv",
+    }
+    rejected = {
+        **openreview,
+        "url": "https://openreview.net/forum?id=unrelated",
+        "year": "1995",
+        "authors": ["Unrelated Author"],
+    }
+    additional_match = {
+        **common,
+        "source": "dblp",
+        "url": "https://dblp.org/rec/conf/nips/other",
+        "year": "2025" if tier_two == "better" else common["year"],
+    }
+    for name in (
+        "search_arxiv_candidates",
+        "search_datacite_title",
+        "search_acl_anthology",
+        "search_semantic_scholar",
+        "search_europe_pmc",
+    ):
+        monkeypatch.setattr(sources, name, lambda *args, **kwargs: [])
+    monkeypatch.setattr(sources, "search_crossref_title", lambda *args: [crossref])
+    monkeypatch.setattr(sources, "search_openalex_title", lambda *args: [openalex])
+    monkeypatch.setattr(
+        sources, "search_openreview", lambda *args: [openreview, lower_rank, rejected]
+    )
+    monkeypatch.setattr(sources, "search_dblp", lambda *args: [additional_match])
+
+    result = verify_reference(entry, lang="en")
+    codes = {detail["code"] for detail in result["issue_details"]}
+    assert len(result["candidates"]) == (5 if tier_two == "skipped" else 6)
+    assert result["candidates"][4]["selection"] == "rejected_year_author_conflict"
+    if tier_two == "better":
+        assert result["source"] == "dblp"
+        assert "tied_candidates" not in result
+        assert "CANDIDATE_AMBIGUOUS" not in codes
+    else:
+        assert "CANDIDATE_AMBIGUOUS" in codes
+        expected = [crossref, openreview]
+        if tier_two == "tied":
+            expected.append(additional_match)
+        fields = ("source", "title", "year", "venue", "doi", "url", "arxiv_id")
+        assert result["tied_candidates"] == [
+            {field: candidate.get(field) for field in fields} for candidate in expected
+        ]
 
 
 def test_tier2_fallback_and_cancellation() -> None:
@@ -661,3 +748,108 @@ def test_collect_followup_sources_runs_expanded_queries_concurrently_with_determ
         "acl_anthology",
         "semantic_scholar",
     ]
+
+
+@pytest.mark.parametrize(
+    ("case", "selected", "issue"),
+    [
+        ("false_neighbor", False, "TITLE_CANDIDATE_IDENTITY_CONFLICT"),
+        ("unrelated_same_title", False, "TITLE_CANDIDATE_IDENTITY_CONFLICT"),
+        ("canonical_fallback", True, None),
+        ("matched_doi", True, "AUTHOR_MISMATCH"),
+        ("matched_doi_via_title", True, "AUTHOR_MISMATCH"),
+        ("formal_preprint", True, "YEAR_DIFFERENCE"),
+        ("nearby_preprint", True, "AUTHOR_MISMATCH"),
+        ("alternate_date", True, "AUTHOR_MISMATCH"),
+        ("partially_fabricated_authors", True, "AUTHOR_MISMATCH"),
+        ("antonym", True, "TITLE_MISMATCH"),
+    ],
+)
+def test_title_candidate_identity_requires_date_and_author_support(
+    monkeypatch: pytest.MonkeyPatch, case: str, selected: bool, issue: str | None
+) -> None:
+    entry = {
+        "ID": "sfm",
+        "ENTRYTYPE": "inproceedings",
+        "title": "Structure-from-motion revisited",
+        "author": "Johannes Lutz Schönberger and Jan-Michael Frahm",
+        "year": "2016",
+    }
+    arxiv_candidate = {
+        "source": "arxiv_title",
+        "title": "Global Structure-from-Motion Revisited",
+        "authors": ["Linfei Pan", "Dániel Baráth", "Marc Pollefeys", "Johannes L. Schönberger"],
+        "year": "2024",
+        "arxiv_id": "2407.20219v2",
+        "url": "https://arxiv.org/abs/2407.20219v2",
+    }
+    candidate = {**arxiv_candidate}
+    if case == "unrelated_same_title":
+        candidate["title"] = entry["title"]
+        candidate["authors"] = candidate["authors"][:-1]
+    elif case in {"matched_doi", "matched_doi_via_title"}:
+        candidate.update(source="crossref", doi="10.1234/example")
+        entry["doi"] = candidate["doi"]
+    elif case == "formal_preprint":
+        candidate.update(
+            title=entry["title"],
+            authors=["Johannes L. Schönberger", "Jan-Michael Frahm"],
+            year="2015",
+            venue="arXiv",
+        )
+        entry["booktitle"] = "CVPR"
+    elif case == "nearby_preprint":
+        candidate["year"] = "2015"
+    elif case == "alternate_date":
+        candidate["publication_dates"] = {"published-online": "2016-02-01", "updated": "2024"}
+    elif case == "partially_fabricated_authors":
+        candidate["year"] = "2016"
+    elif case == "antonym":
+        entry.update(title="Deep Residual Learning without Supervision", year="2016")
+        candidate.update(
+            title="Deep Residual Learning with Supervision",
+            year="2016",
+            authors=["Johannes L. Schönberger", "Jan-Michael Frahm"],
+        )
+
+    for name in (
+        "search_crossref_title", "search_openalex_title", "search_openreview",
+        "search_datacite_title", "search_acl_anthology", "search_dblp",
+        "search_semantic_scholar", "search_europe_pmc", "arxiv_history_metadata",
+    ):
+        monkeypatch.setattr(sources, name, lambda *args, **kwargs: [])
+    monkeypatch.setattr(sources, "search_arxiv_candidates", lambda *args, **kwargs: [candidate])
+    if case == "matched_doi":
+        monkeypatch.setattr(sources, "fetch_crossref_doi", lambda doi: candidate)
+    elif case == "matched_doi_via_title":
+        monkeypatch.setattr(sources, "fetch_crossref_doi", lambda doi: None)
+        monkeypatch.setattr(sources, "fetch_datacite_doi", lambda doi: None)
+        monkeypatch.setattr(sources, "search_arxiv_candidates", lambda *args, **kwargs: [])
+        monkeypatch.setattr(sources, "search_crossref_title", lambda *args, **kwargs: [candidate])
+    if case == "canonical_fallback":
+        canonical = {
+            "source": "dblp",
+            "title": entry["title"],
+            "authors": ["Johannes Lutz Schönberger", "Jan-Michael Frahm"],
+            "year": entry["year"],
+        }
+        monkeypatch.setattr(sources, "search_dblp", lambda *args, **kwargs: [canonical])
+
+    result = verify_reference(entry, lang="en")
+    assert bool(result["api_data"]) == selected, result
+    if issue is not None:
+        assert issue in {detail["code"] for detail in result["issue_details"]}
+    if case == "canonical_fallback":
+        assert result["source"] == "dblp"
+    if case in {"false_neighbor", "unrelated_same_title", "canonical_fallback"}:
+        discarded = result["candidates"][0]
+        assert discarded["selection"] == "rejected_year_author_conflict"
+        assert discarded["year"] == "2024"
+        assert discarded["authors"] == candidate["authors"]
+    if case == "false_neighbor":
+        followup = review_reference(entry, result, lang="en")["follow_up"]
+        assert followup["outcome"] == "NEEDS_REVIEW"
+        assert followup["field_support"] == {}
+        assert followup["citation_options"] == []
+        [evidence] = followup["evidence"]
+        assert evidence["selection"] == "rejected_year_author_conflict"

@@ -4,6 +4,21 @@ All notable changes to CiteSieve are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0b1] - 2026-12-20
+
+### Added
+- The local workbench supports batch intake, saved review progress, priority queues, PDF page navigation and a read-only example.
+- Reviewers can inspect competing publication records, journal volume and page candidates, and explicitly submitted software and dataset links. Submitted links remain unverified.
+- Offline evaluation separates untested criteria from passing checks and records review workload and source interruptions.
+
+### Fixed
+- Improved reference splitting for unnumbered PDFs, Chicago author–date citations, wrapped page ranges, and bibliographies with missing headings.
+- Separated authors, titles, dates and identifiers in additional LaTeX formats. Preserved original note-only BibTeX declarations.
+- Fixed rate-limit handling during redirects and concurrent lookups. Excluded fuzzy figure matches from paper selection.
+
+### Validation
+- Both fixed replay suites passed. Two independent samples exceeded the provisional 2% high-risk threshold before targeted extraction fixes. Human time savings and physical phone behavior remain unmeasured. See [validation details](docs/stage4-validation.md).
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

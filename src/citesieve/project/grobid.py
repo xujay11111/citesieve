@@ -243,6 +243,16 @@ def parse_grobid_tei_xml(tei_xml: str, *, source_file: str = "") -> list[dict[st
             "_source_format": "grobid",
             "_extraction_review": False,
         }
+        raw_reference = next(
+            (_el_text(note) for note in _find_all(bibl, "note") if note.get("type") == "raw_reference"),
+            "",
+        )
+        if raw_reference:
+            entry["_raw_reference"] = raw_reference
+        first_coordinate = bibl.get("coords", "").split(";", 1)[0]
+        page = re.fullmatch(r"([1-9][0-9]{0,5}),(?:[^,]+,){3}[^,]+", first_coordinate.strip())
+        if page:
+            entry["_source_page"] = int(page[1])
         if authors:
             entry["author"] = " and ".join(authors)
         if year:
@@ -296,6 +306,10 @@ def extract_references_grobid(
         (
             f"--{boundary}\r\n"
             'Content-Disposition: form-data; name="consolidateCitations"\r\n\r\n0\r\n'
+        ).encode(),
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="includeRawCitations"\r\n\r\n1\r\n'
         ).encode(),
         (
             f"--{boundary}\r\n"

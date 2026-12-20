@@ -35,7 +35,7 @@ _REPO_SRC = _REPO_ROOT / "src"
 if str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
-from citesieve import sources  # noqa: E402
+from citesieve import core, sources  # noqa: E402
 from citesieve.models import RISK_LEVELS, RISK_ORDER  # noqa: E402
 from citesieve.project.arxiv_source import fetch_arxiv_paper  # noqa: E402
 from citesieve.workflow.followup import (  # noqa: E402
@@ -43,7 +43,7 @@ from citesieve.workflow.followup import (  # noqa: E402
     review_reference,
     unverified_follow_up,
 )
-from citesieve.workflow.pipeline import verify_entries, verify_reference  # noqa: E402
+from citesieve.workflow.pipeline import entry_arxiv_id, verify_entries, verify_reference  # noqa: E402
 
 DEFAULT_ADVERSARIAL_PATH = _REPO_ROOT / "benchmarks" / "adversarial_hallucinations.jsonl"
 
@@ -78,8 +78,10 @@ _TRACE_SOURCE_TO_ADAPTER: dict[str, str] = {
     "arxiv_version_html": "arxiv",
     "datacite_arxiv": "arxiv",
     "crossref_title": "crossref_title",
+    "crossref_bibliographic": "crossref_bibliographic",
     "openalex_title": "openalex_title",
     "arxiv_title": "arxiv_title",
+    "arxiv_history": "arxiv_history",
     "openreview_title": "openreview_title",
     "datacite_title": "datacite_title",
     "acl_anthology_title": "acl_title",
@@ -90,169 +92,271 @@ _TRACE_SOURCE_TO_ADAPTER: dict[str, str] = {
     "github": "github",
     "webpage": "webpage",
 }
+_REPLAY_ADAPTERS = frozenset(_TRACE_SOURCE_TO_ADAPTER.values())
+_LEGACY_SOURCE_TO_ADAPTER = {
+    "openalex": "openalex_title",
+    "openreview": "openreview_title",
+    "dblp": "dblp_title",
+    "acl_anthology": "acl_title",
+    "semantic_scholar": "semantic_scholar_title",
+    "europe_pmc": "europe_pmc_title",
+    "openlibrary": "openlibrary_title",
+    "github_citation": "github",
+    "page_metadata": "webpage",
+}
 
 
-def _mock_sources_from_snapshot(case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
-    """Build (mock_values, mock_errors) from `mock_sources` or a collected `real_snapshot` row.
+def _adapter_name(source: str) -> str:
+    return _TRACE_SOURCE_TO_ADAPTER.get(source, _LEGACY_SOURCE_TO_ADAPTER.get(source, source))
 
-    Any source recorded with `outcome` in {"failed", "error"} (or skipped due to pause) in
-    `source_trace` or listed in `api_errors` is replayed as raising `sources.ApiRequestError`
-    so offline replay faithfully mirrors live `UNVERIFIED` / circuit-breaker behavior.
-    """
-    errors: dict[str, str] = {}
-    raw_errors = case.get("api_errors")
-    if isinstance(raw_errors, dict):
-        for src_name, reason in raw_errors.items():
-            adapter_key = _TRACE_SOURCE_TO_ADAPTER.get(str(src_name), str(src_name))
-            errors[adapter_key] = str(reason or "upstream_error")
 
-    raw_trace = case.get("source_trace")
-    if isinstance(raw_trace, list):
-        for tr in raw_trace:
-            if not isinstance(tr, dict):
-                continue
-            src_name = str(tr.get("source") or "")
-            outcome = str(tr.get("outcome") or "").lower()
-            reason = str(tr.get("reason") or "")
-            if outcome in {"failed", "error"} or (outcome == "skipped" and reason == "source_paused"):
-                adapter_key = _TRACE_SOURCE_TO_ADAPTER.get(src_name)
-                if adapter_key and adapter_key not in errors:
-                    errors[adapter_key] = reason or "upstream_error"
+def _record_adapter(case: dict[str, Any], record: dict[str, Any], found: set[str]) -> str | None:
+    source = str(case.get("source") or record.get("source") or "")
+    adapter = _adapter_name(source)
+    if source in {"crossref", "datacite", "arxiv"}:
+        title_adapter = f"{source}_title"
+        routes = found & {adapter, title_adapter}
+        if source == "crossref" and "crossref_bibliographic" in found:
+            routes.add("crossref_bibliographic")
+        if len(routes) == 1:
+            return next(iter(routes))
+        if routes:
+            return None
+        entry = case["entry"]
+        if source == "arxiv":
+            return adapter if entry_arxiv_id(entry) else title_adapter
+        doi = core.normalize_doi(str(entry.get("doi") or "")).casefold()
+        record_doi = core.normalize_doi(str(record.get("doi") or "")).casefold()
+        if not doi:
+            return title_adapter
+        return adapter if doi == record_doi else None
+    return adapter if adapter in _REPLAY_ADAPTERS else None
+
+
+def _mock_sources_from_snapshot(
+    case: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, str], set[str]]:
+    """Reconstruct source records, errors and explicit misses from retained evidence."""
+    errors = {
+        _adapter_name(str(source)): str(reason or "upstream_error")
+        for source, reason in (case.get("api_errors") or {}).items()
+    }
+    if isinstance(case.get("recorded_sources"), dict):
+        return dict(case["recorded_sources"]), errors, set()
+
+    misses: set[str] = set()
+    found: set[str] = set()
+    queries: dict[str, set[str]] = {}
+    for trace in case.get("source_trace") or []:
+        if not isinstance(trace, dict):
+            continue
+        adapter = _adapter_name(str(trace.get("source") or ""))
+        query = str(trace.get("query") or "")
+        if query:
+            queries.setdefault(adapter, set()).add(query)
+        outcome = str(trace.get("outcome") or "").lower()
+        reason = str(trace.get("reason") or "")
+        if outcome == "found":
+            found.add(adapter)
+        elif outcome == "no_match":
+            misses.add(adapter)
+        elif outcome in {"failed", "error"} or (outcome == "skipped" and reason == "source_paused"):
+            errors.setdefault(adapter, reason or "upstream_error")
 
     if isinstance(case.get("mock_sources"), dict):
-        return dict(case["mock_sources"]), errors
+        return dict(case["mock_sources"]), errors, misses
 
-    # Support replay of real_snapshot.jsonl produced by --mode collect
     values: dict[str, Any] = {}
     api_data = case.get("api_data")
-    src = str(case.get("source") or "")
-    if isinstance(api_data, dict):
-        rec = {**api_data, "source": api_data.get("source") or src or "crossref"}
-        if src == "crossref":
-            values["crossref_doi"] = rec
-            values["crossref_title"] = [rec]
-        elif src == "datacite":
-            values["datacite_doi"] = rec
-            values["datacite_title"] = [rec]
-        elif src.startswith("arxiv"):
-            values["arxiv"] = rec
-            values["arxiv_title"] = [rec]
-        elif src == "openalex":
-            values["openalex_title"] = [rec]
-        elif src == "openreview":
-            values["openreview_title"] = [rec]
-        elif src == "dblp":
-            values["dblp_title"] = [rec]
-        elif src == "acl_anthology":
-            values["acl_title"] = [rec]
-        elif src == "semantic_scholar":
-            values["semantic_scholar_title"] = [rec]
-        elif src == "europe_pmc":
-            values["europe_pmc_title"] = [rec]
-        elif src == "openlibrary":
-            values["openlibrary_title"] = [rec]
-        elif src in {"github", "github_citation"}:
-            values["github"] = [rec]
-        elif src in {"webpage", "page_metadata"}:
-            values["webpage"] = rec
-        else:
-            values["crossref_title"] = [rec]
-
+    if isinstance(api_data, dict) and api_data:
+        adapter = _record_adapter(case, api_data, found)
+        if adapter:
+            record = {**api_data, "source": api_data.get("source") or case.get("source") or adapter}
+            values[adapter] = [record] if adapter.endswith("_title") or adapter in {"github", "crossref_bibliographic"} else record
     arxiv_data = case.get("arxiv_api_data")
-    if isinstance(arxiv_data, dict):
+    if isinstance(arxiv_data, dict) and arxiv_data:
         values.setdefault("arxiv", dict(arxiv_data))
 
-    # Do not raise an error on an adapter that has an explicit found record
-    for key in list(errors):
-        if key in values:
-            errors.pop(key, None)
-
-    return values, errors
-
-
-def _adapter_patch_kwargs(
-    adapter_key: str,
-    mocks: dict[str, Any],
-    errors: dict[str, str],
-    default: Any,
-) -> dict[str, Any]:
-    if adapter_key in errors:
-        return {"side_effect": sources.ApiRequestError(errors[adapter_key])}
-    return {"return_value": mocks.get(adapter_key, default)}
+    # A compact trace can contain several requests to the same adapter.
+    # A conflict cannot be assigned to a particular request without its query.
+    ambiguous = {
+        adapter for adapter in found | values.keys() | misses
+        if adapter in errors or (adapter in misses and (adapter in found or adapter in values))
+    }
+    ambiguous.update(adapter for adapter, requests in queries.items() if len(requests) > 1)
+    for adapter in ambiguous:
+        values.pop(adapter, None)
+        misses.discard(adapter)
+        errors.pop(adapter, None)
+    return values, errors, misses
 
 
 def _run_offline_single(case: dict[str, Any]) -> dict[str, Any]:
-    mocks, errors = _mock_sources_from_snapshot(case)
+    mocks, errors, misses = _mock_sources_from_snapshot(case)
+    is_snapshot = isinstance(case.get("recorded_sources"), dict) or (
+        not isinstance(case.get("mock_sources"), dict) and (
+            case.get("label") == "negative"
+            or case.get("paper")
+            or str(case.get("category") or "").startswith("real:")
+            or any(key in case for key in ("api_data", "arxiv_api_data", "source_trace", "api_errors"))
+        )
+    )
+    known = _REPLAY_ADAPTERS.intersection(mocks.keys() | errors.keys() | misses)
+    # OpenAlex can be skipped by the pipeline before its adapter is called.
+    # Compact captures retain the skipped outcome, which this pipeline emits
+    # only for a paused OpenAlex source.
+    openalex_paused = isinstance(case.get("recorded_sources"), dict) and (
+        "openalex_title" not in known
+        and any(
+            trace.get("source") == "openalex_title" and trace.get("outcome") == "skipped"
+            and trace.get("reason", "source_paused") == "source_paused"
+            for trace in case.get("source_trace") or []
+            if isinstance(trace, dict)
+        )
+    )
+    if is_snapshot and not known and not openalex_paused:
+        return {
+            "id": case.get("id") or case["entry"].get("ID", "case"),
+            "category": str(case.get("category") or "unknown"),
+            "discipline": str(case.get("discipline") or "unknown"),
+            "label": str(case.get("label") or "negative"),
+            "replay_status": "unreplayable",
+            "replay_reason": "missing_source_evidence",
+            "status": None,
+            "predicted_risk": None,
+            "pass": None,
+            "reasons": ["Snapshot has no replayable source record, search outcome, or source failure."],
+            "snapshot": case,
+        }
+
+    missing: set[str] = set()
+
+    def adapter_kwargs(adapter: str, default: Any) -> dict[str, Any]:
+        def unavailable(*args: Any, **kwargs: Any) -> Any:
+            missing.add(adapter)
+            raise sources.ApiRequestError(f"Offline snapshot has no evidence for {adapter}")
+
+        if adapter == "arxiv_history" and isinstance(case.get("recorded_sources"), dict):
+            history = mocks.get(adapter)
+            if isinstance(history, dict) and isinstance(history.get("by_base"), dict):
+                by_base = history["by_base"]
+                used_bases: set[str] = set()
+
+                def replay_history(base: str, **kwargs: Any) -> Any:
+                    result = by_base.get(base)
+                    if base in used_bases or not isinstance(result, dict):
+                        return unavailable()
+                    used_bases.add(base)
+                    if "error" in result:
+                        raise sources.ApiRequestError(result["error"])
+                    if "response" in result:
+                        return result["response"]
+                    return unavailable()
+
+                return {"side_effect": replay_history}
+            if adapter in known:
+                # Older recordings held just one response or failure, without
+                # the requested base. Do not reuse it for another invocation.
+                used = False
+
+                def replay_legacy_history(*args: Any, **kwargs: Any) -> Any:
+                    nonlocal used
+                    if used:
+                        return unavailable()
+                    used = True
+                    if adapter in errors:
+                        raise sources.ApiRequestError(errors[adapter])
+                    return mocks.get(adapter, default)
+
+                return {"side_effect": replay_legacy_history}
+
+        if adapter in errors:
+            return {"side_effect": sources.ApiRequestError(errors[adapter])}
+        if adapter in known or not is_snapshot:
+            return {"return_value": mocks.get(adapter, default)}
+
+        return {"side_effect": unavailable}
+
     t0 = time.monotonic()
     with (
         patch.object(
-            sources, "fetch_crossref_doi", **_adapter_patch_kwargs("crossref_doi", mocks, errors, None)
+            sources, "fetch_crossref_doi", **adapter_kwargs("crossref_doi", None)
         ),
         patch.object(
-            sources, "fetch_datacite_doi", **_adapter_patch_kwargs("datacite_doi", mocks, errors, None)
+            sources, "fetch_datacite_doi", **adapter_kwargs("datacite_doi", None)
         ),
         patch.object(
-            sources, "fetch_arxiv_metadata", **_adapter_patch_kwargs("arxiv", mocks, errors, None)
+            sources, "fetch_arxiv_metadata", **adapter_kwargs("arxiv", None)
         ),
-        patch.object(sources, "arxiv_history_metadata", return_value=[]),
+        patch.object(sources, "arxiv_history_metadata", **adapter_kwargs("arxiv_history", [])),
+        patch("socket.socket.connect", side_effect=AssertionError("Network access during offline replay")),
+        patch("socket.socket.connect_ex", side_effect=AssertionError("Network access during offline replay")),
         patch.object(
             sources,
             "search_crossref_title",
-            **_adapter_patch_kwargs("crossref_title", mocks, errors, []),
+            **adapter_kwargs("crossref_title", []),
+        ),
+        patch.object(
+            sources,
+            "search_crossref_locator",
+            **adapter_kwargs("crossref_bibliographic", []),
         ),
         patch.object(
             sources,
             "search_openalex_title",
-            **_adapter_patch_kwargs("openalex_title", mocks, errors, []),
+            **adapter_kwargs("openalex_title", []),
         ),
         patch.object(
             sources,
             "search_arxiv_candidates",
-            **_adapter_patch_kwargs("arxiv_title", mocks, errors, []),
+            **adapter_kwargs("arxiv_title", []),
         ),
         patch.object(
             sources,
             "search_openreview",
-            **_adapter_patch_kwargs("openreview_title", mocks, errors, []),
+            **adapter_kwargs("openreview_title", []),
         ),
         patch.object(
             sources,
             "search_datacite_title",
-            **_adapter_patch_kwargs("datacite_title", mocks, errors, []),
+            **adapter_kwargs("datacite_title", []),
         ),
         patch.object(
             sources,
             "search_acl_anthology",
-            **_adapter_patch_kwargs("acl_title", mocks, errors, []),
+            **adapter_kwargs("acl_title", []),
         ),
         patch.object(
-            sources, "search_dblp", **_adapter_patch_kwargs("dblp_title", mocks, errors, [])
+            sources, "search_dblp", **adapter_kwargs("dblp_title", [])
         ),
         patch.object(
             sources,
             "search_semantic_scholar",
-            **_adapter_patch_kwargs("semantic_scholar_title", mocks, errors, []),
+            **adapter_kwargs("semantic_scholar_title", []),
         ),
         patch.object(
-            sources, "repository_records", **_adapter_patch_kwargs("github", mocks, errors, [])
+            sources, "repository_records", **adapter_kwargs("github", [])
         ),
         patch.object(
-            sources, "webpage_metadata", **_adapter_patch_kwargs("webpage", mocks, errors, None)
+            sources, "webpage_metadata", **adapter_kwargs("webpage", None)
         ),
         patch.object(
             sources,
             "search_europe_pmc",
             create=True,
-            **_adapter_patch_kwargs("europe_pmc_title", mocks, errors, []),
+            **adapter_kwargs("europe_pmc_title", []),
         ),
         patch.object(
             sources,
             "search_openlibrary_books",
             create=True,
-            **_adapter_patch_kwargs("openlibrary_title", mocks, errors, []),
+            **adapter_kwargs("openlibrary_title", []),
         ),
     ):
-        with sources.use_runtime(sources.Runtime(cache_dir=None)):
+        runtime = sources.Runtime(cache_dir=None)
+        if openalex_paused:
+            runtime.pause_source("api.openalex.org", 3600, "source_paused")
+        with sources.use_runtime(runtime):
             res = verify_reference(case["entry"], lang="en")
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
     predicted_risk = str((res.get("hallucination_risk") or {}).get("level") or "unknown")
@@ -268,13 +372,18 @@ def _run_offline_single(case: dict[str, Any]) -> dict[str, Any]:
         "discipline": str(case.get("discipline") or "unknown"),
         "label": label,
         "expected_min_risk": expected_min,
+        **_review_flags(case, res),
         "status": res.get("status"),
         "predicted_risk": predicted_risk,
         "source": res.get("source"),
         "retracted": bool(res.get("retracted", False)),
-        "pass": passed,
+        "pass": None if missing else passed,
+        "replay_status": "partial" if missing else "evaluated",
+        "missing_adapters": sorted(missing),
+        "source_trace": res.get("source_trace", []),
         "elapsed_ms": elapsed_ms,
         "reasons": (res.get("hallucination_risk") or {}).get("reasons", []),
+        **({"locator_lookup": res["locator_lookup"]} if "locator_lookup" in res else {}),
     }
 
 
@@ -286,23 +395,42 @@ def _percentile(values: list[float], pct: float) -> float:
     return round(ordered[k], 2)
 
 
+def _review_flags(case: dict[str, Any], res: dict[str, Any]) -> dict[str, bool]:
+    traces = [*(res.get("source_trace") or []), *((res.get("follow_up") or {}).get("source_trace") or [])]
+    return {
+        "extraction_review": bool(case["entry"].get("_extraction_review")),
+        "lookup_interrupted": any(
+            t.get("outcome") in {"error", "failed"} or
+            (t.get("outcome") == "skipped" and t.get("reason") == "source_paused")
+            for t in traces
+        ),
+    }
+
+
 def compute_metrics(rows: list[dict[str, Any]], *, total_seconds: float) -> dict[str, Any]:
-    positives = [r for r in rows if r.get("label") == "positive"]
-    negatives = [r for r in rows if r.get("label") != "positive"]
+    skipped = [r for r in rows if r.get("replay_status") == "unreplayable"]
+    partial = [r for r in rows if r.get("replay_status") == "partial"]
+    evaluated = [r for r in rows if r.get("replay_status") not in {"unreplayable", "partial"}]
+    runnable = [r for r in rows if r.get("replay_status") != "unreplayable"]
+    runnable_negatives = [r for r in runnable if r.get("label") != "positive"]
+    positives = [r for r in evaluated if r.get("label") == "positive"]
+    negatives = [r for r in evaluated if r.get("label") != "positive"]
 
     pos_detected = sum(1 for r in positives if r["predicted_risk"] in {"high", "medium"})
     recall_hm = round(pos_detected / len(positives), 4) if positives else None
 
     ret_rows = [r for r in positives if r["category"] == "retracted_paper"]
+    retracted_detected = sum(r["predicted_risk"] == "high" for r in ret_rows)
     recall_retracted = (
-        round(sum(1 for r in ret_rows if r["predicted_risk"] == "high") / len(ret_rows), 4)
+        round(retracted_detected / len(ret_rows), 4)
         if ret_rows
         else None
     )
 
     id_rows = [r for r in positives if r["category"] == "fake_or_hijacked_identifier"]
+    fake_id_detected = sum(r["predicted_risk"] == "high" for r in id_rows)
     recall_fake_id = (
-        round(sum(1 for r in id_rows if r["predicted_risk"] == "high") / len(id_rows), 4)
+        round(fake_id_detected / len(id_rows), 4)
         if id_rows
         else None
     )
@@ -320,10 +448,16 @@ def compute_metrics(rows: list[dict[str, Any]], *, total_seconds: float) -> dict
         if negatives
         else None
     )
-    triage_burden = fpr_hm
+    # Backward-compatible alias. This excludes low and unknown risks.
+    runnable_high = sum(r["predicted_risk"] == "high" for r in runnable_negatives)
+    runnable_high_medium = sum(r["predicted_risk"] in {"high", "medium"} for r in runnable_negatives)
+    runnable_high_rate = round(runnable_high / len(runnable_negatives), 4) if runnable_negatives else None
+    triage_burden = (
+        round(runnable_high_medium / len(runnable_negatives), 4) if runnable_negatives else None
+    )
 
     by_category: dict[str, dict[str, Any]] = {}
-    for row in rows:
+    for row in evaluated:
         cat = row["category"]
         bucket = by_category.setdefault(
             cat,
@@ -341,22 +475,49 @@ def compute_metrics(rows: list[dict[str, Any]], *, total_seconds: float) -> dict
     for bucket in by_category.values():
         bucket["pass_rate"] = round(bucket["passed"] / bucket["total"], 4) if bucket["total"] else 0.0
 
-    latencies = [float(r["elapsed_ms"]) for r in rows if r.get("elapsed_ms") is not None]
-    source_counts = Counter(str(r.get("source") or "none") for r in rows)
-    total_rows = max(1, len(rows))
+    latencies = [float(r["elapsed_ms"]) for r in evaluated if r.get("elapsed_ms") is not None]
+    source_counts = Counter(str(r.get("source") or "none") for r in evaluated)
+    total_rows = max(1, len(evaluated))
     source_hit_share = {
         src: round(cnt / total_rows, 4) for src, cnt in source_counts.most_common()
     }
 
+    review_count = sum(
+        r["predicted_risk"] != "none" or bool(r.get("extraction_review")) or
+        bool(r.get("retracted")) or r.get("status") in {"UNVERIFIED", "NOT_FOUND", "ERROR"}
+        for r in negatives
+    )
     exit_checks = {
-        "recall_high_medium_ge_95": (recall_hm is None or recall_hm >= 0.95),
-        "recall_retracted_eq_100": (recall_retracted is None or recall_retracted == 1.0),
-        "recall_fake_or_hijacked_id_ge_95": (recall_fake_id is None or recall_fake_id >= 0.95),
-        "fpr_high_le_2pct": (fpr_high is None or fpr_high <= 0.02),
+        "recall_high_medium_ge_95": 100 * pos_detected >= 95 * len(positives) if positives else None,
+        "recall_retracted_eq_100": retracted_detected == len(ret_rows) if ret_rows else None,
+        "recall_fake_or_hijacked_id_ge_95": 100 * fake_id_detected >= 95 * len(id_rows) if id_rows else None,
+        "fpr_high_le_2pct": 100 * runnable_high <= 2 * len(runnable_negatives) if runnable_negatives else None,
+        "evaluated_cases_present": bool(evaluated),
+        "no_partial_replays": not partial,
+        "all_cases_replayable": not skipped,
     }
 
+    missing_checks = [name for name, passed in exit_checks.items() if passed is None]
+    passed = all(value is not False for value in exit_checks.values())
     return {
+        "untested_criteria": missing_checks,
+        "applicable_criteria_passed": passed,
+        "real_review_count": review_count,
+        "real_review_rate": round(review_count / len(negatives), 4) if negatives else None,
+        "real_interrupted": sum(bool(r.get("lookup_interrupted")) for r in negatives),
         "total_cases": len(rows),
+        "evaluated_cases": len(evaluated),
+        "runnable_cases": len(runnable),
+        "runnable_real_cases": len(runnable_negatives),
+        "runnable_real_high": runnable_high,
+        "runnable_real_high_medium": runnable_high_medium,
+        "runnable_real_high_rate": runnable_high_rate,
+        "unreplayable_cases": len(skipped),
+        "partial_replay_cases": len(partial),
+        "missing_replay_adapters": dict(Counter(
+            adapter for row in partial for adapter in row["missing_adapters"]
+        )),
+        "unreplayable_by_reason": dict(Counter(r["replay_reason"] for r in skipped)),
         "positive_cases": len(positives),
         "real_negative_cases": len(negatives),
         "recall_high_medium": recall_hm,
@@ -365,6 +526,8 @@ def compute_metrics(rows: list[dict[str, Any]], *, total_seconds: float) -> dict
         "fpr_high": fpr_high,
         "fpr_high_medium": fpr_hm,
         "triage_burden": triage_burden,
+        "real_low": sum(r["predicted_risk"] == "low" for r in runnable_negatives),
+        "real_unknown": sum(r["predicted_risk"] == "unknown" for r in runnable_negatives),
         "latency_ms": {
             "median": round(statistics.median(latencies), 2) if latencies else 0.0,
             "p90": _percentile(latencies, 90.0),
@@ -386,15 +549,32 @@ def render_summary_markdown(metrics: dict[str, Any], *, mode: str) -> str:
         "",
         "| Metric | Value |",
         "| --- | ---: |",
-        f"| Total Cases | {metrics['total_cases']} ({metrics['positive_cases']} adversarial / {metrics['real_negative_cases']} real) |",
+        f"| Total Cases | {metrics['total_cases']} |",
+        f"| Evaluated Cases | {metrics['evaluated_cases']} "
+        f"({metrics['positive_cases']} adversarial / {metrics['real_negative_cases']} real) |",
+        f"| Unreplayable Cases | {metrics['unreplayable_cases']} |",
+        f"| Partial Replay Cases | {metrics['partial_replay_cases']} |",
         f"| Recall@(high+medium) | {_pct(metrics['recall_high_medium'])} |",
         f"| Recall@retracted | {_pct(metrics['recall_retracted'])} |",
         f"| Recall@fake_or_hijacked_identifier | {_pct(metrics['recall_fake_or_hijacked_identifier'])} |",
-        f"| FPR@high | {_pct(metrics['fpr_high'])} |",
-        f"| FPR@(high+medium) | {_pct(metrics['fpr_high_medium'])} |",
-        f"| Triage Burden | {_pct(metrics['triage_burden'])} |",
+        f"| Runnable real cases | {metrics['runnable_real_cases']} |",
+        f"| High priority among runnable real cases | {metrics['runnable_real_high']}/{metrics['runnable_real_cases']} ({_pct(metrics['runnable_real_high_rate'])}) |",
+        f"| High or medium among runnable real cases | {metrics['runnable_real_high_medium']}/{metrics['runnable_real_cases']} ({_pct(metrics['triage_burden'])}) |",
+        f"| FPR@high (complete replay) | {_pct(metrics['fpr_high'])} |",
+        f"| FPR@(high+medium) (complete replay) | {_pct(metrics['fpr_high_medium'])} |",
+        f"| Real cases needing review (evaluated) | {metrics['real_review_count']}/{metrics['real_negative_cases']} ({_pct(metrics['real_review_rate'])}) |",
+        f"| Real cases with a failed or paused lookup (evaluated) | {metrics['real_interrupted']} |",
+        f"| Real cases with low risk | {metrics['real_low']} |",
+        f"| Real cases with unknown risk | {metrics['real_unknown']} |",
         f"| Latency (median / p90 / total) | {metrics['latency_ms']['median']:.1f}ms / {metrics['latency_ms']['p90']:.1f}ms / {metrics['latency_ms']['total_s']:.2f}s |",
-        f"| Exit Criteria Passed | {'YES' if metrics['all_exit_criteria_passed'] else 'NO'} |",
+        f"| Applicable checks passed | {'YES' if metrics['applicable_criteria_passed'] else 'NO'} |",
+        *([f"| Complete offline release gate | {'PASS' if metrics['release_gate_passed'] else 'NOT PASSED'} |"]
+          if "release_gate_passed" in metrics else []),
+        f"| Untested criteria | {', '.join(metrics['untested_criteria']) or 'None'} |",
+        "",
+        "Review counts include unresolved statuses, extraction flags, retractions and every risk level except none. "
+        "Each entry counts once. A failed lookup can coexist with a match from another source. "
+        "Real papers are assumed negatives. A passing risk threshold does not establish bibliographic accuracy.",
         "",
         "## Per-Category Breakdown",
         "",
@@ -408,6 +588,32 @@ def render_summary_markdown(metrics: dict[str, Any], *, mode: str) -> str:
             f"| {rc.get('low', 0)} | {rc.get('unknown', 0)} | {rc.get('none', 0)} "
             f"| {info['pass_rate'] * 100:.1f}% |"
         )
+    if metrics["partial_replay_cases"]:
+        lines.extend([
+            "",
+            "Partial rows retain provisional triage and list missing adapter evidence. "
+            "They count in runnable warning rates and are excluded from recall, false-positive "
+            "rates, and evaluated risk counts. Strict mode requires complete replay.",
+            "",
+            "| Missing Adapter Evidence | Affected Cases |",
+            "| --- | ---: |",
+        ])
+        lines.extend(
+            f"| `{adapter}` | {count} |"
+            for adapter, count in sorted(metrics["missing_replay_adapters"].items())
+        )
+    if metrics["unreplayable_cases"]:
+        lines.extend([
+            "",
+            "Unreplayable records are retained in `offline_results.jsonl` and excluded from evaluation metrics.",
+            "",
+            "| Unreplayable Reason | Cases |",
+            "| --- | ---: |",
+        ])
+        lines.extend(
+            f"| `{reason}` | {count} |"
+            for reason, count in sorted(metrics["unreplayable_by_reason"].items())
+        )
     lines.append("")
     return "\n".join(lines)
 
@@ -419,6 +625,7 @@ def run_offline_mode(
     out_dir: Path | None = None,
 ) -> dict[str, Any]:
     cases = load_jsonl(dataset_path)
+    controls = len(cases)
     if real_snapshot_path is not None:
         for item in load_jsonl(real_snapshot_path):
             snap_case = dict(item)
@@ -430,6 +637,16 @@ def run_offline_mode(
     rows = [_run_offline_single(case) for case in cases]
     total_s = time.monotonic() - t0
     metrics = compute_metrics(rows, total_seconds=total_s)
+    ids = {case.get("id") for case in cases}
+    metrics["release_gate_passed"] = (
+        dataset_path.resolve() == DEFAULT_ADVERSARIAL_PATH.resolve()
+        and controls == 100
+        and all(case.get("label") == "positive" for case in cases[:controls])
+        and len(cases) > controls
+        and all(case.get("label") == "negative" for case in cases[controls:])
+        and len(ids) == len(cases) and all(ids)
+        and metrics["all_exit_criteria_passed"]
+    )
     summary_md = render_summary_markdown(metrics, mode="offline")
 
     if out_dir is not None:
@@ -512,6 +729,7 @@ def _run_live_entries(
                 "source_kind": str(case.get("source_kind") or ""),
                 "label": label,
                 "expected_min_risk": expected_min,
+                **_review_flags(case, res),
                 "status": res.get("status"),
                 "predicted_risk": predicted_risk,
                 "source": res.get("source"),
@@ -542,6 +760,7 @@ def run_collect_mode(
     rng = random.Random(seed)
     cache_dir = (Path.home() / ".cache" / "citesieve" / "metadata") if use_cache else None
     sampled_cases: list[dict[str, Any]] = []
+    papers = []
 
     with sources.use_runtime(sources.Runtime(cache_dir=cache_dir)):
         for item in spec:
@@ -553,6 +772,10 @@ def run_collect_mode(
                 chosen = rng.sample(raw_entries, per_paper)
             else:
                 chosen = raw_entries
+            papers.append({
+                "arxiv_id": arxiv_id, "discipline": discipline, "source_kind": fetched.get("source_kind", ""),
+                "extracted": len(raw_entries), "sampled": len(chosen),
+            })
             for idx, entry in enumerate(chosen, 1):
                 sampled_cases.append(
                     {
@@ -562,7 +785,12 @@ def run_collect_mode(
                         "category": f"real:{discipline}",
                         "source_kind": fetched.get("source_kind", ""),
                         "label": "negative",
-                        "entry": {k: v for k, v in entry.items() if not k.startswith("_") or k == "_extraction_review"},
+                        "entry": {
+                            k: v for k, v in entry.items()
+                            if not k.startswith("_") or k in {
+                                "_extraction_review", "_authors_truncated", "_unparsed_reference",
+                            }
+                        },
                     }
                 )
 
@@ -570,7 +798,13 @@ def run_collect_mode(
         sampled_cases, workers=workers, follow_up=follow_up, cache_dir=cache_dir
     )
     metrics = compute_metrics(rows, total_seconds=total_s)
+    metrics["papers_requested"] = len(papers)
+    metrics["papers_without_entries"] = sum(p["extracted"] == 0 for p in papers)
     summary_md = render_summary_markdown(metrics, mode="collect")
+    summary_md += (
+        f"\nPapers with no extracted references: {metrics['papers_without_entries']}/{len(papers)}. "
+        "See paper_manifest.jsonl for extraction and sampling counts.\n"
+    )
 
     snapshots: list[dict[str, Any]] = []
     for case, res in zip(sampled_cases, raw_results, strict=True):
@@ -611,6 +845,7 @@ def run_collect_mode(
         snapshots.append(snap)
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_jsonl(out_dir / "paper_manifest.jsonl", papers)
     write_jsonl(out_dir / "real_results.jsonl", rows)
     write_jsonl(out_dir / "real_snapshot.jsonl", snapshots)
     (out_dir / "metrics.json").write_text(
@@ -670,13 +905,17 @@ def _print_rich_summary(metrics: dict[str, Any], mode: str) -> None:
         )
     console.print(table)
     console.print(
+        f"Evaluated={metrics['evaluated_cases']} / {metrics['total_cases']} | "
+        f"Unreplayable={metrics['unreplayable_cases']} | Partial={metrics['partial_replay_cases']} | "
         f"Recall@(high+medium)={metrics['recall_high_medium']} | "
         f"Recall@retracted={metrics['recall_retracted']} | "
         f"Recall@fake_id={metrics['recall_fake_or_hijacked_identifier']} | "
-        f"FPR@high={metrics['fpr_high']} | "
+        f"FPR@high(complete)={metrics['fpr_high']} | "
+        f"Runnable high={metrics['runnable_real_high']}/{metrics['runnable_real_cases']} | "
         f"Latency p50={metrics['latency_ms']['median']}ms p90={metrics['latency_ms']['p90']}ms "
         f"total={metrics['latency_ms']['total_s']}s | "
-        f"ExitCriteria={'PASS' if metrics['all_exit_criteria_passed'] else 'FAIL'}"
+        f"ApplicableChecks={'PASS' if metrics['applicable_criteria_passed'] else 'FAIL'} | "
+        f"Untested={','.join(metrics['untested_criteria']) or 'none'}"
     )
 
 
@@ -695,9 +934,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Return exit code 1 when any benchmark exit criterion fails",
+        help="Require nonempty evaluation and all applicable checks to pass",
+    )
+    parser.add_argument(
+        "--release", action="store_true",
+        help="Require complete offline coverage of the fixed adversarial suite and a real snapshot",
     )
     args = parser.parse_args(argv)
+    if args.release and (args.mode != "offline" or not args.real_snapshot or
+                         Path(args.dataset).resolve() != DEFAULT_ADVERSARIAL_PATH.resolve()):
+        parser.error("--release requires offline mode, the default adversarial dataset and --real-snapshot")
 
     out_dir = Path(args.out_dir) if args.out_dir else None
 
@@ -728,7 +974,12 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     _print_rich_summary(res["metrics"], args.mode)
-    if args.strict and not res["metrics"]["all_exit_criteria_passed"]:
+    if args.release:
+        passed = res["metrics"]["release_gate_passed"]
+        print("Complete offline release gate:", "PASS" if passed else "FAIL")
+        if not passed:
+            return 1
+    if args.strict and not res["metrics"]["applicable_criteria_passed"]:
         return 1
     return 0
 

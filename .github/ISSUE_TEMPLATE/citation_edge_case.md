@@ -5,6 +5,10 @@ title: "[citation-case]: "
 labels: citation-accuracy
 ---
 
+Please share only a public or anonymized example. Remove private manuscripts, credentials and identifying paths.
+
+请仅提供公开或脱敏示例，删除未公开稿件、密钥和可识别身份的本地路径。
+
 ## Case Type
 - [ ] False positive (real valid citation flagged as `high` or `medium`)
 - [ ] Missed hallucination (fabricated / retracted / corrupted citation rated `none` or `low`)

@@ -30,7 +30,7 @@ SAMPLE_TEI_XML = """<?xml version="1.0" encoding="UTF-8"?>
     <back>
       <div type="references">
         <listBibl>
-          <biblStruct xml:id="b0">
+          <biblStruct xml:id="b0" coords="7,10,20,30,40;8,11,22,33,44">
             <analytic>
               <title level="a" type="main">Attention Is All You Need</title>
               <author><persName><forename type="first">Ashish</forename><surname>Vaswani</surname></persName></author>
@@ -45,6 +45,7 @@ SAMPLE_TEI_XML = """<?xml version="1.0" encoding="UTF-8"?>
                 <biblScope unit="page" from="5998" to="6008"/>
               </imprint>
             </monogr>
+            <note type="raw_reference">Ashish Vaswani and Noam Shazeer. Attention Is All You Need.</note>
           </biblStruct>
           <biblStruct xml:id="b1">
             <analytic>
@@ -92,6 +93,8 @@ def test_parse_grobid_tei_xml_and_security_guards() -> None:
     assert e0["booktitle"] == "Advances in Neural Information Processing Systems"
     assert e0["year"] == "2017"
     assert e0["pages"] == "5998--6008"
+    assert e0["_source_page"] == 7
+    assert e0["_raw_reference"] == "Ashish Vaswani and Noam Shazeer. Attention Is All You Need."
     assert e0["doi"] == "10.5555/3295222.3295349"
     assert e0["_source_format"] == "grobid"
     assert e0["_extraction_review"] is False
@@ -129,7 +132,7 @@ def test_preview_input_uses_grobid_and_falls_back_cleanly() -> None:
             return SAMPLE_TEI_XML.encode("utf-8")
 
     # 1. GROBID alive -> clean structured entries, extraction_review_required=False
-    with patch("urllib.request.OpenerDirector.open", return_value=_FakeResp()):
+    with patch("urllib.request.OpenerDirector.open", return_value=_FakeResp()) as opener:
         prev = preview_input(
             {
                 "filename": "paper.pdf",
@@ -141,6 +144,7 @@ def test_preview_input_uses_grobid_and_falls_back_cleanly() -> None:
     assert prev["source_format"] == "grobid"
     assert prev["extraction_review_required"] is False
     assert len(prev["entries"]) == 3
+    assert b'name="includeRawCitations"\r\n\r\n1\r\n' in opener.call_args.args[0].data
 
     # 2. GROBID unreachable -> seamless static PDF fallback with GROBID_FALLBACK warning
     fallback_text = (

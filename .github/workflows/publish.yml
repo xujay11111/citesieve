@@ -42,8 +42,8 @@ jobs:
         run: |
           ruff check src tests scripts
           pytest -q
-          node --test tests/web/workbench.test.cjs
-          PYTHONPATH=src python scripts/benchmark_runner.py --mode offline --real-snapshot benchmarks/real_public_replay.jsonl --strict
+          node --test tests/web/*.test.cjs
+          PYTHONPATH=src python scripts/benchmark_runner.py --mode offline --real-snapshot benchmarks/real_public_recorded.jsonl --strict --release
 
   build:
     name: Build distributions

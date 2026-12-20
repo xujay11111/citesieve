@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -21,7 +24,7 @@ from citesieve import __version__
 from citesieve.sources._text import strip_api_key_from_url
 from citesieve.sources.runtime import cache_get, cache_set, current_runtime, source_slot
 
-DEFAULT_USER_AGENT = f"CiteSieve/{__version__} (https://github.com/XUJay111/citesieve)"
+DEFAULT_USER_AGENT = f"CiteSieve/{__version__} (https://github.com/xujay11111/citesieve)"
 TRANSIENT_HTTP_CODES = frozenset({500, 502, 503, 504})
 _KEY_GATED_HOSTS = frozenset({"api.semanticscholar.org", "api.openalex.org"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -192,7 +195,8 @@ def _parse_retry_after(raw_value: str | None) -> float:
     if not raw_value:
         return 0.0
     try:
-        return max(0.0, float(raw_value))
+        seconds = float(raw_value)
+        return max(0.0, seconds) if math.isfinite(seconds) else 0.0
     except (TypeError, ValueError):
         pass
     try:
@@ -224,11 +228,16 @@ def _read_bounded(
                 pass
     chunks: list[bytes] = []
     total = 0
+    # HTTPResponse.read1 returns after one buffered/raw read instead of
+    # waiting to fill a whole chunk when the server sends data slowly.
+    read_chunk = getattr(response, "read1", response.read)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ApiRequestError("HTTP response read deadline exceeded")
     while True:
-        if deadline is not None and time.monotonic() > deadline:
-            raise ApiRequestError("HTTP response read deadline exceeded")
         remaining = max_bytes + 1 - total
-        chunk = response.read(min(_READ_CHUNK_BYTES, remaining))
+        chunk = read_chunk(min(_READ_CHUNK_BYTES, remaining))
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ApiRequestError("HTTP response read deadline exceeded")
         if not chunk:
             break
         chunks.append(chunk)
@@ -246,6 +255,81 @@ def _pace_host(host: str) -> None:
         delay = rt.source_coordinator.pace_delay(host, rt.rate_limit)
         if delay > 0:
             time.sleep(delay)
+
+
+def _raise_if_paused(host: str) -> None:
+    rt = current_runtime()
+    paused = rt.paused_source(host) if rt is not None else None
+    if paused is not None:
+        raise ApiRequestError(
+            f"{paused[1]} (source paused; cached and other sources remain available)"
+        )
+
+
+def _rate_limit_policy(
+    headers: Any, host: str, *, allow_retry: bool
+) -> tuple[float, str, bool]:
+    retry_after = _parse_retry_after(headers.get("Retry-After"))
+    exhausted = str(headers.get("X-RateLimit-Remaining") or "").strip() == "0"
+    rt = current_runtime()
+    authenticated = host not in _KEY_GATED_HOSTS or bool(
+        rt.credential_for(host) if rt is not None else os.environ.get(
+            "SEMANTIC_SCHOLAR_API_KEY" if host == "api.semanticscholar.org" else "OPENALEX_API_KEY",
+            "",
+        ).strip()
+    )
+    retry = allow_retry and authenticated and not exhausted and retry_after <= 5.0
+    message = f"HTTP 429 rate limited on {host}"
+    if retry:
+        return max(1.0, retry_after), message, True
+    # Honour an explicit cooldown. Use a conservative default only when the server
+    # supplies neither a usable Retry-After nor a quota reset.
+    cooldown = retry_after
+    if exhausted:
+        message += "; X-RateLimit-Remaining is 0 (quota exhausted)"
+        try:
+            reset = float(headers.get("X-RateLimit-Reset", 0))
+            if math.isfinite(reset):
+                reset = reset - time.time() if reset > 1_000_000_000 else reset
+                cooldown = max(cooldown, reset)
+        except (TypeError, ValueError):
+            pass
+    return cooldown if cooldown > 0 else 60.0, message, False
+
+
+@contextmanager
+def _source_request(url: str, host: str, *, allow_rate_retry: bool = False) -> Iterator[None]:
+    with source_slot(url):
+        _raise_if_paused(host)
+        _pace_host(host)
+        _raise_if_paused(host)
+        try:
+            yield
+        except urllib.error.HTTPError as exc:
+            rt = current_runtime()
+            unavailable_host = (urllib.parse.urlsplit(exc.url or url).hostname or host).casefold()
+            if exc.code == 429:
+                delay, reason, retry = _rate_limit_policy(
+                    exc.headers or {}, unavailable_host,
+                    allow_retry=allow_rate_retry and unavailable_host == host.casefold(),
+                )
+                if rt is not None:
+                    rt.pause_source(unavailable_host, delay, reason)
+                if not retry:
+                    raise ApiRequestError(reason) from exc
+                raise
+            retry_after = (
+                _parse_retry_after((exc.headers or {}).get("Retry-After"))
+                if exc.code == 503
+                else 0.0
+            )
+            if retry_after <= 0:
+                raise
+            if rt is not None:
+                rt.pause_source(unavailable_host, retry_after, "HTTP 503")
+            if exc.code == 503:
+                raise ApiRequestError("HTTP 503; retry deferred per Retry-After") from exc
+            raise
 
 
 def _append_query_params(url: str, params: dict[str, Any] | None) -> str:
@@ -277,11 +361,10 @@ def http_get(
     effective_cache_url = strip_api_key_from_url(cache_url if cache_url is not None else full_url)
 
     cached, cached_value = cache_get(effective_cache_url)
-    if cached:
+    if cached and cached_value is not None:
         return cached_value
 
     rt = current_runtime()
-    norm_host = host.casefold()
     req_headers: dict[str, str] = {
         "User-Agent": _user_agent(),
         "Accept": "application/json",
@@ -289,42 +372,25 @@ def http_get(
     if headers:
         req_headers.update(headers)
 
-    def _raise_if_paused() -> None:
-        if rt is not None:
-            paused = rt.paused_source(host)
-            if paused is not None and paused[0] > time.time():
-                raise ApiRequestError(
-                    f"{paused[1]} (source paused; cached and other sources remain available)"
-                )
-
-    def _is_unauth_key_gated() -> bool:
-        if norm_host not in _KEY_GATED_HOSTS:
-            return False
-        if rt is not None:
-            return not bool(rt.credential_for(norm_host))
-        if norm_host == "api.semanticscholar.org":
-            return not bool(os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "").strip())
-        if norm_host == "api.openalex.org":
-            return not bool(os.environ.get("OPENALEX_API_KEY", "").strip())
-        return False
-
     attempts = max(1, int(retries))
     transport_attempts = min(attempts, 2)
 
     for attempt in range(attempts):
-        _raise_if_paused()
+        _raise_if_paused(host)
         delay: float | None = None
+        retrying_rate_limit = False
         req = urllib.request.Request(full_url, headers=req_headers)
         opener = build_opener(allow_private=allow_private, host=host)
-        _pace_host(host)
         try:
-            with source_slot(full_url):
-                _raise_if_paused()
+            with _source_request(full_url, host, allow_rate_retry=attempt < min(attempts - 1, 1)):
+                deadline = time.monotonic() + float(timeout)
                 with opener.open(req, timeout=timeout) as resp:
                     final_url = getattr(resp, "geturl", lambda: full_url)() or full_url
                     validate_http_url(final_url, allow_private=allow_private, context_label="final URL")
-                    raw = _read_bounded(resp, max_bytes=max_bytes)
+                    raw = _read_bounded(resp, max_bytes=max_bytes, deadline=deadline)
             data = json.loads(raw.decode("utf-8"))
+            if data is None:
+                raise ApiRequestError("Unexpected null JSON response")
             cache_set(effective_cache_url, data)
             if rt is not None:
                 rt.source_succeeded(host)
@@ -336,34 +402,9 @@ def http_get(
                 return None
             error_headers = exc.headers or {}
             if exc.code == 429:
-                remaining = error_headers.get("X-RateLimit-Remaining")
                 retry_after = _parse_retry_after(error_headers.get("Retry-After"))
-                can_retry_429 = (
-                    not _is_unauth_key_gated()
-                    and remaining != "0"
-                    and retry_after <= 5.0
-                    and attempt < min(attempts - 1, 1)
-                )
-                if can_retry_429:
-                    delay = max(float(2**attempt), retry_after)
-                else:
-                    message = f"HTTP 429 rate limited on {host}"
-                    pause_seconds = max(60.0, retry_after)
-                    if remaining == "0":
-                        message += "; X-RateLimit-Remaining is 0 (quota exhausted)"
-                        try:
-                            reset = float(error_headers.get("X-RateLimit-Reset", 0))
-                            reset = (
-                                max(0.0, reset - time.time())
-                                if reset > 1_000_000_000
-                                else max(0.0, reset)
-                            )
-                            pause_seconds = max(pause_seconds, reset)
-                        except (TypeError, ValueError):
-                            pass
-                    if rt is not None:
-                        rt.pause_source(host, pause_seconds, message)
-                    raise ApiRequestError(message) from exc
+                retrying_rate_limit = True
+                delay = max(1.0, retry_after)
             elif exc.code in TRANSIENT_HTTP_CODES and attempt < attempts - 1:
                 delay = float(2**attempt)
             else:
@@ -382,7 +423,8 @@ def http_get(
         except ValueError as exc:
             raise ApiRequestError(f"Invalid JSON response: {exc}") from exc
         if delay is not None:
-            _raise_if_paused()
+            if not retrying_rate_limit:
+                _raise_if_paused(host)
             time.sleep(delay)
 
     raise ApiRequestError("API request failed")
@@ -406,23 +448,14 @@ def fetch_bytes_with_meta(
 
     attempts = max(1, int(retries))
     for attempt in range(attempts):
-        if rt is not None:
-            paused = rt.paused_source(host)
-            if paused is not None and paused[0] > time.time():
-                raise ApiRequestError(f"{paused[1]} (source paused)")
-
+        _raise_if_paused(host)
         req = urllib.request.Request(url, headers=req_headers)
         opener = build_opener(allow_private=allow_private, host=host)
-        _pace_host(host)
-        deadline = time.monotonic() + max(1.0, float(timeout))
         failure_reason = ""
         error_to_raise: ApiRequestError | None = None
         try:
-            with source_slot(url):
-                if rt is not None:
-                    paused = rt.paused_source(host)
-                    if paused is not None and paused[0] > time.time():
-                        raise ApiRequestError(f"{paused[1]} (source paused)")
+            with _source_request(url, host):
+                deadline = time.monotonic() + float(timeout)
                 with opener.open(req, timeout=timeout) as resp:
                     final_url = getattr(resp, "geturl", lambda: url)() or url
                     validate_http_url(final_url, allow_private=allow_private, context_label="final URL")
@@ -442,12 +475,6 @@ def fetch_bytes_with_meta(
                 if rt is not None:
                     rt.source_succeeded(host)
                 raise SourceNotFound("HTTP 404") from exc
-            if exc.code == 429:
-                retry_after = _parse_retry_after((exc.headers or {}).get("Retry-After"))
-                limited_host = urllib.parse.urlsplit(exc.url or url).hostname or host
-                if rt is not None:
-                    rt.pause_source(limited_host, max(60.0, retry_after), f"HTTP 429 rate limited on {limited_host}")
-                raise ApiRequestError("HTTP 429") from exc
             if exc.code not in TRANSIENT_HTTP_CODES:
                 raise ApiRequestError(f"HTTP {exc.code}") from exc
             failure_reason = f"HTTP {exc.code}"

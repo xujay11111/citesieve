@@ -14,6 +14,7 @@ EUROPE_PMC_SEARCH_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search
 _XML_TAG_RE = re.compile(r"<[^>]+>")
 _LUCENE_SPECIAL_RE = re.compile(r'[:"()\[\]{}^~*?\\/]')
 _LUCENE_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
+_NAME_SUFFIX_RE = re.compile(r"[\s,]+(Jr\.?|Sr\.?|II|III|IV)$", re.IGNORECASE)
 
 
 def _strip_markup(text: Any) -> str:
@@ -35,7 +36,22 @@ def _extract_authors(item: dict[str, Any]) -> list[str]:
             full = clean_text(person.get("fullName"))
             first = clean_text(person.get("firstName"))
             last = clean_text(person.get("lastName"))
-            display = collective or full or clean_text(f"{first} {last}")
+            if collective:
+                display = collective
+            elif first and last:
+                display = f"{first} {last}"
+                # Older MEDLINE entries can store the suffix only in fullName.
+                suffix = clean_text(person.get("suffix"))
+                if not suffix and (match := _NAME_SUFFIX_RE.search(full)):
+                    initials = clean_text(person.get("initials")) or "".join(
+                        part[0] for part in first.split()
+                    )
+                    if match.group(1).rstrip(".").casefold() != initials.casefold():
+                        suffix = match.group(1)
+                if suffix and not _NAME_SUFFIX_RE.search(last):
+                    display = f"{display} {suffix}"
+            else:
+                display = full or first or last
             if display:
                 authors.append(display)
     if authors:

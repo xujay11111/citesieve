@@ -72,42 +72,41 @@
     <section class="step-panel" id="step-1-panel" aria-labelledby="step-1-heading">
       <div class="step1-header">
         <div class="step1-intro">
-          <h1 id="step-1-heading" data-i18n="hero.title">学术参考文献核查与幻觉风险分诊</h1>
+          <h1 id="step-1-heading" data-i18n="hero.title">投稿前，核对每一条参考文献</h1>
           <p class="step1-sub" data-i18n="hero.subtitle">
-            零配置本地直连多源核验（Crossref · OpenAlex · arXiv · OpenReview · DBLP · S2 · GitHub），生成带证据链的风险分诊与格式无损 BibTeX 补丁。
+            对照学术数据库，找出撤稿、无效 DOI 和作者差异。逐条查看依据，导出报告或 BibTeX 补丁。
           </p>
         </div>
-        <div class="format-callout">
-          <span class="format-badge" id="format-badge">ZIP · BIB · BBL · PDF · arXiv · OpenReview</span>
-          <span class="format-tip" data-i18n="hero.recommend">推荐优先导入 Overleaf .zip 或 .bib</span>
-        </div>
+      <div class="task-launchers">
+        <button type="button" id="batch-open" class="task-launch">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+          <span data-i18n="tasks.batch">批量核查</span><small id="batch-badge"></small>
+        </button>
+        <button type="button" id="history-open" class="task-launch">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.4 7M3 5v6h6m3-4v5l3 2"/></svg>
+          <span data-i18n="tasks.history">历史任务</span>
+        </button>
       </div>
-
-      <div class="recent-jobs-strip" id="recent-jobs-strip" hidden>
-        <span class="strip-label" data-i18n="recent.label">最近核查</span>
-        <div class="recent-jobs-list" id="recent-jobs-list"></div>
       </div>
-
+      <div class="import-grid">
       <div class="card input-card">
-        <form class="arxiv-quick-bar" id="arxiv-quick-form" novalidate>
-          <label for="arxiv-id-input" class="field-micro-label arxiv-quick-label" data-i18n="arxiv.title">在线论文直查（arXiv / OpenReview / PDF 链接）</label>
-          <div class="arxiv-quick-row">
-            <input type="text" id="arxiv-id-input" class="arxiv-input" placeholder="2612.13684 · openreview:abc123 · https://.../paper.pdf" aria-label="arXiv、OpenReview 编号或 PDF 链接" autocomplete="off">
-            <button type="submit" class="btn btn-secondary" id="arxiv-fetch-btn" data-i18n="arxiv.fetch">拉取并预览</button>
-          </div>
-        </form>
-
         <div class="input-mode-tabs" role="tablist" aria-label="导入方式">
           <button type="button" class="mode-tab active" role="tab" aria-selected="true" id="tab-file" data-mode="file" data-i18n="input.tabFile">上传文件</button>
           <button type="button" class="mode-tab" role="tab" aria-selected="false" id="tab-paste" data-mode="paste" data-i18n="input.tabPaste">粘贴 BibTeX / 文本</button>
         </div>
 
         <div class="input-pane" id="pane-file" role="tabpanel" aria-labelledby="tab-file">
-          <label class="dropzone" id="dropzone" for="file-input">
+          <label class="dropzone" id="dropzone" role="button" tabindex="0" for="file-input">
             <input type="file" id="file-input" accept=".zip,.bib,.bbl,.tex,.pdf,.txt" hidden>
-            <span class="dropzone-mark" aria-hidden="true">↑</span>
-            <strong class="dropzone-title" data-i18n="input.dropTitle">拖拽论文压缩包或书目文件到此处，或点击选择</strong>
-            <span class="dropzone-hint" data-i18n="input.dropHint">优先推荐 Overleaf .zip（自动识别正文引用与 .bib/.bbl）或 .bib；也支持 .bbl、.tex、.pdf、.txt</span>
+            <svg class="dropzone-mark" viewBox="0 0 76 62" aria-hidden="true">
+              <g transform="rotate(-12 33 30)"><rect x="15" y="7" width="36" height="46" rx="4" fill="#d6e6d9" stroke="#90b29d"/></g>
+              <path d="M25 4h24l11 11v37a4 4 0 0 1-4 4H25a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z" fill="#fff" stroke="#386b55" stroke-width="1.6"/>
+              <path d="M49 4v11h11M29 21h21M29 27h19M29 33h12M29 39h9" fill="none" stroke="#759e87" stroke-width="1.8" stroke-linecap="round"/>
+              <circle cx="55" cy="45" r="14" fill="#295942"/>
+              <path d="M55 52V38m-6 6 6-6 6 6" stroke="#eff8d0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            </svg>
+            <strong class="dropzone-title" data-i18n="input.dropTitle">拖入论文或书目文件，或点击选择</strong>
+            <span class="dropzone-hint" data-i18n="input.dropHint">推荐 Overleaf ZIP 或 BibTeX，支持 PDF、BBL、TeX 与 TXT</span>
           </label>
           <div class="file-selected" id="file-selected" hidden>
             <div class="file-selected-info">
@@ -149,11 +148,53 @@
         <div class="input-actions">
           <div class="input-actions-left">
             <button type="button" class="btn btn-primary" id="preview-btn" data-i18n="action.extract">提取并预览 →</button>
-            <button type="button" class="btn btn-secondary" id="try-sample-btn" data-i18n="action.sample">试用示例</button>
+            <button type="button" class="btn btn-secondary" id="try-sample-btn" data-i18n="action.sample">载入示例文献</button>
           </div>
-          <span class="input-status-note" id="input-status-note" data-i18n="input.localNote">所有核查在本机运行，不上传第三方中转服务器</span>
         </div>
+        <form class="arxiv-quick-bar" id="arxiv-quick-form" novalidate>
+          <label for="arxiv-id-input" class="field-micro-label arxiv-quick-label" data-i18n="arxiv.title">在线导入 · arXiv、OpenReview 或 PDF 链接</label>
+          <div class="arxiv-quick-row">
+            <input type="text" id="arxiv-id-input" class="arxiv-input" placeholder="2612.13684 · openreview:abc123 · https://.../paper.pdf" aria-label="arXiv、OpenReview 编号或 PDF 链接" autocomplete="off">
+            <button type="submit" class="btn btn-secondary" id="arxiv-fetch-btn" data-i18n="arxiv.fetch">拉取并预览</button>
+          </div>
+        </form>
+
       </div>
+      <aside class="sample-report" aria-labelledby="sample-heading">
+        <div class="sample-kicker">
+          <span id="sample-heading" data-i18n="sample.heading">示例报告</span>
+          <span class="sample-type" data-i18n="sample.local">离线预览</span>
+        </div>
+        <div class="sample-file">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h8l5 5v15H5V2Z M14 2v6h5M9 12h6m-6 4h4"/></svg>
+          demo_paper.zip
+        </div>
+        <p class="sample-total" data-i18n="sample.total">已核查 7 条引用，发现 1 组重复</p>
+        <div class="sample-bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="sample-items">
+          <button type="button" data-demo-key="mehra2020retracted">
+            <span data-i18n="sample.retracted">论文已撤稿</span><code>mehra2020retracted</code>
+          </button>
+          <button type="button" data-demo-key="fake2025doi">
+            <span data-i18n="sample.doi">DOI 未命中</span><code>fake2025doi</code>
+          </button>
+          <button type="button" data-demo-key="devlin2019bert">
+            <span data-i18n="sample.author">作者不一致</span><code>devlin2019bert</code>
+          </button>
+        </div>
+        <button type="button" id="demo-open" class="btn" data-i18n="demo.open">查看完整示例 →</button>
+      </aside>
+      </div>
+      <div class="import-footnote">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5ZM8 12l3 3 5-6"/></svg>
+          <span class="input-status-note" id="input-status-note" data-i18n="input.localNote">默认在本机解析文件，联网核查会向外部数据库发送题名、DOI 等查询信息。</span>
+        <span class="format-badge" id="format-badge">ZIP · BIB · BBL · PDF · arXiv · OpenReview</span>
+      </div>
+      <div class="recent-jobs-strip" id="recent-jobs-strip" hidden>
+        <span class="strip-label" data-i18n="recent.label">最近核查</span>
+        <div class="recent-jobs-list" id="recent-jobs-list"></div>
+      </div>
+
     </section>
 
     <!-- STEP 2: REVIEW EXTRACTION -->
@@ -175,14 +216,25 @@
 
       <div class="diagnostics-box" id="preview-diagnostics" hidden></div>
 
+      <div class="preview-scope" id="preview-scope" hidden>
+        <div class="preview-filters">
+          <button type="button" id="preview-all" aria-pressed="true"></button>
+          <button type="button" id="preview-flagged" aria-pressed="false"></button>
+          <button type="button" id="preview-partial" aria-pressed="false"></button>
+          <button type="button" id="preview-locators" aria-pressed="false"></button>
+        </div>
+        <span id="preview-progress" role="status"></span>
+        <p id="preview-hint" hidden></p>
+      </div>
       <div class="preview-bar">
         <div class="preview-bar-left">
           <button type="button" class="btn btn-secondary btn-sm" id="add-row-top" data-i18n="preview.addRow">+ 新增条目</button>
           <label class="confirm-check" id="confirm-extraction-top-wrap" hidden>
             <input type="checkbox" id="confirm-extraction-top">
-            <span data-i18n="preview.confirmExtraction">我已对照原文核对 PDF/文本提取结果</span>
+            <span data-i18n="preview.confirmExtraction">我已对照原文核对提取结果</span>
           </label>
         </div>
+        <div class="preview-pages" id="preview-pages-top" hidden></div>
         <button type="button" class="btn btn-primary" id="start-audit-top" data-i18n="action.startAudit">开始核查 →</button>
       </div>
 
@@ -207,9 +259,10 @@
           <button type="button" class="btn btn-secondary btn-sm" id="add-row-bottom" data-i18n="preview.addRow">+ 新增条目</button>
           <label class="confirm-check" id="confirm-extraction-bottom-wrap" hidden>
             <input type="checkbox" id="confirm-extraction-bottom">
-            <span data-i18n="preview.confirmExtraction">我已对照原文核对 PDF/文本提取结果</span>
+            <span data-i18n="preview.confirmExtraction">我已对照原文核对提取结果</span>
           </label>
         </div>
+        <div class="preview-pages" id="preview-pages-bottom" hidden></div>
         <button type="button" class="btn btn-primary" id="start-audit-bottom" data-i18n="action.startAudit">开始核查 →</button>
       </div>
     </section>
@@ -224,17 +277,18 @@
             <button type="button" class="btn btn-sm btn-danger-outline" id="cancel-job-btn" hidden data-i18n="action.cancel">停止核查</button>
           </div>
           <p class="single-disclaimer" id="single-disclaimer" data-i18n="triage.disclaimer">
-            说明：仅核对外部书目数据库元数据，不判定正文论断支持关系；风险分级用于排序人工复核优先级，不构成学术不端认定。
+            分级仅提示书目复核顺序，不能判定学术不端或正文论断是否成立。
           </p>
         </div>
 
-        <div class="triage-header-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="demo-back" hidden data-i18n="demo.back">核查我的论文</button>
+        <div class="triage-header-actions" id="job-actions">
           <button type="button" class="btn btn-primary btn-sm" id="export-html-btn" data-i18n="export.html">导出 HTML 报告</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="export-md-btn" data-i18n="export.md">导出 Markdown</button>
 
           <details class="dropdown" id="export-menu">
             <summary class="btn btn-secondary btn-sm" data-i18n="export.more">更多导出 ▾</summary>
             <div class="dropdown-panel" role="menu">
+              <button type="button" class="dropdown-item" role="menuitem" id="export-md-btn" data-i18n="export.md">导出 Markdown</button>
               <button type="button" class="dropdown-item" role="menuitem" id="export-bib-btn" data-i18n="export.bib">导出修订 .bib</button>
               <button type="button" class="dropdown-item" role="menuitem" id="export-patch-btn" data-i18n="export.patch">导出 .patch Diff</button>
               <button type="button" class="dropdown-item" role="menuitem" id="export-csv-btn" data-i18n="export.csv">导出 CSV 清单</button>
@@ -260,30 +314,41 @@
         </div>
       </div>
 
+      <div id="audit-summary" class="audit-summary">
+        <div class="audit-message" role="status">
+          <strong id="coverage-summary"></strong>
+          <span id="audit-note"></span>
+          <button type="button" class="btn btn-sm btn-primary" id="review-start" hidden></button>
+          <span class="ack-counter" id="ack-progress">已人工确认 0 / 0</span>
+        </div>
+        <div class="source-warning" id="source-warning" hidden>
+          <span id="source-summary"></span>
+          <button type="button" class="btn btn-xs btn-ghost" id="show-failures" data-i18n="job.details">查看详情</button>
+          <button type="button" class="btn btn-xs btn-secondary" id="retry-affected" data-i18n="job.retry">重试受限条目</button>
+        </div>
+        <progress id="audit-progress" max="100" hidden></progress>
+      </div>
+
+      <details class="convergence-banner" id="run-convergence-badge" hidden>
+        <summary id="compare-head"></summary>
+        <div id="compare-rows"></div>
+      </details>
       <!-- SINGLE-AXIS 5-CARD HALLUCINATION TRIAGE BAR -->
       <div class="triage-grid" id="triage-grid" role="group" aria-label="幻觉风险分诊筛选">
         <button type="button" class="triage-card risk-high" data-risk="high" aria-pressed="false">
           <span class="triage-card-top">
-            <span class="triage-label" data-i18n="risk.high">疑似捏造</span>
+            <span class="triage-label" data-i18n="risk.high">高优先级复核</span>
             <span class="triage-count" id="count-risk-high">0</span>
           </span>
-          <span class="triage-sub" data-i18n="risk.sub.high">优先核查 · 标识符无效/多源未命中/撤稿</span>
+          <span class="triage-sub" data-i18n="risk.sub.high">撤稿、标识符无效或题名冲突</span>
         </button>
 
         <button type="button" class="triage-card risk-medium" data-risk="medium" aria-pressed="false">
           <span class="triage-card-top">
-            <span class="triage-label" data-i18n="risk.medium">疑似拼接/篡改</span>
+            <span class="triage-label" data-i18n="risk.medium">重点复核</span>
             <span class="triage-count" id="count-risk-medium">0</span>
           </span>
-          <span class="triage-sub" data-i18n="risk.sub.medium">作者或核心信息可疑错配</span>
-        </button>
-
-        <button type="button" class="triage-card risk-low" data-risk="low" aria-pressed="false">
-          <span class="triage-card-top">
-            <span class="triage-label" data-i18n="risk.low">书目瑕疵</span>
-            <span class="triage-count" id="count-risk-low">0</span>
-          </span>
-          <span class="triage-sub" data-i18n="risk.sub.low">文献存在 · 字段细节有偏差</span>
+          <span class="triage-sub" data-i18n="risk.sub.medium">作者或其他核心字段不一致</span>
         </button>
 
         <button type="button" class="triage-card risk-unknown" data-risk="unknown" aria-pressed="false">
@@ -292,6 +357,14 @@
             <span class="triage-count" id="count-risk-unknown">0</span>
           </span>
           <span class="triage-sub" data-i18n="risk.sub.unknown">来源受限 / 非论文资源 / 提取粘连</span>
+        </button>
+
+        <button type="button" class="triage-card risk-low" data-risk="low" aria-pressed="false">
+          <span class="triage-card-top">
+            <span class="triage-label" data-i18n="risk.low">书目瑕疵</span>
+            <span class="triage-count" id="count-risk-low">0</span>
+          </span>
+          <span class="triage-sub" data-i18n="risk.sub.low">文献存在 · 字段细节有偏差</span>
         </button>
 
         <button type="button" class="triage-card risk-none" data-risk="none" aria-pressed="false">
@@ -304,7 +377,7 @@
       </div>
 
       <!-- COMPACT TOOLBAR -->
-      <div class="triage-toolbar">
+      <div class="triage-toolbar" id="result-toolbar">
         <div class="toolbar-search-wrap">
           <input type="search" id="result-search" class="toolbar-search" aria-label="搜索参考文献" placeholder="搜索标题、引用键、作者、DOI、arXiv 或年份...">
           <button type="button" class="btn btn-xs btn-ghost" id="clear-risk-filter" hidden data-i18n="toolbar.showAll">显示全部风险 ×</button>
@@ -330,7 +403,10 @@
             <div class="dup-popover" id="duplicates-list"></div>
           </details>
 
-          <span class="ack-counter" id="ack-progress">已人工确认 0 / 0</span>
+          <label class="toggle-chip" id="unreviewed-control">
+            <input type="checkbox" id="unreviewed-only">
+            <span data-i18n="triage.unreviewed">仅看未确认</span>
+          </label>
         </div>
       </div>
 
@@ -341,7 +417,6 @@
           <span class="run-details-meta" id="run-details-meta"></span>
         </summary>
         <div class="run-details-body">
-          <div class="convergence-banner" id="run-convergence-badge" hidden></div>
           <div class="progress-wrap" id="run-progress-wrap">
             <div class="progress-meta">
               <span id="run-phase-label"></span>
@@ -437,8 +512,44 @@
         </div>
       </section>
 
+      <div id="review-controls" class="review-controls" hidden>
+        <div class="review-position">
+          <button type="button" id="review-exit" class="btn btn-sm btn-ghost" data-i18n="review.list">← 全部结果</button>
+          <strong id="review-position" role="status"></strong>
+        </div>
+        <div id="review-groups" role="group"></div>
+        <div class="review-actions">
+          <button type="button" id="review-prev" class="btn btn-sm btn-secondary" data-i18n="review.prev">上一条</button>
+          <button type="button" id="review-next" class="btn btn-sm btn-secondary" data-i18n="review.next">下一条</button>
+          <button type="button" id="review-confirm" class="btn btn-sm btn-primary" data-i18n="review.confirm">确认并继续</button>
+        </div>
+      </div>
+
       <!-- REFERENCE CARDS LIST -->
-      <div class="references-list" id="references-list" aria-live="polite"></div>
+      <div id="review-layout">
+        <aside id="review-queue" hidden>
+          <h3 id="queue-heading" data-i18n="review.queue">待复核引用</h3>
+          <nav id="queue-items" aria-labelledby="queue-heading"></nav>
+        </aside>
+        <aside id="pdf-panel" class="card" hidden>
+          <div class="pdf-toolbar">
+          <div class="pdf-heading">
+            <strong data-i18n="pdf.source">PDF 原文</strong>
+            <code id="pdf-key"></code>
+            <button type="button" class="btn btn-xs btn-ghost" id="pdf-close" data-i18n="pdf.close">收起原文</button>
+          </div>
+          <div class="pdf-controls">
+            <button type="button" class="btn btn-xs btn-secondary" id="pdf-prev" data-i18n="pdf.prev">上一页</button>
+            <span id="pdf-number"></span>
+            <button type="button" class="btn btn-xs btn-secondary" id="pdf-next" data-i18n="pdf.next">下一页</button>
+            <span id="pdf-status" role="status"></span>
+          </div>
+          </div>
+          <div id="pdf-sheet"></div>
+          <blockquote id="pdf-excerpt"></blockquote>
+        </aside>
+        <div class="references-list" id="references-list" aria-live="polite"></div>
+      </div>
 
       <div class="empty-state card" id="references-empty" hidden>
         <p id="references-empty-text" data-i18n="triage.empty">当前筛选条件下暂无匹配条目。</p>
@@ -449,10 +560,47 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span>CiteSieve <span id="app-version">v0.2.0</span></span>
+      <span>CiteSieve <span id="app-version"></span></span>
       <span data-i18n="footer.note">零外部 CDN · 本地直连核验 · MIT License</span>
     </div>
   </footer>
+
+  <dialog id="tasks-dialog" class="modal" aria-labelledby="tasks-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="tasks-title"></h2>
+        <button type="button" class="btn-icon-close" id="tasks-close" aria-label="关闭 / Close">×</button>
+      </div>
+      <div class="modal-body">
+        <section id="history-view" hidden>
+          <div class="task-controls">
+            <input id="history-search" class="toolbar-search" type="search" aria-label="按文件名搜索 / Search by filename">
+            <select id="history-filter" class="toolbar-select" aria-label="任务状态 / Status">
+              <option value="all" data-i18n="tasks.all">全部任务</option>
+              <option value="active" data-i18n="tasks.active">进行中</option>
+              <option value="completed" data-i18n="job.completed">核查完成</option>
+              <option value="cancelled" data-i18n="job.cancelled">已停止</option>
+              <option value="failed" data-i18n="job.failed">核查出错</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-secondary" id="history-refresh" data-i18n="tasks.refresh">刷新</button>
+          </div>
+          <div id="history-rows" class="task-list"></div>
+        </section>
+        <section id="batch-view" hidden>
+          <p class="section-hint" data-i18n="tasks.hint"></p>
+          <div class="task-controls">
+            <input id="batch-files" type="file" multiple accept=".bib,.zip,.pdf,.bbl,.tex,.txt" hidden>
+            <button type="button" class="btn btn-secondary" id="batch-choose" data-i18n="tasks.choose">选择文件</button>
+            <span id="batch-count" role="status"></span>
+            <button type="button" class="btn btn-primary" id="batch-start" disabled data-i18n="tasks.start">开始批量核查</button>
+            <button type="button" class="btn btn-danger-outline" id="batch-stop" hidden data-i18n="tasks.stop">停止队列</button>
+          </div>
+          <div id="batch-rows" class="task-list"></div>
+        </section>
+        <div id="tasks-error" role="alert" hidden></div>
+      </div>
+    </div>
+  </dialog>
 
   <!-- SETTINGS MODAL -->
   <dialog class="modal" id="settings-dialog" aria-labelledby="settings-title">
@@ -554,7 +702,7 @@
         <ol class="guide-steps">
           <li>
             <strong data-i18n="guide.s1Title">1. 导入论文或书目</strong>
-            <p data-i18n="guide.s1Body">优先上传 Overleaf 导出的 <code>.zip</code> 或原始 <code>.bib</code>，可准确保留引用键并识别正文实际引用；也支持 <code>.pdf</code> 与纯文本，或点击“试用示例”直接体验。</p>
+            <p data-i18n="guide.s1Body">优先上传 Overleaf 导出的 <code>.zip</code> 或原始 <code>.bib</code>，可准确保留引用键并识别正文实际引用；也支持 <code>.pdf</code> 与纯文本，或点击“载入示例文献”直接体验。</p>
           </li>
           <li>
             <strong data-i18n="guide.s2Title">2. 核对提取结果</strong>
@@ -562,7 +710,7 @@
           </li>
           <li>
             <strong data-i18n="guide.s3Title">3. 按幻觉风险分诊与导出补丁</strong>
-            <p data-i18n="guide.s3Body">结果默认按“疑似捏造 → 疑似拼接 → 无法判断 → 书目瑕疵 → 未见异常”排序。勾选“已人工确认”追踪复核进度，最后导出单文件 HTML/Markdown 报告或格式无损的 <code>.bib</code> / <code>.patch</code> 补丁。</p>
+            <p data-i18n="guide.s3Body">结果默认按“高优先级复核 → 重点复核 → 无法判断 → 书目瑕疵 → 未见异常”排序。勾选“已人工确认”追踪复核进度，最后导出单文件 HTML/Markdown 报告或格式无损的 <code>.bib</code> / <code>.patch</code> 补丁。</p>
           </li>
         </ol>
       </div>
@@ -572,6 +720,9 @@
     </form>
   </dialog>
 
+  <script src="/batch.js" defer></script>
+  <script src="/pdf.js" defer></script>
+  <script src="/review.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

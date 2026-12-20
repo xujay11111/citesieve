@@ -748,3 +748,24 @@ def test_openreview_health_probe_uses_search_endpoint_and_v1_fallback(
     assert or_status["status"] == "ok"
     assert or_status["probed_url"] == v1_url
 
+
+
+def test_source_failure_summary_treats_read_deadline_as_retryable() -> None:
+    trace = {
+        "source": "dblp_title",
+        "outcome": "failed",
+        "reason": "HTTP response read deadline exceeded",
+    }
+    summary = summarize_source_failures(
+        [{
+            "key": "paper",
+            "status": "UNVERIFIED",
+            "source_trace": [trace],
+            "follow_up": {"source_trace": [trace]},
+        }],
+        lang="en",
+    )
+    assert summary["counts"] == {"transient_access": 1}
+    [failure] = summary["items"]
+    assert failure["potentially_retryable"]
+    assert summary["unresolved_entries"] == 1

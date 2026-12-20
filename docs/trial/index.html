@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>引筛 · 复核计时试验</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f2;color:#21372e;font:16px/1.65 system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:36px 18px}header,.bar,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{padding-bottom:16px;border-bottom:1px solid #cdd6ca}header strong{font-size:18px}
+small,p{color:#536359}h1{font-size:clamp(24px,5vw,32px);margin:24px 0 4px}p{margin:8px 0 20px}
+section{background:white;border:1px solid #dce2d8;border-radius:16px;padding:clamp(14px,4vw,26px);margin:16px 0}
+button,select,a{font:inherit;font-weight:550;border:1px solid #bdcbbc;border-radius:9px;background:white;color:#285541;padding:9px 14px;min-height:44px;cursor:pointer;text-decoration:none;max-width:100%}
+button:disabled,select:disabled{opacity:.55;cursor:default}.primary{background:#25543d;color:white;border-color:#25543d}
+button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #97bd69;outline-offset:2px}
+#time{font:500 40px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+#status{color:#754913}#controls{margin-top:14px}.row{border-top:1px solid #e0e7dd;padding:10px 0}.row select{flex:1;min-width:175px}
+#tasks{margin:18px 0 8px}code{font-size:17px;min-width:36px}.row span{font-size:14px}#end{display:block;margin-left:auto}
+[hidden]{display:none!important}@media(max-width:480px){main{padding-top:20px}.row span{display:none}select,button,a{padding:8px 9px}#controls button{flex:auto}}
+</style>
+<main>
+<header><strong>引筛　CiteSieve</strong><small>本地计时 · 不上传记录</small></header>
+<h1>参考文献复核试验</h1>
+<p>共两轮，每轮 6 条。先选分配的顺序，开始计时后下载对应书目。样本含人为修改的字段，仅供试验，请勿引用。</p>
+<label for="plan">试验顺序　</label>
+<select id="plan">
+<option>① A 人工 → B 工具</option><option>② A 工具 → B 人工</option>
+<option>③ B 人工 → A 工具</option><option>④ B 工具 → A 人工</option>
+</select>
+<section id="session">
+<div class="bar"><strong id="task"></strong><a id="file" hidden download>下载书目</a></div>
+<p id="guide"></p>
+<div class="bar"><output id="time">00:00</output><div><div id="status">准备就绪</div><small id="waited">等待 0 秒</small></div></div>
+<div class="bar" id="controls"><button id="begin" class="primary">开始计时</button><button id="wait" disabled>等待查询</button><button id="pause" disabled>暂停</button></div>
+<div id="tasks"></div>
+<button id="end" class="primary" disabled>结束本轮</button>
+</section>
+<section id="results" hidden><strong>已完成的轮次</strong><div id="records"></div><button id="save">下载匿名 CSV</button></section>
+<small>查看外部来源时保持计时。只有完全等待查询时才点「等待查询」。离开试验时点「暂停」。关闭或刷新会清空记录，请及时下载。计时无法判断操作是否正确。</small>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const records = [];
+const choices = ["请选择结论", "未见问题", "标识符不符", "年份不符", "其他问题", "无法核实"];
+let mode = "idle", at = 0, active = 0, waiting = 0, group, method;
+function display() {
+  const interval = performance.now() - at;
+  const delay = waiting + (mode === "waiting" ? interval : 0);
+  const seconds = Math.floor((active + delay + (mode === "active" ? interval : 0)) / 1000);
+  $("time").textContent = [Math.floor(seconds/60), seconds%60].map(v => String(v).padStart(2,"0")).join(":");
+  $("waited").textContent = "等待 " + Math.floor(delay/1000) + " 秒";
+}
+function change(next) {
+  const now = performance.now();
+  if (mode === "active") active += now - at;
+  if (mode === "waiting") waiting += now - at;
+  mode = next; at = now;
+  $("status").textContent = {idle:"准备就绪",active:"复核中",waiting:"等待查询中",paused:"已暂停"}[next];
+  $("begin").hidden = mode !== "idle";
+  $("file").hidden = mode === "idle";
+  $("pause").disabled = mode === "idle";
+  $("pause").textContent = mode === "paused" ? "继续复核" : "暂停";
+  $("wait").disabled = mode === "idle" || mode === "paused";
+  $("wait").textContent = mode === "waiting" ? "查询结束" : "等待查询";
+  for (const select of $("tasks").querySelectorAll("select")) select.disabled = mode !== "active";
+  $("end").disabled = mode !== "active" || [...$("tasks").querySelectorAll("select")].some(s => !s.selectedIndex);
+  display();
+}
+function prepare() {
+  const plan = $("plan").selectedIndex;
+  group = (plan >= 2) !== Boolean(records.length) ? "B" : "A";
+  method = Boolean(plan % 2) !== Boolean(records.length) ? "工具" : "人工";
+  $("task").textContent = "第 " + (records.length+1) + " / 2 轮　" + group + " 组 · " + method;
+  $("guide").textContent = method === "人工" ? "用文本编辑器查看书目，手动查找原始来源。此轮不使用引筛。" : "把书目导入引筛，核查后对照证据逐条判断。可打开外部来源。";
+  $("file").href = group + ".bib";
+  $("file").textContent = "下载 " + group + ".bib";
+  $("tasks").replaceChildren();
+  for (let i=1;i<=6;i++) {
+    const row = document.createElement("label"), code = document.createElement("code");
+    const text = document.createElement("span"), select = document.createElement("select");
+    code.textContent = group + i;
+    text.textContent = "复核结论";
+    for (const label of choices) select.add(new Option(label));
+    select.onchange = () => change(mode);
+    row.className = "row"; row.append(code,text,select); $("tasks").append(row);
+  }
+  active = waiting = 0; change("idle");
+}
+$("plan").onchange = prepare;
+$("begin").onclick = () => { $("plan").disabled = true; change("active"); };
+$("pause").onclick = () => change(mode === "paused" ? "active" : "paused");
+$("wait").onclick = () => change(mode === "waiting" ? "active" : "waiting");
+$("end").onclick = () => {
+  change("idle");
+  const answers = [...$("tasks").querySelectorAll("select")].map(s => s.value);
+  const times = [active+waiting,waiting,active].map(v => (v/1000).toFixed(2));
+  records.push([$("plan").selectedIndex+1,records.length+1,group,method,...times,...answers]);
+  const p = document.createElement("p");
+  p.textContent = group + " 组 · " + method + "　总计 " + times[0] + " 秒，主动 " + times[2] + " 秒";
+  $("records").append(p); $("results").hidden = false;
+  if (records.length === 2) $("session").hidden = true;
+  else prepare();
+  $("save").focus();
+};
+$("save").onclick = () => {
+  const header = "顺序编号,轮次,书目组,方法,总秒数,等待秒数,主动秒数,判断1,判断2,判断3,判断4,判断5,判断6";
+  const data = [header,...records.map(row => row.join(","))].join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff",data], {type:"text/csv;charset=utf-8"}));
+  a.download = "citesieve-trial.csv"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+prepare(); setInterval(display, 300);
+</script>
+</html>

@@ -1,8 +1,10 @@
 # CiteSieve（引筛）
 
+**0.3.0b1 · 首个 0.3 测试版**。可从当前源码或本地安装包试用。遇到风险提示，请先对照原文和来源证据。[第四阶段复测与待验收项](docs/stage4-validation.md)
+
 **面向学术论文投稿的证据链引用核查、幻觉风险分诊与格式无损 BibTeX 修订工具。**
 
-[English README](README.md) · [公开评测报告](docs/benchmark-report.md) · [架构与接口契约](docs/architecture.md) · [部署与密钥配置](docs/deployment.md) · [安全与隐私](SECURITY.md) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
+[English README](README.md) · [公开评测报告](docs/benchmark-report.md) · [第四阶段验收调查](docs/stage4-audit.md) · [架构与接口契约](docs/architecture.md) · [部署与密钥配置](docs/deployment.md) · [安全与隐私](SECURITY.md) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
 
 CiteSieve 在本机纯 Python 环境中直连 **11 个权威学术数据库** 核验参考文献——**无需安装 Node.js、无需配置大模型 API、无任何外部 CDN 依赖、零遥测上传**，支持 Overleaf `.zip`、`.bib`、`.bbl`、`arxiv:<id>`、`openreview:<id>`、PDF 与远程链接，开箱即可完成投稿前全量引文体检，并生成保留原注释、键名与缩进格式的 BibTeX 局部补丁与自动补全。
 
@@ -10,11 +12,11 @@ CiteSieve 在本机纯 Python 环境中直连 **11 个权威学术数据库** �
 
 ## 10 秒体验演示
 
-直接使用仓库内置的微型演示论文（`examples/demo_paper/demo_paper.zip`），一条命令体验真实经典文献、捏造 DOI、反义词标题篡改、中间作者偷换、重复引用键、缺失字段自动补全及未引用干扰项过滤：
+仓库内置的微型演示论文（`examples/demo_paper/demo_paper.zip`）包含经典文献、已撤稿文献、故意填入的无效 DOI、细微的标题改动、中间作者替换、重复引用、可补全的会议论文和未引用条目。在源码仓库根目录运行以下命令。
 
 ```bash
-# 安装（含 PDF 提取与本地 Web 工作台）
-pip install "citesieve[web]"
+# 从源码安装（含 PDF 提取支持）
+python -m pip install ".[web]"
 
 # 一键核查演示论文并导出可离线查看的单文件 HTML 报告
 citesieve check examples/demo_paper/demo_paper.zip --format html -o demo.html
@@ -23,7 +25,7 @@ citesieve check examples/demo_paper/demo_paper.zip --format html -o demo.html
 citesieve serve
 ```
 
-> 也支持免安装运行（需 [`uv`](https://docs.astral.sh/uv/)）：`uvx citesieve check paper.zip`
+在工作台点击 **「查看完整示例」** 可打开已保存的核查结果，无需查询学术来源。运行 `citesieve check` 会实时核查，结果可能因来源可用性而异。
 
 ---
 
@@ -54,7 +56,8 @@ citesieve serve
 
 ### 跨学科真实论文与实战压力测试
 
-- **10 篇 5 学科真实 arXiv 论文采样**（CV / NLP / Robotics / Systems & Security / BioMed & Physics & Math，206 条）：**`FPR@high = 0.49%`**，**`FPR@(high+medium) = 0.97%`**。
+- **当前固定回放**涵盖 100 条对抗用例和 50 条公开引用。对抗用例全部进入高或中风险，公开引用中 1 条高风险、16 条低风险、3 条未知。样本包含旧 PDF 切分错误，指标只反映该批用例的表现。详见[复核验收记录](docs/review-validation.md)。
+- **历史联网测试 · 10 篇 5 学科真实 arXiv 论文采样**（CV / NLP / Robotics / Systems & Security / BioMed & Physics & Math，206 条）：**`FPR@high = 0.49%`**，**`FPR@(high+medium) = 0.97%`**。
 - **77 条引文真实论文冷启动实测（`arXiv:2612.13684v1`，零 API Key，`--no-cache`）**：由 `v0.1.0` 的 `10m01s` 加速至 **`1m52s`（5.4× 提速）**，且 **`0 high / 0 medium / 0 NOT_FOUND`**。
 - **实机 LLM 锚定论断核查（`DeepSeek-V4.1-Flash`）**：可选二阶段正文论断核查经实机验证 **100% 摘要原句锚定**；若模型输出未出现在拉取摘要中的伪造引文，引擎自动降级为 `UNVERIFIED`（`GROUNDING_FAILED`）。
 
@@ -66,15 +69,26 @@ citesieve serve
 | :---: | :---: |
 | ![CiteSieve 桌面端工作台](docs/assets/workbench-desktop.png) | ![CiteSieve 移动端工作台](docs/assets/workbench-mobile.png) |
 
+### PDF 对照、批量核查和任务历史
+
+- 展开标有「多来源一致」的记录，可以对照会议论文集、OpenReview 和经 OpenReview 收录的 DBLP 记录。只有题名、完整署名顺序、年份和主会都能严格核对的同分记录才会归在一起。[查看规则和验证结果](docs/conference-review.md)。
+- 导入时点「只看待核对」筛选切分不确定的引用，对照原文修改。筛选不改变核查范围，开始按钮显示总数。
+- 核查结束后点「逐条复核」，优先查看撤稿、标识符和作者冲突。可切换「优先复核」「待核实」「书目瑕疵」，各组只显示未确认条目。桌面可从左侧队列跳转，手机用上一条和下一条切换。点击「确认并继续」会保存复核进度，补查发现证据变化时会保留备注并重新提醒。
+- 上传 PDF 后，在结果卡片点击页码查看参考文献原文。仅在该页唯一匹配时高亮。刷新标签页后可从历史任务查看摘录，完整 PDF 不写入任务快照。
+- 「批量核查」按选择顺序逐篇执行。需要核对提取结果或选择主文件的项目会单独列出，可点击「单篇核对」。收起窗口不影响队列，关闭或刷新标签页会丢失待处理队列。
+- 「历史任务」支持按文件名和状态筛选。最多保留 50 个任务，默认在新建任务或重启时清理超过 24 小时的旧记录。删除已结束的任务会移除其快照，保留原论文和已下载的报告。
+
 ### 三步工作流设计
 
-1. **导入论文（`ZIP · BIB · BBL · PDF · arXiv · OpenReview`）**：顶部直查栏支持输入 arXiv ID、OpenReview 链接或 PDF 网址一键拉取；本地上传推荐 Overleaf `.zip` 或 `.bib`/`.bbl`（多主 `.tex` 自动提供下拉选择）；点击 **「试用示例」** 零配置直接体验。
+1. **导入论文（`ZIP · BIB · BBL · PDF · arXiv · OpenReview`）**：在线导入栏支持输入 arXiv ID、OpenReview 链接或 PDF 网址一键拉取；本地上传推荐 Overleaf `.zip` 或 `.bib`/`.bbl`（多主 `.tex` 自动提供下拉选择）；点击 **「查看完整示例」** 可直接查看离线核查结果。
 2. **核对提取**：进入步骤 2 自动收起导入区并展示来源类型徽章（`arXiv 源码 .bib/.bbl` / `OpenReview PDF` / `GROBID 解析`）；支持新增、删除、将 PDF 断行 **「↑ 合并」** 到上一行。
-3. **风险分诊、补全与论断核查**：首屏直达高风险文献卡片（撤稿置顶，按 **疑似捏造 → 疑似拼接/篡改 → 无法判断 → 书目瑕疵 → 未见异常** 排序）：
+   - 预览每页最多 25 条。先看「优先核对」里的复杂格式，再用「卷页检索」对照原文和提取字段。可以逐条确认，也可以确认当前页标记项。修改字段会撤销这一条的确认。
+   - 筛选和翻页只影响预览。开始核查时会提交所有保留条目。缺少题名时，Crossref 卷页候选供人工确认，系统不会自动填入候选题名或 DOI。参见[公开论文提取复查](docs/extraction-preview.md)。
+3. **风险分诊、补全与论断核查**：首屏优先展示已撤稿和高风险条目，并按 **高优先级复核 → 重点复核 → 无法判断 → 书目瑕疵 → 未见异常** 排序。风险分级用于确定复核优先级，详情列出元数据差异与来源证据。
    - **单轴 5 张分诊卡 + 重复引用折叠提示**：发现重复 DOI / arXiv / 标题引用时在工具栏以紧凑徽章提示主条目；支持折叠无害预印本 `±1` 年差异。
    - **四列结构化字段对比表 & 中文文献支持**：支持中文/CJK 作者分隔符（`、`、`，`）与复姓识别、撤稿状态本地化展示；支持一键展开 **「核查正文论断」** 并排对照正文句与公开摘要原句。
-   - **一键「补全 .bib」与修订收敛对比**：支持选择会刊风格（保持原样 / 顶会缩写 / 全称）预览并下载补全 `.bib` / `.patch`；重查后自动在运行详情中展示 `v1 → v2` 风险收敛统计。
-   - **一键导出闭环**：导出单文件自包含 HTML 报告、Markdown 报告、修订后 `.bib`、Unified `.patch` Diff、平面可读 CSV 清单及规范 JSON。
+   - **一键「补全 .bib」与修订收敛对比**：支持选择会刊风格（保持原样 / 顶会缩写 / 全称）预览并下载补全 `.bib` / `.patch`；重查后展开结果上方的对比栏，查看每条引用复核等级的变化。移除的条目单独标记。
+   - **核查完成后导出**：任务运行、停止或失败时保留已有证据，暂停正式导出。完成后可选择「补查 N 条」补查来源请求失败的引用，或直接导出单文件自包含 HTML 报告、Markdown 报告、修订后 `.bib`、Unified `.patch` Diff、平面可读 CSV 清单及规范 JSON。
 
 ---
 

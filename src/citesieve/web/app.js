@@ -5,6 +5,9 @@
    Zero external dependencies · Dual Browser / Node CommonJS export for tests
    ========================================================================== */
 
+const reviewTools = typeof module !== "undefined" && module.exports
+  ? require("./review.js") : CiteSieveReview;
+
 const RISK_SORT_ORDER = Object.freeze({
   high: 0,
   medium: 1,
@@ -40,6 +43,116 @@ const SAMPLE_BIBTEX = `@article{lecun2015deep,
 
 const I18N = {
   zh: {
+    "review.queue": "待复核引用",
+    "review.scope": "选择复核范围",
+    "review.all": "全部",
+    "review.priority": "优先复核",
+    "review.unresolved": "待核实",
+    "review.minor": "书目瑕疵",
+    "review.groupDone": "本组已确认，其他组还有 {n} 条待复核。",
+    "review.start": "逐条复核 · {n}",
+    "review.done": "本次待复核条目已全部确认。",
+    "review.list": "← 返回列表",
+    "review.position": "待复核 {i} / {n}",
+    "review.prev": "上一条",
+    "review.next": "下一条",
+    "review.confirm": "确认并继续",
+    "review.last": "确认本条",
+    "review.saving": "正在保存…",
+    "review.reset": "补查结果有变，{n} 条引用需要重新确认。",
+    "review.retraction": "查看撤稿通知，确认是否需要替换引用。",
+    "review.identifier": "请到出版方页面核对标识符与引用版本。",
+    "review.title": "核对题名差异，确认标识符是否指向所引论文。",
+    "review.author": "对照原始署名，核对作者及顺序。",
+    "review.ambiguous": "多条记录同分，请对照原文核对标识符和发表版本。",
+    "review.ties": "并列候选",
+    "review.matches": "多来源一致",
+    "review.matchesWhy": "题名、作者顺序、年份和会议一致",
+    "review.via": "DBLP（经 OpenReview）",
+    "review.candidate": "相似题名的年份与署名有冲突，请补充 DOI 或原文链接。",
+    "review.extraction": "先对照原文，检查提取的题名和标识符。",
+    "review.retry": "部分查询失败，请查阅原始来源或稍后补查。",
+    "review.locator": "打开候选 DOI，对照原文确认题名和作者。",
+    "locator.source": "Crossref 卷页候选",
+    "locator.candidate": "卷页、作者和年份吻合，仍需核对缺失的题名。",
+    "locator.conflict": "候选与原引用有差异，请核对下方标出的字段。",
+    "locator.ambiguous": "找到多个候选，请对照原文确认。",
+    "locator.empty": "未找到足够吻合的卷页记录。",
+    "locator.failed": "卷页检索未完成，暂时无法核实。",
+    "locator.pending": "待核对",
+    "locator.page": "首页或文章号",
+    "locator.optional": "题名可选，可按卷页查找",
+    "locator.retained": "本次检索失败，以下为上次的候选。",
+    "locator.retracted": "候选有撤稿标记，请核对出版方公告。",
+    "review.manual": "请补充可核实的 DOI、出版方链接或其他原始出处。",
+    "review.version": "确认实际引用的版本，再核对年份和发布渠道。",
+    "review.fields": "对照来源核对有差异的字段。",
+    "review.source": "核对依据 · {source}",
+    "review.noSource": "尚未匹配到来源记录",
+    "review.doiMiss": "Crossref 与 DataCite 均未查到该 DOI",
+    "review.affected": "部分查询失败 · {names}",
+    "review.candidates": "已排除的相似题名",
+    "review.issues": "更多核查细节",
+    "review.biblio": "书目字段存在差异，请对照来源确认。",
+    "review.incomplete": "尚缺来源证据，请核实原始出处。",
+    "review.unverified": "其中 {n} 条核验未完成",
+    "review.affectedCount": "{n} 条受影响",
+    "review.recovered": "已有其他证据或已补查",
+    "review.retryKeys": "补查 {n} 条",
+    "review.failure.rate_limited": "来源限流，稍后再查",
+    "review.failure.transient_access": "暂时无法访问，可稍后重试",
+    "review.failure.document_limit": "文档超限，请核对原始文件",
+    "review.failure.access_denied": "访问受限，请换用其他来源",
+    "review.failure.quota_exhausted": "查询额度不足，请检查来源设置",
+    "review.failure.source_failure": "查询失败，请检查来源记录",
+    "sample.heading": "示例报告",
+    "sample.local": "离线预览",
+    "sample.total": "已核查 7 条引用，发现 1 组重复",
+    "sample.retracted": "论文已撤稿",
+    "sample.doi": "DOI 未命中",
+    "sample.author": "作者不一致",
+    "triage.unreviewed": "仅看未确认",
+    "triage.allReviewed": "已确认全部引用。",
+    "input.tooLarge": "PDF 或 ZIP 文件不能超过 50 MiB。",
+    "compare.add": "新增",
+    "compare.remove": "已移除",
+    "compare.same": "各条目的复核等级均未变化。",
+    "tasks.batch": "批量核查",
+    "tasks.history": "历史任务",
+    "tasks.search": "搜索文件名",
+    "tasks.all": "全部任务",
+    "tasks.active": "进行中",
+    "tasks.refresh": "刷新",
+    "tasks.choose": "选择文件",
+    "tasks.start": "开始批量核查",
+    "tasks.stop": "停止队列",
+    "tasks.hint": "按顺序核查 ZIP、BibTeX、PDF 或文本文件。需人工确认提取结果的文件会单独列出。可以收起窗口，请保持浏览器标签页打开。",
+    "tasks.empty": "没有符合条件的任务",
+    "tasks.wait": "正在加载任务…",
+    "tasks.done": "已处理 {n} / {total} 篇",
+    "tasks.summary": "完成 {ok} · 待核对 {review} · 失败或停止 {failed}",
+    "tasks.again": "重新核查此批",
+    "tasks.selected": "已选 {n} 篇",
+    "tasks.open": "查看",
+    "tasks.delete": "删除",
+    "tasks.confirm": "删除「{file}」的核查记录？此操作无法撤销，原论文文件会保留。",
+    "tasks.review": "单篇核对",
+    "tasks.pending": "等待中",
+    "tasks.previewing": "正在提取",
+    "tasks.skipped": "需核对提取",
+    "tasks.noEntries": "未提取到参考文献",
+    "tasks.deleted": "已删除",
+    "pdf.source": "PDF 原文",
+    "pdf.view": "查看原文",
+    "pdf.page": "第 {n} 页",
+    "pdf.close": "收起原文",
+    "pdf.match": "已高亮原文",
+    "pdf.miss": "未能唯一匹配，请对照摘录核对。",
+    "pdf.loading": "正在渲染…",
+    "pdf.excerpt": "当前会话没有原始 PDF，仅展示提取片段。",
+    "pdf.error": "无法显示此页，请对照提取片段。",
+    "pdf.prev": "上一页",
+    "pdf.next": "下一页",
     "page.title": "引筛 · CiteSieve — 学术引用核查与幻觉分诊",
     "step.1": "导入论文",
     "step.2": "核对提取",
@@ -51,17 +164,17 @@ const I18N = {
     "health.error": "来源异常",
     "nav.settings": "设置",
     "nav.guide": "说明",
-    "hero.title": "学术参考文献核查与幻觉风险分诊",
+    "hero.title": "投稿前，核对每一条参考文献",
     "hero.subtitle":
-      "零配置本地直连多源核验（Crossref · OpenAlex · arXiv · OpenReview · DBLP · S2 · GitHub），生成带证据链的风险分诊与格式无损 BibTeX 补丁。",
+      "对照学术数据库，找出撤稿、无效 DOI 和作者差异。逐条查看依据，导出报告或 BibTeX 补丁。",
     "hero.recommend": "推荐优先导入 Overleaf .zip 或 .bib",
     "recent.label": "最近核查",
     "input.tabFile": "上传文件",
     "input.tabPaste": "粘贴 BibTeX / 文本",
-    "input.dropTitle": "拖拽论文压缩包或书目文件到此处，或点击选择",
+    "input.dropTitle": "拖入论文或书目文件，或点击选择",
     "input.dropHint":
-      "优先推荐 Overleaf .zip（自动识别正文引用与 .bib/.bbl）或 .bib；也支持 .bbl、.tex、.pdf、.txt",
-    "arxiv.title": "在线论文直查（arXiv / OpenReview / PDF 链接）",
+      "推荐 Overleaf ZIP 或 BibTeX，支持 PDF、BBL、TeX 与 TXT",
+    "arxiv.title": "在线导入 · arXiv、OpenReview 或 PDF 链接",
     "arxiv.placeholder": "2612.13684 · openreview:abc123 · https://.../paper.pdf",
     "arxiv.fetch": "拉取并预览",
     "arxiv.fetching": "拉取中…",
@@ -113,11 +226,11 @@ const I18N = {
     "claim.verdict.LEXICAL_MATCH": "关键词吻合",
     "claim.verdict.LOW_OVERLAP": "重合度偏低",
     "claim.verdict.NUMERIC_MISMATCH_HINT": "数值差异提示",
-    "compare.summary": "较上一轮：高危 {h0}→{h1} · 中危 {m0}→{m1} · 已解决 {resolved} 条",
+    "compare.summary": "较上一轮：高优先级复核 {h0}→{h1} · 重点复核 {m0}→{m1} · 已解决 {resolved} 条",
     "settings.grobidUrl": "GROBID 服务地址（可选，高精度 PDF 解析）",
     "input.pasteLabel": "直接粘贴 BibTeX 条目或参考文献纯文本",
     "input.formatLabel": "格式",
-    "input.localNote": "所有核查在本机运行，不上传第三方中转服务器",
+    "input.localNote": "默认在本机解析文件，联网核查会向外部数据库发送题名、DOI 等查询信息。",
     "input.searchPlaceholder": "搜索标题、引用键、作者、DOI、arXiv 或年份...",
     "format.auto": "自动识别",
     "format.txt": "参考文献文本 (.txt)",
@@ -128,7 +241,7 @@ const I18N = {
     "action.clear": "清除",
     "action.extract": "提取并预览 →",
     "action.extracting": "提取中…",
-    "action.sample": "试用示例",
+    "action.sample": "载入示例文献",
     "action.backImport": "← 返回修改输入",
     "action.startAudit": "开始核查 →",
     "action.starting": "启动中…",
@@ -151,7 +264,41 @@ const I18N = {
     "preview.addRow": "+ 新增条目",
     "preview.mergePrev": "↑ 合并",
     "preview.deleteRow": "删除",
-    "preview.confirmExtraction": "我已对照原文核对 PDF/文本提取结果",
+    "preview.confirmExtraction": "我已对照原文核对提取结果",
+    "preview.all": "全部",
+    "preview.priority": "优先核对",
+    "preview.duplicate": "{n} 个引用键重复，已保留所有条目。请核对正文引用。",
+    "preview.unused": "已排除正文未引用的 {n} 条。",
+    "preview.checkOne": "已对照原文核对 {key}",
+    "preview.locators": "卷页检索",
+    "preview.partial": "作者省略",
+    "preview.partialHint": "原文用 et al. 省略了部分作者。请对照原文核对已列作者和卷页，匹配的候选仍需人工确认。",
+    "review.checkLinks": "对照原文链接，核对发布者、资源名称和引用版本。",
+    "review.nearTitle": "展开已排除的相似题名，核对署名和 DOI。",
+    "review.github_repository": "查看 GitHub 仓库的引用说明，核对维护者、发布标签或提交记录。",
+    "review.huggingface_model": "查看模型卡，核对发布者、模型修订版本和许可。",
+    "review.huggingface_dataset": "查看数据集卡，核对发布者、数据版本和许可。",
+    "review.nvd_cve": "对照 NVD 记录，核对 CVE 编号、受影响产品和版本。",
+    "review.noVersion": "原文未声明版本",
+    "review.revision": "链接版本 {value}",
+    "review.declaredVersion": "引用版本 {value}",
+    "review.submittedLinks": "原文声明链接（未核实）",
+    "review.manualOnly": "未提取到可检索的题名或标识符。请对照原文核实这条引用。",
+    "preview.locatorHint": "卷页检索适用于原文未列题名的引用。可直接开始核查，候选仍需人工确认。",
+    "preview.priorityHint": "请先检查作者、题名和年份是否分栏正确，尤其注意一条引用包含多篇文献的情况。",
+    "preview.progress": "提取已核对 {n} / {total}",
+    "preview.confirmPage": "我已对照原文核对本页 {n} 条标记项",
+    "preview.prev": "上一页",
+    "preview.next": "下一页",
+    "preview.edit": "编辑",
+    "preview.close": "收起",
+    "preview.checked": "已核对",
+    "preview.untitled": "按卷页查",
+    "preview.verifyRow": "确认提取",
+    "preview.page": "第 {p} / {n} 页",
+    "preview.auditAll": "核查全部 {n} 条 →",
+    "preview.original": "对照原文",
+    "preview.check": "待核对",
     "preview.emptyWarning": "请至少保留 1 条参考文献后再开始核查。",
     "col.key": "引用键",
     "col.title": "标题",
@@ -188,12 +335,12 @@ const I18N = {
     "retraction.true": "已撤稿",
     "field.empty": "未提供",
     "triage.disclaimer":
-      "说明：仅核对外部书目数据库元数据，不判定正文论断支持关系；风险分级用于排序人工复核优先级，不构成学术不端认定。",
+      "分级仅提示书目复核顺序，不能判定学术不端或正文论断是否成立。",
     "triage.empty": "当前筛选条件下暂无匹配条目。",
     "triage.ackProgress": "已人工确认 {checked} / {total}",
     "triage.retracted": "已撤稿",
     "triage.reviewed": "已人工确认",
-    "triage.matchScore": "匹配度 {score}",
+    "triage.matchScore": "题名相似度 {score}",
     "triage.rawTrace": "原始查询轨迹与证据 ID",
     "triage.evidenceId": "证据 ID",
     "triage.releases": "发布/出版日期记录",
@@ -203,14 +350,14 @@ const I18N = {
     "diff.submitted": "论文提交",
     "diff.source": "数据库来源",
     "diff.state": "状态",
-    "risk.high": "疑似捏造",
-    "risk.medium": "疑似拼接/篡改",
+    "risk.high": "高优先级复核",
+    "risk.medium": "重点复核",
     "risk.low": "书目瑕疵",
     "risk.unknown": "无法判断",
     "risk.none": "未见异常",
-    "risk.sub.high": "优先核查 · 标识符无效/多源未命中/撤稿",
-    "risk.sub.medium": "作者或核心信息可疑错配",
-    "risk.sub.low": "文献存在 · 字段细节有偏差",
+    "risk.sub.high": "撤稿、标识符无效或题名冲突",
+    "risk.sub.medium": "作者或其他核心字段不一致",
+    "risk.sub.low": "已有来源记录 · 细节待核对",
     "risk.sub.unknown": "来源受限 / 非论文资源 / 提取粘连",
     "risk.sub.none": "已核对字段与权威来源一致",
     "status.ALL": "全部状态",
@@ -227,6 +374,18 @@ const I18N = {
     "job.queued": "排队中",
     "job.running": "核查中 ({checked}/{total})",
     "job.completed": "核查完成",
+    "demo.open": "查看完整示例 →",
+    "demo.note": "离线示例 · 可展开查看核查依据",
+    "demo.back": "核查我的论文",
+    "demo.status": "只读示例",
+    "job.wait": "正在查询文献来源，完成后可导出报告。",
+    "job.follow": "正在补查未解决的条目，完成后可导出报告。",
+    "job.partial": "核查未完成，当前结果仅供参考，无法导出正式报告。",
+    "job.coverage": "已处理 {checked} / {total} 条",
+    "job.failures": "{count} 条引用有来源请求失败",
+    "job.otherFailures": "部分来源请求失败",
+    "job.retry": "重试受限条目",
+    "job.details": "查看详情",
     "job.cancelled": "已停止",
     "job.failed": "核查出错",
     "check.matched": "一致",
@@ -299,13 +458,13 @@ const I18N = {
     "guide.title": "CiteSieve 快速使用说明",
     "guide.s1Title": "1. 导入论文或书目",
     "guide.s1Body":
-      "优先上传 Overleaf 导出的 .zip 或原始 .bib，可准确保留引用键并识别正文实际引用；也支持 .pdf 与纯文本，或点击“试用示例”直接体验。",
+      "优先上传 Overleaf 导出的 .zip 或原始 .bib，可准确保留引用键并识别正文实际引用；也支持 .pdf 与纯文本，或点击“载入示例文献”直接体验。",
     "guide.s2Title": "2. 核对提取结果",
     "guide.s2Body":
       "对于 PDF/文本提取，可在预览表中增删条目或将断行“合并到上一行”；空必填项会以淡琥珀边框标出。",
     "guide.s3Title": "3. 按幻觉风险分诊与导出补丁",
     "guide.s3Body":
-      "结果默认按“疑似捏造 → 疑似拼接 → 无法判断 → 书目瑕疵 → 未见异常”排序。勾选“已人工确认”追踪复核进度，最后导出单文件 HTML/Markdown 报告或格式无损的 .bib / .patch 补丁。",
+      "结果默认按“高优先级复核 → 重点复核 → 无法判断 → 书目瑕疵 → 未见异常”排序。勾选“已人工确认”追踪复核进度，最后导出单文件 HTML/Markdown 报告或格式无损的 .bib / .patch 补丁。",
     "footer.note": "零外部 CDN · 本地直连核验 · MIT License",
     "toast.settingsSaved": "设置已更新（密钥仅保留在当前页面内存）",
     "toast.copied": "已复制到剪贴板",
@@ -313,11 +472,121 @@ const I18N = {
     "toast.cancelled": "已发送停止请求",
     "toast.followupStarted": "已启动未完成条目的二轮补查",
     "toast.exported": "导出完成",
-    "err.noInput": "请先选择文件或粘贴参考文献文本，或点击“试用示例”。",
+    "err.noInput": "请先选择文件或粘贴参考文献文本，或点击“载入示例文献”。",
     "err.connect": "无法连接本地 CiteSieve 服务，请确认服务已启动后重试。",
     "err.noJob": "尚未生成核查任务，请先运行一次核查。",
   },
   en: {
+    "review.queue": "Pending review",
+    "review.scope": "Choose review scope",
+    "review.all": "All",
+    "review.priority": "Priority",
+    "review.unresolved": "Unresolved",
+    "review.minor": "Minor",
+    "review.groupDone": "Group complete. Other groups still have {n} to review.",
+    "review.start": "Review {n} items",
+    "review.done": "All flagged references have been reviewed.",
+    "review.list": "← Back to list",
+    "review.position": "Review {i} of {n}",
+    "review.prev": "Previous",
+    "review.next": "Next",
+    "review.confirm": "Confirm & continue",
+    "review.last": "Confirm review",
+    "review.saving": "Saving…",
+    "review.reset": "Evidence changed for {n} references. Please review them again.",
+    "review.retraction": "Read the retraction notice and decide whether to replace this citation.",
+    "review.identifier": "Check the identifier and cited version on the publisher’s page.",
+    "review.title": "Compare the titles and check that the identifier leads to the intended paper.",
+    "review.author": "Check the names and order against the original author list.",
+    "review.ambiguous": "Several records tied. Check the identifiers and publication versions against the original citation.",
+    "review.ties": "Tied candidates",
+    "review.matches": "Matching records",
+    "review.matchesWhy": "Title, author order, year and conference agree",
+    "review.via": "DBLP via OpenReview",
+    "review.candidate": "A similar title has conflicting dates and authors. Check the DOI or original link.",
+    "review.extraction": "Check the extracted title and identifiers against the original reference.",
+    "review.retry": "Some lookups failed. Check the original source or retry when available.",
+    "review.locator": "Open the candidate DOI and check the title and authors against the paper.",
+    "locator.source": "Crossref candidate",
+    "locator.candidate": "Volume, page, authors and year agree. Confirm the missing title.",
+    "locator.conflict": "Check the highlighted differences against the submitted citation.",
+    "locator.ambiguous": "Several candidates were found. Check the original paper.",
+    "locator.empty": "No sufficiently close journal and page record was found.",
+    "locator.failed": "Bibliographic lookup did not complete.",
+    "locator.pending": "Needs review",
+    "locator.page": "First page or article number",
+    "locator.optional": "Optional for journal and page lookup",
+    "locator.retained": "Lookup failed. Showing previous candidates.",
+    "locator.retracted": "Possible retraction. Check the publisher’s notice.",
+    "review.manual": "Check for a DOI, publisher link or another primary source.",
+    "review.version": "Confirm the cited version, then check its year and publication venue.",
+    "review.fields": "Compare the flagged fields with the source.",
+    "review.source": "Compared with {source}",
+    "review.noSource": "No matching source record yet",
+    "review.doiMiss": "Neither Crossref nor DataCite returned this DOI",
+    "review.affected": "Some lookups failed · {names}",
+    "review.candidates": "Similar titles excluded from the match",
+    "review.issues": "More verification details",
+    "review.biblio": "Some bibliographic fields differ from the source.",
+    "review.incomplete": "More evidence is needed. Check the original source.",
+    "review.unverified": "{n} still unverified",
+    "review.affectedCount": "{n} affected",
+    "review.recovered": "Other evidence available or check resolved",
+    "review.retryKeys": "Retry {n}",
+    "review.failure.rate_limited": "Rate limited. Retry later.",
+    "review.failure.transient_access": "Temporarily unavailable. Retry later.",
+    "review.failure.document_limit": "Document too large. Check the original file.",
+    "review.failure.access_denied": "Access restricted. Try another source.",
+    "review.failure.quota_exhausted": "Quota reached. Check the source settings.",
+    "review.failure.source_failure": "Lookup failed. Check the source log.",
+    "sample.heading": "Sample report",
+    "sample.local": "Offline preview",
+    "sample.total": "7 references checked · 1 duplicate group",
+    "sample.retracted": "Retracted paper",
+    "sample.doi": "DOI not found",
+    "sample.author": "Author mismatch",
+    "triage.unreviewed": "Unreviewed only",
+    "triage.allReviewed": "All references reviewed.",
+    "input.tooLarge": "PDF or ZIP files cannot exceed 50 MiB.",
+    "compare.add": "Added",
+    "compare.remove": "Removed",
+    "compare.same": "All references kept the same review level.",
+    "tasks.batch": "Batch audit",
+    "tasks.history": "History",
+    "tasks.search": "Search filenames",
+    "tasks.all": "All jobs",
+    "tasks.active": "In progress",
+    "tasks.refresh": "Refresh",
+    "tasks.choose": "Select files",
+    "tasks.start": "Start batch",
+    "tasks.stop": "Stop batch",
+    "tasks.hint": "Select ZIP, BibTeX, PDF or text files. Papers are checked in order. Items needing manual review are set aside. Keep this browser tab open until the queue finishes.",
+    "tasks.empty": "No matching jobs",
+    "tasks.wait": "Loading jobs…",
+    "tasks.done": "Processed {n} / {total}",
+    "tasks.summary": "{ok} completed · {review} need review · {failed} failed or stopped",
+    "tasks.again": "Run batch again",
+    "tasks.selected": "{n} selected",
+    "tasks.open": "Open",
+    "tasks.delete": "Delete",
+    "tasks.confirm": "Delete the audit record for “{file}”? This cannot be undone. The original file will be kept.",
+    "tasks.review": "Review separately",
+    "tasks.pending": "Waiting",
+    "tasks.previewing": "Extracting",
+    "tasks.skipped": "Review extraction",
+    "tasks.noEntries": "No references extracted",
+    "tasks.deleted": "Deleted",
+    "pdf.source": "PDF source",
+    "pdf.view": "Show source",
+    "pdf.page": "Page {n}",
+    "pdf.close": "Hide source",
+    "pdf.match": "Match highlighted",
+    "pdf.miss": "No unique match. Compare with the excerpt.",
+    "pdf.loading": "Rendering…",
+    "pdf.excerpt": "Original PDF unavailable in this session. Showing extracted text.",
+    "pdf.error": "Page unavailable. Check the excerpt.",
+    "pdf.prev": "Previous",
+    "pdf.next": "Next",
     "page.title": "CiteSieve — Citation Audit & Hallucination Triage",
     "step.1": "Import",
     "step.2": "Review",
@@ -329,16 +598,16 @@ const I18N = {
     "health.error": "Source Alert",
     "nav.settings": "Settings",
     "nav.guide": "Guide",
-    "hero.title": "Academic Citation Audit & Hallucination Triage",
+    "hero.title": "Check your references before submission",
     "hero.subtitle":
-      "Zero-config local multi-source verification (Crossref · OpenAlex · arXiv · OpenReview · DBLP · S2 · GitHub) with evidence-linked triage and format-preserving BibTeX patches.",
+      "Spot retractions, invalid DOIs and author mismatches. Inspect the evidence and export a report or BibTeX patch.",
     "hero.recommend": "Overleaf .zip or .bib recommended first",
     "recent.label": "Recent Audits",
     "input.tabFile": "Upload File",
     "input.tabPaste": "Paste BibTeX / Text",
-    "input.dropTitle": "Drop a LaTeX archive or bibliography file here, or click to browse",
+    "input.dropTitle": "Drop a paper or bibliography here, or click to browse",
     "input.dropHint":
-      "Overleaf .zip (auto-detects cited keys & .bib/.bbl) or .bib recommended; .bbl, .tex, .pdf, and .txt also supported",
+      "Overleaf ZIP and BibTeX recommended. Also accepts PDF, BBL, TeX and TXT.",
     "arxiv.title": "Fetch by arXiv / OpenReview / PDF URL",
     "arxiv.placeholder": "2612.13684 · openreview:abc123 · https://.../paper.pdf",
     "arxiv.fetch": "Fetch & Preview",
@@ -391,11 +660,11 @@ const I18N = {
     "claim.verdict.LEXICAL_MATCH": "Lexical Match",
     "claim.verdict.LOW_OVERLAP": "Low Overlap",
     "claim.verdict.NUMERIC_MISMATCH_HINT": "Numeric Mismatch Hint",
-    "compare.summary": "vs. previous: High {h0}→{h1} · Medium {m0}→{m1} · {resolved} resolved",
+    "compare.summary": "vs. previous: High priority {h0}→{h1} · Needs review {m0}→{m1} · {resolved} resolved",
     "settings.grobidUrl": "GROBID Server URL (Optional, High-Accuracy PDF Parsing)",
     "input.pasteLabel": "Paste BibTeX entries or plain-text references",
     "input.formatLabel": "Format",
-    "input.localNote": "Runs locally in Python — no third-party relay server required",
+    "input.localNote": "Files are parsed locally by default. Online checks send queries such as titles and DOIs to external registries.",
     "input.searchPlaceholder": "Search title, key, authors, DOI, arXiv, or year...",
     "format.auto": "Auto-detect",
     "format.txt": "Plain text references (.txt)",
@@ -406,7 +675,7 @@ const I18N = {
     "action.clear": "Clear",
     "action.extract": "Extract & Preview →",
     "action.extracting": "Extracting…",
-    "action.sample": "Try Sample",
+    "action.sample": "Load sample entries",
     "action.backImport": "← Change Input",
     "action.startAudit": "Start Audit →",
     "action.starting": "Starting…",
@@ -429,7 +698,41 @@ const I18N = {
     "preview.addRow": "+ Add Row",
     "preview.mergePrev": "↑ Merge",
     "preview.deleteRow": "Delete",
-    "preview.confirmExtraction": "I have reviewed PDF/text extraction against the source document",
+    "preview.confirmExtraction": "I checked the extraction against the original document",
+    "preview.all": "All",
+    "preview.priority": "Check first",
+    "preview.duplicate": "Repeated keys ({n}). All records retained. Check citations in the text.",
+    "preview.unused": "Uncited entries excluded from this list ({n}).",
+    "preview.checkOne": "Checked {key} against the original",
+    "preview.locators": "Journal lookup",
+    "preview.partial": "Partial authors",
+    "preview.partialHint": "The citation uses et al. Check the listed authors, volume and pages. Confirm candidates manually.",
+    "review.checkLinks": "Check the publisher, resource name and cited version using the submitted links.",
+    "review.nearTitle": "Compare the authors and DOI of the excluded title below.",
+    "review.github_repository": "Check the GitHub citation file, maintainers, release tag or commit.",
+    "review.huggingface_model": "Check the model card for its publisher, revision and license.",
+    "review.huggingface_dataset": "Check the dataset card for its publisher, revision and license.",
+    "review.nvd_cve": "Compare the CVE ID, affected product and versions with the NVD record.",
+    "review.noVersion": "No version specified",
+    "review.revision": "Revision in link {value}",
+    "review.declaredVersion": "Cited version {value}",
+    "review.submittedLinks": "Links supplied in the citation (unverified)",
+    "review.manualOnly": "No searchable title or identifier was extracted. Check the original citation manually.",
+    "preview.locatorHint": "For citations without titles, search by journal, volume, page and author. Confirm any candidates manually.",
+    "preview.priorityHint": "Check the author, title and year fields, especially where a single entry cites multiple papers.",
+    "preview.progress": "Extraction checked {n} / {total}",
+    "preview.confirmPage": "I checked the {n} flagged entries on this page",
+    "preview.prev": "Previous",
+    "preview.next": "Next",
+    "preview.edit": "Edit",
+    "preview.close": "Collapse",
+    "preview.checked": "Checked",
+    "preview.untitled": "Journal lookup",
+    "preview.verifyRow": "Confirm fields",
+    "preview.page": "Page {p} of {n}",
+    "preview.auditAll": "Check all {n} →",
+    "preview.original": "Original citation",
+    "preview.check": "Check extraction",
     "preview.emptyWarning": "Please keep at least 1 reference entry before starting an audit.",
     "col.key": "Cite Key",
     "col.title": "Title",
@@ -471,7 +774,7 @@ const I18N = {
     "triage.ackProgress": "Reviewed {checked} / {total}",
     "triage.retracted": "RETRACTED",
     "triage.reviewed": "Reviewed",
-    "triage.matchScore": "Match {score}",
+    "triage.matchScore": "Title similarity {score}",
     "triage.rawTrace": "Raw Query Trace & Evidence ID",
     "triage.evidenceId": "Evidence ID",
     "triage.releases": "Release / Publication Dates",
@@ -481,14 +784,14 @@ const I18N = {
     "diff.submitted": "Submitted",
     "diff.source": "Source",
     "diff.state": "State",
-    "risk.high": "Suspected Fabrication",
-    "risk.medium": "Suspected Chimera",
-    "risk.low": "Bib Defect",
-    "risk.unknown": "Unknown",
-    "risk.none": "Clean",
-    "risk.sub.high": "Review first · Invalid ID / unfound / retracted",
+    "risk.high": "High priority",
+    "risk.medium": "Needs review",
+    "risk.low": "Minor issues",
+    "risk.unknown": "Inconclusive",
+    "risk.none": "No issues found",
+    "risk.sub.high": "Retraction, invalid ID or title conflict",
     "risk.sub.medium": "Suspicious author or metadata mismatch",
-    "risk.sub.low": "Work exists · Minor bibliographic drift",
+    "risk.sub.low": "Source found · Check details",
     "risk.sub.unknown": "Source error / non-paper / PDF artifact",
     "risk.sub.none": "Checked fields match authoritative sources",
     "status.ALL": "All Statuses",
@@ -505,6 +808,18 @@ const I18N = {
     "job.queued": "Queued",
     "job.running": "Auditing ({checked}/{total})",
     "job.completed": "Completed",
+    "demo.open": "View full sample →",
+    "demo.note": "Offline sample · Evidence recorded in Chinese",
+    "demo.back": "Check my paper",
+    "demo.status": "Read-only sample",
+    "job.wait": "Looking up references. Export will be available when the audit finishes.",
+    "job.follow": "Checking unresolved references again. Export will be available when finished.",
+    "job.partial": "Audit incomplete. These partial results cannot be exported.",
+    "job.coverage": "Processed {checked} / {total}",
+    "job.failures": "Source requests failed for {count} references",
+    "job.otherFailures": "Some source requests failed",
+    "job.retry": "Retry affected references",
+    "job.details": "See details",
     "job.cancelled": "Cancelled",
     "job.failed": "Failed",
     "check.matched": "Matched",
@@ -578,13 +893,13 @@ const I18N = {
     "guide.title": "CiteSieve Quick Guide",
     "guide.s1Title": "1. Import Paper or Bibliography",
     "guide.s1Body":
-      "Upload an Overleaf .zip or raw .bib for exact keys and cited-only coverage, or import .pdf / plain text, or click Try Sample.",
+      "Upload an Overleaf .zip or raw .bib for exact keys and cited-only coverage, or import .pdf / plain text, or click Load sample entries.",
     "guide.s2Title": "2. Review Extracted Entries",
     "guide.s2Body":
       "Add, delete, or merge broken PDF rows in the preview table. Missing required fields are highlighted in soft amber.",
     "guide.s3Title": "3. Triage by Hallucination Risk & Export Patches",
     "guide.s3Body":
-      "Entries sort by Suspected Fabrication → Chimera → Unknown → Bib Defect → Clean. Track manual sign-off and export self-contained HTML/MD reports or format-preserving .bib / .patch files.",
+      "Entries sort by High priority → Needs review → Inconclusive → Minor issues → No issues found. Track manual sign-off and export self-contained HTML/MD reports or format-preserving .bib / .patch files.",
     "footer.note": "Zero external CDN · Local Direct Audit · MIT License",
     "toast.settingsSaved": "Settings saved (keys stay in current page memory only)",
     "toast.copied": "Copied to clipboard",
@@ -592,7 +907,7 @@ const I18N = {
     "toast.cancelled": "Cancellation requested",
     "toast.followupStarted": "Follow-up verification started for incomplete entries",
     "toast.exported": "Export downloaded",
-    "err.noInput": "Select a file, paste references, or click Try Sample first.",
+    "err.noInput": "Select a file, paste references, or click Load sample entries first.",
     "err.connect": "Unable to reach local CiteSieve server. Check that it is running and retry.",
     "err.noJob": "No active audit job yet. Run an audit first.",
   },
@@ -631,8 +946,17 @@ function normalizeSourceFailures(raw) {
   return [];
 }
 
+function affectedKeys(report, { retryable = false } = {}) {
+  const known = new Set((report?.references || []).map((ref) => ref.key));
+  return [...new Set(normalizeSourceFailures(report?.source_failures)
+    .filter((failure) => failure && failure.unresolved !== false && known.has(failure.key) &&
+      (!retryable || failure.potentially_retryable !== false))
+    .map((failure) => failure.key))];
+}
+
 function isRetractedReference(ref) {
-  return Boolean(ref && (ref.retracted === true || ref.api_data?.retracted === true));
+  return Boolean(ref && (ref.retracted === true || ref.api_data?.retracted === true ||
+    ref.issue_details?.some((issue) => issue?.code === "RETRACTED")));
 }
 
 function normalizeRiskLevel(ref) {
@@ -740,8 +1064,12 @@ function extractSearchHaystack(ref) {
     checks.year?.input_value,
     checks.year?.source_value,
   ];
-  const titleParts = [ref.bib_title, orig.title, api.title];
-  return [ref.key, ...titleParts, ...authors, ...doiParts, ...arxivParts, ...yearParts]
+  const titleParts = [ref.bib_title, orig.title, api.title, locatorLabel(ref),
+    ...(ref.locator_lookup?.records || []).flatMap((r) => [r.title, r.doi, r.first_page])];
+  const leads = reviewTools.submittedLinks(ref).flatMap(({ url, resource }) =>
+    [url, resource?.identifier, resource?.revision, resource?.declared_version]);
+  const candidates = reviewTools.rejectedCandidates(ref).flatMap(r => [r.title, r.year, r.doi, r.authors]);
+  return [ref.key, orig.url, ref.raw_reference, ...leads, ...candidates, ...titleParts, ...authors, ...doiParts, ...arxivParts, ...yearParts]
     .filter((part) => part !== null && part !== undefined && String(part).trim() !== "")
     .map((part) => String(part).toLowerCase())
     .join(" ");
@@ -853,6 +1181,42 @@ function formatCheckValue(field, value, lang = "zh") {
     }
   }
   return formatFieldValue(value, lang);
+}
+
+// Highlight changed text only. Verification and risk decisions remain server-side.
+function fieldDifference(row) {
+  const values = [row.inputValue, row.sourceValue];
+  const unchanged = values.map((value) => [value, "", ""]);
+  if (!["mismatch", "needs_review"].includes(row.state)
+      || !["authors", "title", "doi", "year"].includes(row.field)) return unchanged;
+  // Keep the original whitespace and punctuation when slicing. Han characters
+  // are separate tokens, so a single changed negation remains visible.
+  const tokens = values.map((value) => Array.from(value.matchAll(
+    /\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{M}\p{N}])+|\S/gu
+  )));
+  const [a, b] = tokens;
+  if (!a.length || !b.length) return unchanged;
+  const equal = (x, y) => x[0].toLowerCase() === y[0].toLowerCase();
+  let start = 0;
+  let end = 0;
+  const limit = Math.min(a.length, b.length);
+  while (start < limit && equal(a[start], b[start])) start++;
+  while (end < limit - start && equal(a[a.length-1-end], b[b.length-1-end])) end++;
+  if (!start && !end) return unchanged;
+  return tokens.map((list, i) => {
+    if (start + end === list.length) return unchanged[i];
+    let left = start;
+    let right = list.length - 1 - end;
+    if (row.field === "authors") {
+      const separator = /^(?:and|、|,|，|&|;|；)$/i;
+      while (left < right && separator.test(list[left][0])) left++;
+      while (right > left && separator.test(list[right][0])) right--;
+    }
+    const first = list[left].index;
+    const last = list[right];
+    const until = last.index + last[0].length;
+    return [values[i].slice(0, first), values[i].slice(first, until), values[i].slice(until)];
+  });
 }
 
 function buildFieldDiffRows(ref, lang = "zh") {
@@ -974,7 +1338,8 @@ function buildFieldDiffRows(ref, lang = "zh") {
     rows.push({
       field: key,
       label: fieldLabel(key, lang),
-      inputValue: formatCheckValue(key, check.input_value, lang),
+      inputValue: key === "retraction" && check.input_value === false && !Object.hasOwn(orig, "retracted")
+        ? emptyMarker : formatCheckValue(key, check.input_value, lang),
       sourceValue: formatCheckValue(key, check.source_value, lang),
       state,
       stateLabel: getText(`check.${state}`, lang),
@@ -1055,6 +1420,7 @@ function safeHttpUrl(raw) {
   if (!trimmed) return "";
   try {
     const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return "";
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
       return parsed.toString();
     }
@@ -1064,8 +1430,15 @@ function safeHttpUrl(raw) {
   return "";
 }
 
+function locatorLabel(ref) {
+  if (!ref?.locator_lookup) return "";
+  const fields = ref.resolved_fields || ref.original_fields || {};
+  return [[fields.journal, fields.volume].filter(Boolean).join(" "), fields.pages,
+    fields.year].filter(Boolean).join(" · ");
+}
+
 function buildScholarUrl(ref) {
-  const title = String(ref?.bib_title || ref?.original_fields?.title || ref?.api_data?.title || "").trim();
+  const title = String(ref?.bib_title || ref?.original_fields?.title || ref?.api_data?.title || locatorLabel(ref)).trim();
   const authorsRaw = String(ref?.bib_authors || ref?.original_fields?.author || "").trim();
   const firstAuthor = authorsRaw
     .split(/\s+and\s+|,|;/i)
@@ -1096,6 +1469,28 @@ function computeStepStates({ currentStep = 1, hasPreview = false, hasJob = false
   };
 }
 
+const PREVIEW_PAGE_SIZE = 25;
+
+function previewGroup(entry) {
+  if (!entry._extraction_review) return "other";
+  if (entry._authors_truncated === true) return "partial";
+  return entry._locator_ready === true ? "locators" : "flagged";
+}
+
+function previewWindow(entries, group, page) {
+  const groups = { all: [], flagged: [], partial: [], locators: [] };
+  entries.forEach((entry, idx) => {
+    groups.all.push(idx);
+    groups[previewGroup(entry)]?.push(idx);
+  });
+  if (!groups[group]?.length) group = "all";
+  const indices = groups[group];
+  const pages = Math.max(1, Math.ceil(indices.length / PREVIEW_PAGE_SIZE));
+  page = Math.max(0, Math.min(page, pages - 1));
+  const start = page * PREVIEW_PAGE_SIZE;
+  return { groups, group, page, pages, indices: indices.slice(start, start + PREVIEW_PAGE_SIZE) };
+}
+
 function mergePreviewRows(entries, index) {
   if (!Array.isArray(entries) || index <= 0 || index >= entries.length) {
     return Array.isArray(entries) ? entries.map((e) => ({ ...e })) : [];
@@ -1112,6 +1507,7 @@ function mergePreviewRows(entries, index) {
     return `${sa}${sep}${sb}`;
   };
 
+  delete prev._locator_ready;
   prev.title = concatField(prev.title, curr.title, " ");
   prev.author = concatField(prev.author, curr.author, " and ");
   if (!String(prev.year || "").trim() && String(curr.year || "").trim()) prev.year = curr.year;
@@ -1119,6 +1515,14 @@ function mergePreviewRows(entries, index) {
   if (!String(prev.eprint || "").trim() && String(curr.eprint || "").trim()) prev.eprint = curr.eprint;
   if (!String(prev.url || "").trim() && String(curr.url || "").trim()) prev.url = curr.url;
 
+  if (curr._raw_reference) prev._raw_reference = concatField(prev._raw_reference, curr._raw_reference, "\n");
+  if (curr._extraction_review) prev._extraction_review = true;
+  if (prev._declared_fields) {
+    prev._declared_fields = { ...prev._declared_fields };
+    for (const field of ["title", "author", "year", "doi", "eprint", "url"]) {
+      if (prev[field] !== entries[index - 1][field]) prev._declared_fields[field] = prev[field];
+    }
+  }
   next.splice(index, 1);
   return next;
 }
@@ -1132,6 +1536,8 @@ function formatBibtexEntry(ref) {
     author: orig.author || ref?.bib_authors || "",
     year: orig.year || ref?.bib_year || "",
     journal: orig.journal || "",
+    volume: orig.volume || "",
+    pages: orig.pages || "",
     booktitle: orig.booktitle || "",
     doi: orig.doi || ref?.bib_doi || "",
     eprint: orig.eprint || "",
@@ -1151,7 +1557,7 @@ function formatBibtexEntry(ref) {
 function isReferenceAcknowledged(ref, acknowledgements = {}) {
   if (!ref || typeof ref !== "object") return false;
   const ackMap = acknowledgements && typeof acknowledgements === "object" ? acknowledgements : {};
-  const entry = ackMap[ref.key];
+  const entry = Object.hasOwn(ackMap, ref.key) ? ackMap[ref.key] : undefined;
   if (entry !== undefined && entry !== null) {
     if (typeof entry === "object") return Boolean(entry.acknowledged);
     return Boolean(entry);
@@ -1470,7 +1876,6 @@ function initWorkbench() {
 
   const state = {
     token: "",
-    version: "0.2.0",
     lang: loadSavedLang(),
     currentStep: 1,
     inputMode: "file",
@@ -1485,12 +1890,19 @@ function initWorkbench() {
     rawBib: null,
     texFiles: [],
     selectedMain: "",
-    extractionReviewRequired: false,
-    extractionConfirmed: false,
+    checkedEntries: new WeakSet(),
+    editedEntries: new WeakSet(),
+    previewGroup: "all",
+    previewPage: 0,
+    previewIndices: [],
     recentJobs: [],
     jobId: null,
     job: null,
     acknowledgements: {},
+    savingAcks: new Set(),
+    reviewKey: null,
+    reviewScope: "all",
+    jobGeneration: 0,
     riskFilter: "all",
     statusFilter: "ALL",
     searchQuery: "",
@@ -1652,6 +2064,11 @@ function initWorkbench() {
   async function apiJson(path, { method = "GET", body = null } = {}) {
     const hasBody = body !== null && body !== undefined;
     const needsToken = method !== "GET" || path.startsWith("/api/jobs");
+    // A fast click after reload can precede the bootstrap response.
+    if (needsToken && !state.token) {
+      await bootstrapReady;
+      if (!state.token) throw new Error(t("err.connect"));
+    }
     const headers = buildRequestHeaders(needsToken ? state.token : "", { json: hasBody });
     const response = await fetch(path, {
       method,
@@ -1718,6 +2135,8 @@ function initWorkbench() {
     if (state.preview) renderPreviewStep();
     if (state.job) renderTriageStep();
     renderRecentJobs();
+    $("history-search").placeholder = t("tasks.search");
+    pdfViewer.refresh();
     if (state.lastHealth) renderSourceHealthGrid(state.lastHealth);
   }
 
@@ -1786,23 +2205,19 @@ function initWorkbench() {
     return new Promise((resolve, reject) => {
       const lower = (file.name || "").toLowerCase();
       const isBinary = lower.endsWith(".zip") || lower.endsWith(".pdf");
+      if (isBinary && file.size > 50 * 1024 * 1024) {
+        reject(new Error(t("input.tooLarge")));
+        return;
+      }
       const reader = new FileReader();
       reader.onerror = () => reject(new Error("Failed to read file"));
       if (isBinary) {
-        reader.onload = () => {
-          const bytes = new Uint8Array(reader.result);
-          let binary = "";
-          const chunk = 0x8000;
-          for (let i = 0; i < bytes.length; i += chunk) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-          }
-          resolve({
-            filename: file.name,
-            content_base64: btoa(binary),
-            format: lower.endsWith(".zip") ? "zip" : "pdf",
-          });
-        };
-        reader.readAsArrayBuffer(file);
+        reader.onload = () => resolve({
+          filename: file.name,
+          content_base64: reader.result.slice(reader.result.indexOf(",") + 1),
+          format: lower.endsWith(".zip") ? "zip" : "pdf",
+        });
+        reader.readAsDataURL(file);
       } else {
         reader.onload = () => {
           const ext = lower.endsWith(".bib")
@@ -1832,7 +2247,9 @@ function initWorkbench() {
     }
   }
 
-  function applyPreviewResponse(data, overrideMainTex = "") {
+  function applyPreviewResponse(data, overrideMainTex = "", pdfFile = null) {
+    state.previewJobId = null;
+    state.previewPdf = pdfFile;
     state.preview = data;
     state.entries = Array.isArray(data.entries) ? data.entries.map((e) => ({ ...e })) : [];
     state.diagnostics = Array.isArray(data.diagnostics) ? data.diagnostics : [];
@@ -1842,8 +2259,13 @@ function initWorkbench() {
       data.citation_contexts && typeof data.citation_contexts === "object" ? data.citation_contexts : {};
     state.texFiles = Array.isArray(data.tex_files) ? data.tex_files : [];
     state.selectedMain = data.selected_main || "";
-    state.extractionReviewRequired = Boolean(data.extraction_review_required);
-    state.extractionConfirmed = !state.extractionReviewRequired;
+    state.previewGroup = "all";
+    state.previewPage = 0;
+    state.checkedEntries = new WeakSet();
+    state.editedEntries = new WeakSet();
+    if (data.extraction_review_required && !state.entries.some(e => e._extraction_review)) {
+      for (const entry of state.entries) entry._extraction_review = true;
+    }
 
     if (state.texFiles.length > 1) {
       populateMainTexSelect($("main-tex-select"), state.texFiles, state.selectedMain);
@@ -1907,13 +2329,20 @@ function initWorkbench() {
     }
     clearError();
     state.activeQuickFetch = null;
+    const file = state.inputMode === "file" ? state.file : null;
     let payload = null;
     if (state.inputMode === "file") {
       if (!state.file && !state.filePayload) {
         showError(t("err.noInput"), { showSettings: false });
         return;
       }
-      payload = state.filePayload || (await readFilePayload(state.file));
+      try {
+        payload = state.filePayload || (await readFilePayload(state.file));
+      } catch (err) {
+        showError(err.message, { showSettings: false });
+        return;
+      }
+      if (state.file !== file) return;
       state.filePayload = payload;
     } else {
       const text = $("paste-input").value.trim();
@@ -1952,7 +2381,8 @@ function initWorkbench() {
     btn.textContent = t("action.extracting");
     try {
       const data = await apiJson("/api/preview", { method: "POST", body: requestBody });
-      applyPreviewResponse(data, overrideMainTex);
+      if (file && state.file !== file) return;
+      applyPreviewResponse(data, overrideMainTex, payload.format === "pdf" ? file : null);
     } catch (err) {
       if (Array.isArray(err.payload?.tex_files) && err.payload.tex_files.length > 0) {
         state.texFiles = err.payload.tex_files;
@@ -1972,14 +2402,98 @@ function initWorkbench() {
   /* ---------- Step 2: Editable Preview Table ---------- */
 
   function syncExtractionConfirmation(checked) {
-    state.extractionConfirmed = Boolean(checked);
-    $("confirm-extraction-top").checked = state.extractionConfirmed;
-    $("confirm-extraction-bottom").checked = state.extractionConfirmed;
+    const flagged = state.entries.filter(entry => entry._extraction_review);
+    const visible = state.previewIndices.map(i => state.entries[i]).filter(entry => entry._extraction_review);
+    if (typeof checked === "boolean") {
+      for (const entry of visible) {
+        if (checked) state.checkedEntries.add(entry);
+        else state.checkedEntries.delete(entry);
+      }
+    }
+    const count = visible.filter(e => state.checkedEntries.has(e)).length;
+    for (const position of ["top", "bottom"]) {
+      const box = $("confirm-extraction-" + position);
+      box.parentElement.hidden = !visible.length;
+      box.checked = count > 0 && count === visible.length;
+      box.indeterminate = count > 0 && count < visible.length;
+      box.nextElementSibling.textContent = t("preview.confirmPage", { n: visible.length });
+    }
+    $("preview-progress").textContent = flagged.length ? t("preview.progress", {
+      n: flagged.filter(e => state.checkedEntries.has(e)).length, total: flagged.length,
+    }) : "";
+    for (const row of $("preview-tbody").rows) {
+      const entry = state.entries[row.dataset.rowIndex];
+      const checkbox = row.querySelector(".check-extraction");
+      if (checkbox) {
+        checkbox.checked = state.checkedEntries.has(entry);
+        checkbox.setAttribute("aria-label", t("preview.checkOne", { key: entry.ID }));
+      }
+      const badge = row.querySelector(".extract-flag");
+      if (!badge) continue;
+      const done = state.checkedEntries.has(entry);
+      badge.classList.toggle("is-checked", done);
+      badge.textContent = t(done ? "preview.checked" : state.previewGroup === "locators" ? "preview.verifyRow" :
+        previewGroup(entry) === "partial" ? "preview.partial" :
+        previewGroup(entry) === "locators" ? "preview.untitled" : "preview.check");
+    }
+  }
+
+  function extractionBadge(entry) {
+    return el("label", { className: "entry-confirm" }, [
+      el("input", {
+        type: "checkbox", className: "check-extraction",
+        onChange: (ev) => {
+          if (ev.target.checked) state.checkedEntries.add(entry);
+          else state.checkedEntries.delete(entry);
+          syncExtractionConfirmation();
+        },
+      }),
+      el("span", { className: "extract-flag" }),
+    ]);
+  }
+
+  function showPreviewPage(page, group = state.previewGroup) {
+    state.previewGroup = group;
+    state.previewPage = page;
+    renderPreviewStep();
+    const anchor = $("preview-scope").hidden ? $("step-2-heading") : $("preview-scope");
+    anchor.scrollIntoView({ block: "start" });
+  }
+
+  function renderPreviewNavigation(view) {
+    const { groups, group, page, pages } = view;
+    $("preview-scope").hidden = !groups.locators.length && !groups.partial.length &&
+      (!groups.flagged.length || groups.flagged.length === groups.all.length) && pages === 1;
+    for (const [key, label] of [["all", "all"], ["flagged", "priority"], ["partial", "partial"], ["locators", "locators"]]) {
+      const button = $("preview-" + key);
+      button.hidden = !groups[key].length || (key === "flagged" && groups[key].length === groups.all.length);
+      button.setAttribute("aria-pressed", String(key === group));
+      button.textContent = t("preview." + label) + " · " + groups[key].length;
+    }
+    const hint = $("preview-hint");
+    hint.hidden = group === "all" && !groups.locators.length;
+    hint.textContent = t(group === "partial" ? "preview.partialHint" : group === "flagged" ? "preview.priorityHint" : "preview.locatorHint");
+    for (const position of ["top", "bottom"]) {
+      const nav = $("preview-pages-" + position);
+      nav.hidden = pages === 1;
+      const button = (label, delta, disabled) => el("button", {
+        type: "button", className: "btn btn-secondary btn-xs", disabled,
+        textContent: t("preview." + label), onClick: () => showPreviewPage(page + delta),
+      });
+      nav.replaceChildren(button("prev", -1, page === 0),
+        el("span", { textContent: t("preview.page", { p: page + 1, n: pages }) }),
+        button("next", 1, page === pages - 1));
+      $("start-audit-" + position).textContent = auditButtonLabel();
+    }
   }
 
   function updateRequiredStyle(input) {
     const empty = !String(input.value || "").trim();
     input.classList.toggle("field-missing-required", empty);
+  }
+
+  function auditButtonLabel() {
+    return state.previewGroup !== "all" || state.entries.length > PREVIEW_PAGE_SIZE ? t("preview.auditAll", { n: state.entries.length }) : t("action.startAudit");
   }
 
   function renderPreviewStep() {
@@ -2006,45 +2520,67 @@ function initWorkbench() {
     }
 
     const diagBox = $("preview-diagnostics");
-    if (state.diagnostics.length) {
-      diagBox.replaceChildren(
-        el("strong", { textContent: t("details.diagnostics") }),
-        el(
-          "ul",
-          {},
-          state.diagnostics.map((d) =>
-            el("li", {
-              textContent: sanitizeDisplayText(typeof d === "string" ? d : d.message || d.code || ""),
-            })
-          )
-        )
-      );
-      diagBox.hidden = false;
-    } else {
-      diagBox.hidden = true;
+    const duplicates = state.diagnostics.filter(d => d.code === "DUPLICATE_BBL_KEY");
+    const other = state.diagnostics.filter(d => d.code !== "DUPLICATE_BBL_KEY");
+    diagBox.hidden = !state.diagnostics.length;
+    const expanded = diagBox.querySelector("details")?.open;
+    diagBox.replaceChildren();
+    if (duplicates.length) {
+      diagBox.append(el("details", { open: expanded }, [
+        el("summary", { textContent: t("preview.duplicate", { n: duplicates.length }) }),
+        el("ul", {}, duplicates.map(d => el("li", { textContent: sanitizeDisplayText(d.message) }))),
+      ]));
     }
-
-    $("confirm-extraction-top-wrap").hidden = !state.extractionReviewRequired;
-    $("confirm-extraction-bottom-wrap").hidden = !state.extractionReviewRequired;
-    syncExtractionConfirmation(state.extractionConfirmed);
+    if (other.length) {
+      if (!duplicates.length) diagBox.append(el("strong", { textContent: t("details.diagnostics") }));
+      diagBox.append(el("ul", {}, other.map(d => el("li", {
+        textContent: d.code === "UNUSED_ENTRIES" && d.count ? t("preview.unused", { n: d.count }) :
+          sanitizeDisplayText(typeof d === "string" ? d : d.message || d.code || ""),
+      }))));
+    }
 
     const tbody = $("preview-tbody");
     tbody.replaceChildren();
+    const view = previewWindow(state.entries, state.previewGroup, state.previewPage);
+    state.previewGroup = view.group;
+    state.previewPage = view.page;
+    state.previewIndices = view.indices;
+    renderPreviewNavigation(view);
+    const compact = view.group === "locators" || view.group === "partial";
+    $("preview-table").classList.toggle("compact-locators", compact);
 
-    state.entries.forEach((entry, idx) => {
+    for (const idx of view.indices) {
+      const entry = state.entries[idx];
+      const byPage = entry._locator_ready || (!entry.title && entry.journal && entry.volume && entry.pages);
       const makeFieldInput = (field, labelKey, required = false, placeholder = "") => {
         const val = entry[field] ?? "";
-        const input = el("input", {
-          type: "text",
+        const multiline = field === "author" || field === "title";
+        const input = el(multiline ? "textarea" : "input", {
+          ...(multiline ? { rows: 2 } : { type: "text", value: String(val) }),
           className: `preview-input${required && !String(val).trim() ? " field-missing-required" : ""}`,
-          value: String(val),
           placeholder,
           "aria-label": `${t(labelKey)} #${idx + 1}`,
           onInput: (ev) => {
             state.entries[idx][field] = ev.target.value;
+            state.editedEntries.add(entry);
+            const wasChecked = state.checkedEntries.delete(entry);
+            if (wasChecked || field === "ID") syncExtractionConfirmation();
+            if (entry._declared_fields) {
+              entry._declared_fields = { ...entry._declared_fields, [field]: ev.target.value };
+            }
             if (required) updateRequiredStyle(ev.target);
           },
         });
+        if (multiline) {
+          input.value = String(val);
+          const resize = () => {
+            input.style.height = "auto";
+            input.style.height = input.scrollHeight + 2 + "px";
+          };
+          input.addEventListener("focus", resize);
+          input.addEventListener("input", resize);
+          input.addEventListener("blur", () => input.style.removeProperty("height"));
+        }
         return el("div", { className: "cell-input-group" }, [
           el("label", { className: "field-micro-label", textContent: t(labelKey) }),
           input,
@@ -2055,9 +2591,10 @@ function initWorkbench() {
         type: "button",
         className: "btn btn-secondary btn-xs",
         textContent: t("preview.mergePrev"),
-        disabled: idx === 0,
+        disabled: !view.indices.includes(idx - 1),
         onClick: () => {
-          state.entries = mergePreviewRows(state.entries, idx);
+          const merged = mergePreviewRows(state.entries, idx)[idx - 1];
+          state.entries.splice(idx - 1, 2, merged);
           renderPreviewStep();
         },
       });
@@ -2073,10 +2610,24 @@ function initWorkbench() {
       });
 
       const tr = el("tr", { dataset: { rowIndex: idx } }, [
-        el("td", {}, [makeFieldInput("ID", "field.key", false, `ref_${idx + 1}`)]),
-        el("td", {}, [makeFieldInput("title", "field.title", true, t("field.title"))]),
+        el("td", {}, [
+          makeFieldInput("ID", "field.key", false, `ref_${idx + 1}`),
+          entry._extraction_review && !compact ? extractionBadge(entry) : null,
+        ]),
+        el("td", {}, [
+          makeFieldInput("title", "field.title", !byPage, t(byPage ? "locator.optional" : "field.title")),
+          byPage ? el("div", { className: "locator-inputs" }, [
+            makeFieldInput("journal", "field.journal"),
+            makeFieldInput("volume", "field.volume"),
+            makeFieldInput("pages", "locator.page"),
+          ]) : null,
+          entry._raw_reference ? el("details", { className: "extract-original", open: view.group === "flagged" }, [
+            el("summary", { textContent: t("preview.original") }),
+            el("p", { textContent: entry._raw_reference }),
+          ]) : null,
+        ]),
         el("td", {}, [makeFieldInput("author", "field.author", true, t("field.author"))]),
-        el("td", {}, [makeFieldInput("year", "field.year", true, "2024")]),
+        el("td", {}, [makeFieldInput("year", "field.year", true, t("field.year"))]),
         el("td", {}, [
           makeFieldInput("doi", "field.doi", false, "10.xxxx/..."),
           makeFieldInput("eprint", "field.arxiv", false, "2301.00001"),
@@ -2084,11 +2635,51 @@ function initWorkbench() {
         ]),
         el("td", {}, [el("div", { className: "row-action-stack" }, [mergeBtn, deleteBtn])]),
       ]);
+      if (compact) {
+        const toggle = el("button", {
+          type: "button", className: "btn btn-secondary btn-xs", "aria-expanded": "false",
+          textContent: t("preview.edit"),
+          onClick: () => {
+            tr.hidden = !tr.hidden;
+            toggle.setAttribute("aria-expanded", String(!tr.hidden));
+            toggle.textContent = t(tr.hidden ? "preview.edit" : "preview.close");
+            if (tr.hidden) {
+              key.textContent = entry.ID;
+              refresh();
+            }
+          },
+        });
+        const key = el("code", { textContent: entry.ID });
+        const values = el("div", { className: "locator-preview-values" });
+        const refresh = () => values.replaceChildren(
+          el("strong", { textContent: [entry.journal, entry.volume, entry.pages, entry.year].join(" · ") }),
+          el("span", { textContent: entry.author }),
+          ...[entry.title, entry.doi, entry.eprint, entry.url].filter(Boolean).map(textContent => el("span", { textContent })),
+        );
+        refresh();
+        tr.hidden = true;
+        tbody.append(el("tr", { className: "locator-preview", dataset: { rowIndex: idx } }, [
+          el("td", { colspan: "6" }, [
+            el("div", { className: "locator-summary" }, [
+              el("div", {}, [key, extractionBadge(entry)]),
+              values,
+              el("div", { className: "locator-original" }, [
+                el("b", { textContent: t("preview.original") }),
+                el("span", { textContent: entry._raw_reference }),
+              ]),
+              toggle,
+            ]),
+          ]),
+        ]));
+      }
       tbody.append(tr);
-    });
+    }
+    syncExtractionConfirmation();
   }
 
   function addPreviewRow() {
+    state.previewGroup = "all";
+    state.previewPage = Math.floor(state.entries.length / PREVIEW_PAGE_SIZE);
     const nextIndex = state.entries.length + 1;
     state.entries.push({
       ID: `ref_${nextIndex}`,
@@ -2124,10 +2715,15 @@ function initWorkbench() {
       const copy = { ...entry };
       if (!String(copy.ID || "").trim()) copy.ID = `ref_${idx + 1}`;
       if (!String(copy.ENTRYTYPE || "").trim()) copy.ENTRYTYPE = "article";
-      if (state.extractionConfirmed) copy._extraction_review = false;
+      if (state.checkedEntries.has(entry)) copy._extraction_review = false;
+      if (state.editedEntries.has(entry)) {
+        delete copy._locator_ready;
+        if (!/\band\s+others\s*$/i.test(copy.author || "")) delete copy._authors_truncated;
+      }
       return copy;
     });
 
+    const pdfFile = state.previewPdf;
     const payload = buildJobPayload({
       filename: state.preview?.filename || "references.bib",
       entries,
@@ -2140,8 +2736,7 @@ function initWorkbench() {
 
     try {
       const resp = await apiJson("/api/jobs", { method: "POST", body: payload });
-      state.jobId = resp.id;
-      state.job = resp.job || {
+      const snapshot = resp.job || {
         id: resp.id,
         status: resp.status || "running",
         filename: payload.filename,
@@ -2149,26 +2744,9 @@ function initWorkbench() {
         report: null,
         acknowledgements: {},
       };
-      state.acknowledgements = { ...(state.job.acknowledgements || {}) };
-      state.riskFilter = "all";
-      state.statusFilter = "ALL";
-      state.searchQuery = "";
-      $("result-search").value = "";
-      $("status-filter").value = "ALL";
-      state.expandedKeys.clear();
-      state.investigations.clear();
-      state.claimChecks.clear();
-      state.enrichOpen = false;
-      state.lastEnrichedBib = "";
-      state.lastEnrichedDiff = "";
-      $("enrich-drawer").hidden = true;
-      $("enrich-diff-box").hidden = true;
-      state.revisionOpen = false;
-      $("revision-drawer").hidden = true;
-      $("patch-diff-box").hidden = true;
-
-      renderTriageStep();
-      goToStep(3);
+      state.previewJobId = snapshot.id;
+      if (pdfFile) jobPdfs.set(snapshot.id, pdfFile);
+      displayJob(snapshot);
       pollJob(state.jobId);
     } catch (err) {
       state.busy = false;
@@ -2176,8 +2754,8 @@ function initWorkbench() {
     } finally {
       topBtn.disabled = false;
       bottomBtn.disabled = false;
-      topBtn.textContent = t("action.startAudit");
-      bottomBtn.textContent = t("action.startAudit");
+      topBtn.textContent = auditButtonLabel();
+      bottomBtn.textContent = auditButtonLabel();
     }
   }
 
@@ -2187,6 +2765,9 @@ function initWorkbench() {
     try {
       const snapshot = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}`);
       if (state.jobId !== jobId) return;
+      const changed = Object.keys(state.acknowledgements).filter((key) =>
+        state.acknowledgements[key]?.acknowledged && snapshot.acknowledgements?.[key]?.acknowledged === false);
+      if (changed.length) toast(t("review.reset", { n: changed.length }));
       state.job = snapshot;
       state.acknowledgements = { ...(snapshot.acknowledgements || {}) };
       renderTriageStep();
@@ -2217,33 +2798,58 @@ function initWorkbench() {
     }
   }
 
-  async function openRecentJob(jobId) {
-    clearError();
+  function displayJob(snapshot) {
+    state.reviewKey = null;
+    state.reviewScope = "all";
+    state.jobGeneration++;
+    state.savingAcks = new Set();
+    pdfViewer.close();
     clearTimeout(state.pollTimer);
-    try {
-      const snapshot = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}`);
-      state.jobId = snapshot.id || jobId;
-      state.job = snapshot;
-      state.acknowledgements = { ...(snapshot.acknowledgements || {}) };
-      state.riskFilter = "all";
-      state.statusFilter = "ALL";
-      state.searchQuery = "";
-      $("result-search").value = "";
-      $("status-filter").value = "ALL";
-      state.expandedKeys.clear();
-      state.investigations.clear();
-      state.claimChecks.clear();
-      state.enrichOpen = false;
-      state.lastEnrichedBib = "";
-      state.lastEnrichedDiff = "";
-      $("enrich-drawer").hidden = true;
-      $("enrich-diff-box").hidden = true;
-      state.revisionOpen = false;
-      $("revision-drawer").hidden = true;
-      $("patch-diff-box").hidden = true;
+    state.compareCache.clear();
+    state.jobId = snapshot.id;
+    state.job = snapshot;
+    state.collapsePreprintDrift = false;
+    $("collapse-preprint-drift").checked = false;
+    $("unreviewed-only").checked = false;
+    $("run-details-drawer").open = false;
+    $("export-menu").open = false;
+    $("rerun-menu").open = false;
+    state.acknowledgements = { ...(snapshot.acknowledgements || {}) };
+    state.riskFilter = "all";
+    state.statusFilter = "ALL";
+    state.searchQuery = "";
+    $("result-search").value = "";
+    $("status-filter").value = "ALL";
+    state.expandedKeys.clear();
+    state.investigations.clear();
+    state.claimChecks.clear();
+    state.enrichOpen = false;
+    state.lastEnrichedBib = "";
+    state.lastEnrichedDiff = "";
+    $("enrich-drawer").hidden = true;
+    $("enrich-diff-box").hidden = true;
+    state.revisionOpen = false;
+    $("revision-drawer").hidden = true;
+    $("patch-diff-box").hidden = true;
 
-      renderTriageStep();
-      goToStep(3);
+    renderTriageStep();
+    goToStep(3);
+  }
+
+  async function openRecentJob(jobId, demo = false, focusKey = null) {
+    clearError();
+    try {
+      const snapshot = await apiJson(demo ? "/demo.json" : `/api/jobs/${encodeURIComponent(jobId)}`);
+      if (!snapshot.id || !snapshot.status) throw new Error(t("err.connect"));
+      if (demo) snapshot.isDemo = true;
+      displayJob(snapshot);
+      if (focusKey) {
+        state.expandedKeys.add(focusKey);
+        renderReferencesList(snapshot.report.references);
+        const target = Array.from($("references-list").children).find((card) => card.dataset.key === focusKey);
+        target?.scrollIntoView({ block: "start", behavior: "instant" });
+        target?.querySelector(".ref-card-actions button")?.focus({ preventScroll: true });
+      }
       if (snapshot.status === "queued" || snapshot.status === "running") {
         state.busy = true;
         pollJob(state.jobId);
@@ -2276,6 +2882,107 @@ function initWorkbench() {
       statusPill.textContent = t(`job.${job.status}`) || job.status;
     }
     $("cancel-job-btn").hidden = !isRunning;
+    const demo = Boolean(job.isDemo);
+    const complete = job.status === "completed";
+    const canExport = complete && !demo;
+    if (demo) statusPill.textContent = t("demo.status");
+    $("demo-back").hidden = !demo;
+    $("rerun-continue-btn").hidden = !refs.length;
+    for (const id of ["export-html-btn", "export-md-btn", "export-menu", "toggle-enrich-btn", "toggle-revision-btn", "rerun-revise-btn"]) {
+      $(id).hidden = !canExport;
+    }
+    $("rerun-edit-btn").hidden = !state.preview || state.previewJobId !== job.id;
+    $("ack-progress").hidden = demo || !refs.length;
+    $("unreviewed-control").hidden = demo;
+    const groups = pendingGroups(refs);
+    if (!complete || !groups[state.reviewScope].some((ref) => ref.key === state.reviewKey)) {
+      state.reviewKey = null;
+      state.reviewScope = "all";
+    }
+    const queue = groups[state.reviewScope];
+    const reviewing = Boolean(state.reviewKey);
+    $("job-actions").hidden = reviewing || demo || isRunning || (!complete && !refs.length && state.previewJobId !== job.id);
+    $("review-start").hidden = !complete || !queue.length || reviewing;
+    $("review-start").textContent = t("review.start", { n: queue.length });
+    $("review-start").disabled = state.savingAcks.size > 0;
+    $("audit-summary").hidden = reviewing;
+    $("review-exit").disabled = state.savingAcks.size > 0;
+    $("review-controls").hidden = !reviewing;
+    $("step-3-panel").classList.toggle("is-reviewing", reviewing);
+    $("review-queue").hidden = !reviewing;
+    $("queue-items").replaceChildren();
+    $("run-details-drawer").hidden = reviewing;
+    $("triage-grid").hidden = !refs.length || reviewing;
+    $("result-toolbar").hidden = !refs.length || reviewing;
+    if (reviewing) {
+      const i = queue.findIndex((ref) => ref.key === state.reviewKey);
+      const busy = state.savingAcks.size > 0;
+      const selector = $("review-groups");
+      selector.setAttribute("aria-label", t("review.scope"));
+      selector.hidden = Object.values(groups).filter((items) => items.length).length <= 2
+        && state.reviewScope === "all";
+      selector.replaceChildren(...Object.entries(groups).filter(([, items]) => items.length)
+        .map(([name, items]) => el("button", {
+          type: "button", dataset: { scope: name }, disabled: busy,
+          "aria-pressed": String(name === state.reviewScope),
+          onClick: () => {
+            const keep = items.find((item) => item.key === state.reviewKey);
+            state.reviewScope = name;
+            setReviewKey((keep || items[0]).key);
+          },
+        }, [t("review." + name), el("span", { textContent: items.length })])));
+      for (const ref of queue) {
+        const level = normalizeRiskLevel(ref);
+        const title = ref.bib_title || ref.original_fields?.title || locatorLabel(ref) || ref.key;
+        const active = ref.key === state.reviewKey;
+        const button = el("button", {
+          type: "button", title, className: "queue-item", disabled: busy,
+          "aria-current": active ? "step" : "false",
+          onClick: () => setReviewKey(ref.key),
+        }, [
+          el("span", { className: "queue-meta" }, [
+            el("span", { className: "risk-badge risk-" + level, textContent: t("risk." + level) }),
+            el("code", { textContent: ref.key }),
+          ]),
+          el("span", { className: "queue-title", textContent: title }),
+        ]);
+        $("queue-items").append(button);
+      }
+      const nav = $("queue-items");
+      const current = nav.children[i];
+      if (current) nav.scrollTop = current.offsetTop - nav.clientHeight / 2 + current.offsetHeight / 2;
+      $("review-position").textContent = t("review.position", { i: i + 1, n: queue.length });
+      $("review-prev").disabled = busy || i <= 0;
+      $("review-next").disabled = busy || i === queue.length - 1;
+      $("review-confirm").hidden = demo;
+      $("review-confirm").disabled = busy;
+      $("review-confirm").textContent = t(busy ? "review.saving" : queue.length > 1 ? "review.confirm" : "review.last");
+    }
+    $("coverage-summary").textContent = t("job.coverage", {
+      checked: progress.checked ?? refs.length,
+      total: progress.total ?? refs.length,
+    });
+    $("audit-note").textContent = demo ? t("demo.note")
+      : isRunning ? t(progress.phase === "follow_up" ? "job.follow" : "job.wait")
+      : complete ? "" : t("job.partial");
+    $("audit-progress").hidden = !isRunning;
+    if (isRunning && progress.total && progress.phase !== "follow_up") {
+      $("audit-progress").value = 100 * (progress.checked || 0) / progress.total;
+    } else {
+      $("audit-progress").removeAttribute("value");
+    }
+    const affected = affectedKeys(report);
+    const retryable = affectedKeys(report, { retryable: true });
+    const unverified = refs.filter((r) => r.status === "UNVERIFIED" && affected.includes(r.key)).length;
+    $("source-warning").hidden = !normalizeSourceFailures(report.source_failures).some((f) => f.unresolved !== false);
+    $("source-summary").textContent = affected.length ? t("job.failures", { count: affected.length }) : t("job.otherFailures");
+    if (unverified) $("source-summary").textContent += " · " + t("review.unverified", { n: unverified });
+    $("retry-affected").hidden = !canExport || !retryable.length;
+    $("retry-affected").textContent = t("review.retryKeys", { n: retryable.length });
+    if (!canExport) {
+      state.revisionOpen = state.enrichOpen = false;
+      $("revision-drawer").hidden = $("enrich-drawer").hidden = true;
+    }
 
     // Risk counts
     const counts = { high: 0, medium: 0, low: 0, unknown: 0, none: 0 };
@@ -2331,12 +3038,26 @@ function initWorkbench() {
     const convKey = parentId && job.id ? `${parentId}->${job.id}` : "";
     const convBanner = $("run-convergence-badge");
     let convShort = "";
-    if (convKey) {
+    if (convKey && complete) {
       const cachedComp = state.compareCache.get(convKey);
       if (cachedComp) {
         convShort = formatConvergenceSummary(cachedComp, state.lang);
         if (convShort) {
-          convBanner.textContent = convShort;
+          $("compare-head").textContent = convShort;
+          const rows = $("compare-rows");
+          rows.replaceChildren();
+          for (const change of cachedComp.changes || []) {
+            const badge = (level, fallback) => el("span", {
+              className: "risk-badge risk-" + (level || "unknown"),
+              textContent: t(level ? "risk." + level : fallback),
+            });
+            rows.append(el("div", { className: "compare-row" }, [
+              el("code", { textContent: change.key }),
+              badge(change.before, "compare.add"), el("span", { textContent: "→" }),
+              badge(change.after, "compare.remove"),
+            ]));
+          }
+          if (!rows.childElementCount) rows.textContent = t("compare.same");
           convBanner.hidden = false;
         } else {
           convBanner.hidden = true;
@@ -2375,7 +3096,7 @@ function initWorkbench() {
       `${progress.checked ?? refs.length}/${progress.total ?? refs.length}`,
       `${t("details.diagnostics")}: ${diagCount}`,
       `${t("details.failures")}: ${failCount}`,
-      convShort || "",
+
     ]
       .filter(Boolean)
       .join(" · ");
@@ -2410,12 +3131,19 @@ function initWorkbench() {
     const failList = $("run-failures-list");
     failList.replaceChildren();
     if (failCount) {
-      for (const f of sourceFailuresList) {
-        const text =
-          typeof f === "string"
-            ? f
-            : `${f.source || "source"}: ${f.reason || f.error || f.message || f.count || ""}`;
-        failList.append(el("li", { textContent: sanitizeDisplayText(text) }));
+      for (const group of reviewTools.groupFailures(sourceFailuresList)) {
+        const key = "review.failure." + group.kind;
+        const action = t(key) === key ? t("review.failure.source_failure") : t(key);
+        failList.append(el("li", {}, [
+          el("strong", { textContent: [group.source, group.affected.size
+            ? t("review.affectedCount", { n: group.affected.size }) : t("review.recovered")].filter(Boolean).join(" · ") }),
+          el("div", { textContent: action }),
+          el("details", { className: "failure-reasons" }, [
+            el("summary", { textContent: t("review.issues") }),
+            el("div", { className: "meta-muted", textContent: [...group.keys].join(" · ") }),
+            ...[...group.reasons].map((reason) => el("div", { textContent: sanitizeDisplayText(reason) })),
+          ]),
+        ]));
       }
     } else {
       failList.append(el("li", { className: "meta-muted", textContent: t("details.none") }));
@@ -2438,8 +3166,37 @@ function initWorkbench() {
     syncStepper();
   }
 
+  function pendingGroups(refs) {
+    const all = reviewTools.reviewQueue(sortReferencesByRisk(refs), normalizeRiskLevel,
+      (ref) => isReferenceAcknowledged(ref, state.acknowledgements));
+    return { all, ...reviewTools.reviewGroups(all, normalizeRiskLevel) };
+  }
+
+  function reviewItems(refs) {
+    return pendingGroups(refs)[state.reviewScope];
+  }
+
+  function setReviewKey(key) {
+    state.reviewKey = key || null;
+    state.enrichOpen = state.revisionOpen = false;
+    $("revision-drawer").hidden = $("enrich-drawer").hidden = true;
+    $("export-menu").open = $("rerun-menu").open = false;
+    renderTriageStep();
+    window.scrollTo({ top: 0, behavior: "instant" });
+    const focused = state.reviewKey ? $("references-list").querySelector("h3")
+      : !$("review-start").hidden ? $("review-start") : $("job-filename");
+    if (focused && focused.tagName !== "BUTTON") focused.setAttribute("tabindex", "-1");
+    focused?.focus({ preventScroll: true });
+  }
+
   function renderReferencesList(refs) {
-    const filtered = filterReferences(refs, {
+    const unreviewed = $("unreviewed-only").checked;
+    const candidates = unreviewed
+      ? refs.filter((ref) => !isReferenceAcknowledged(ref, state.acknowledgements))
+      : refs;
+    $("references-empty-text").textContent = t(unreviewed && refs.length && !candidates.length
+      ? "triage.allReviewed" : "triage.empty");
+    const filtered = state.reviewKey ? refs.filter((r) => r.key === state.reviewKey) : filterReferences(candidates, {
       riskFilter: state.riskFilter,
       statusFilter: state.statusFilter,
       search: state.searchQuery,
@@ -2449,8 +3206,9 @@ function initWorkbench() {
     const container = $("references-list");
     container.replaceChildren();
 
+    if (!$("pdf-panel").hidden && !filtered.some((ref) => pdfViewer.selected(ref.key))) pdfViewer.close();
     if (!filtered.length) {
-      $("references-empty").hidden = false;
+      $("references-empty").hidden = !refs.length && state.job?.status !== "completed";
       return;
     }
     $("references-empty").hidden = true;
@@ -2462,10 +3220,12 @@ function initWorkbench() {
 
   function buildReferenceCard(ref) {
     const level = normalizeRiskLevel(ref);
-    const isRetracted = Boolean(ref.retracted || ref.api_data?.retracted);
+    const isRetracted = isRetractedReference(ref);
     const isAcked = isReferenceAcknowledged(ref, state.acknowledgements);
-    const isExpanded = state.expandedKeys.has(ref.key);
+    const isExpanded = state.reviewKey === ref.key || state.expandedKeys.has(ref.key);
+    const evidence = reviewTools.evidenceFor(ref, normalizeSourceFailures(state.job.report.source_failures));
 
+    const matches = Array.isArray(ref.corroborating_records) && ref.corroborating_records.length > 1;
     const headLeft = el("div", { className: "ref-head-left" }, [
       el("span", { className: `risk-badge risk-${level}`, textContent: t(`risk.${level}`) }),
       isRetracted
@@ -2473,11 +3233,21 @@ function initWorkbench() {
         : null,
       el("span", {
         className: "status-chip",
-        textContent: t(`status.short.${ref.status}`) || ref.status || "",
+        textContent: ref.locator_lookup?.records?.length ? t("locator.pending") :
+          t(`status.short.${ref.status}`) || ref.status || "",
       }),
+      matches ? el("span", { className: "record-agreement", textContent: t("review.matches"),
+        title: t("review.matchesWhy") }) : null,
       el("code", { className: "key-chip", textContent: ref.key || "—" }),
     ]);
 
+    if ((ref.source_page || ref.raw_reference) && /\.pdf$/i.test(state.job.filename)) {
+      headLeft.append(el("button", {
+        type: "button", className: "btn btn-xs btn-secondary pdf-location",
+        textContent: ref.source_page ? "PDF · " + t("pdf.page", { n: ref.source_page }) : t("pdf.view"),
+        onClick: () => pdfViewer.open(jobPdfs.get(state.jobId), ref),
+      }));
+    }
     const texLoc = getTexLocation(ref);
     if (texLoc) {
       headLeft.append(el("span", { className: "loc-chip", textContent: texLoc }));
@@ -2509,7 +3279,7 @@ function initWorkbench() {
         );
       }
     }
-    const sourceUrl = safeHttpUrl(ref.api_data?.url || ref.original_fields?.url || "");
+    const sourceUrl = safeHttpUrl(ref.api_data?.url || ref.evidence_url || ref.original_fields?.url || "");
     if (sourceUrl) {
       extLinks.append(
         el("a", {
@@ -2534,6 +3304,7 @@ function initWorkbench() {
     const ackCheckbox = el("input", {
       type: "checkbox",
       checked: isAcked,
+      disabled: state.savingAcks.has(ref.key),
       onChange: (ev) => toggleAck(ref.key, ev.target.checked),
     });
     const ackLabel = el("label", { className: `ack-label${isAcked ? " is-checked" : ""}` }, [
@@ -2541,40 +3312,33 @@ function initWorkbench() {
       el("span", { textContent: t("triage.reviewed") }),
     ]);
 
-    const headRight = el("div", { className: "ref-head-right" }, [extLinks, ackLabel]);
+    const headRight = el("div", { className: "ref-head-right" }, [extLinks, state.job.isDemo || state.reviewKey ? null : ackLabel]);
 
     const titleText = sanitizeDisplayText(
-      ref.bib_title || ref.original_fields?.title || ref.api_data?.title || t("triage.noTitle"),
+      ref.bib_title || ref.original_fields?.title || ref.api_data?.title || locatorLabel(ref) || t("triage.noTitle"),
       { repairHyphen: true }
     );
     const metaParts = [
       formatFieldValue(ref.bib_authors || ref.original_fields?.author, state.lang),
-      formatFieldValue(ref.bib_year || ref.original_fields?.year, state.lang),
-      ref.original_fields?.journal || ref.original_fields?.booktitle || ref.api_data?.venue || "",
+      ref.locator_lookup ? "" : formatFieldValue(ref.bib_year || ref.original_fields?.year, state.lang),
+      ref.locator_lookup ? "" : ref.original_fields?.journal || ref.original_fields?.booktitle || ref.api_data?.venue || "",
     ].filter((part) => part && part !== t("field.empty"));
-
-    const reasons = [];
-    if (Array.isArray(ref.hallucination_risk?.reasons)) {
-      for (const r of ref.hallucination_risk.reasons) {
-        const clean = sanitizeDisplayText(r);
-        if (clean && !reasons.includes(clean)) reasons.push(clean);
-      }
-    }
-    if (Array.isArray(ref.issues)) {
-      for (const msg of ref.issues) {
-        const clean = sanitizeDisplayText(msg);
-        if (clean && !reasons.includes(clean)) reasons.push(clean);
-      }
-    }
 
     const expandBtn = el("button", {
       type: "button",
       className: "btn btn-secondary btn-xs",
+      "aria-expanded": String(isExpanded),
+      hidden: !!state.reviewKey,
       textContent: isExpanded ? t("action.collapseEvidence") : t("action.expandEvidence"),
       onClick: () => {
         if (state.expandedKeys.has(ref.key)) state.expandedKeys.delete(ref.key);
         else state.expandedKeys.add(ref.key);
-        renderReferencesList(state.job?.report?.references || []);
+        const card = expandBtn.closest("article");
+        const open = state.expandedKeys.has(ref.key);
+        expandBtn.setAttribute("aria-expanded", String(open));
+        expandBtn.textContent = t(open ? "action.collapseEvidence" : "action.expandEvidence");
+        if (open) actionRow.after(buildEvidencePanel(ref));
+        else card?.querySelector(".evidence-panel")?.remove();
       },
     });
 
@@ -2600,7 +3364,7 @@ function initWorkbench() {
       textContent: t("claim.action"),
       onClick: () => runClaimCheck(ref, claimBtn),
     });
-    actionRow.append(claimBtn);
+    if (!state.job.isDemo) actionRow.append(claimBtn);
 
     if (level === "high" || level === "medium" || level === "unknown") {
       const invBtn = el("button", {
@@ -2609,9 +3373,14 @@ function initWorkbench() {
         textContent: t("action.investigate"),
         onClick: () => runInvestigate(ref, invBtn),
       });
-      actionRow.append(invBtn);
+      if (!state.job.isDemo) actionRow.append(invBtn);
     }
 
+    let lead = sanitizeDisplayText(ref.hallucination_risk?.reasons?.[0] || ref.issues?.[0]);
+    if (ref.locator_lookup && !isRetracted) lead = t("locator." + ref.locator_lookup.state);
+    if (evidence.doiMiss && !isRetracted) lead = t("review.doiMiss");
+    if (level === "low" && /\b[A-Z]+(?:_[A-Z]+)+\b/.test(lead)) lead = t("review.biblio");
+    if (level === "unknown" && !lead) lead = t("review.incomplete");
     const card = el(
       "article",
       {
@@ -2620,19 +3389,22 @@ function initWorkbench() {
       },
       [
         el("div", { className: "ref-card-head" }, [headLeft, headRight]),
+        lead && level !== "none"
+          ? el("p", { className: "ref-lead", textContent: lead })
+          : null,
         el("h3", { className: "ref-title", textContent: titleText }),
         metaParts.length ? el("p", { className: "ref-meta", textContent: metaParts.join(" · ") }) : null,
-        reasons.length
-          ? el(
-              "ul",
-              { className: "ref-reasons" },
-              reasons.slice(0, 5).map((r) => el("li", { textContent: r }))
-            )
-          : null,
+        level !== "none" || ref.extraction_review_required ? el("div", { className: "ref-advice" }, [
+          el("span", { className: "source-basis", textContent: ref.locator_lookup?.records?.length
+            ? t("locator.source") : evidence.source
+            ? t("review.source", { source: evidence.source }) : t("review.noSource") }),
+          el("span", { textContent: t("review." + evidence.action) }),
+        ]) : null,
         actionRow,
       ]
     );
 
+    if (pdfViewer.selected(ref.key)) card.classList.add("source-selected");
     if (isExpanded) {
       card.append(buildEvidencePanel(ref));
     }
@@ -2651,8 +3423,95 @@ function initWorkbench() {
     return card;
   }
 
+  function evidenceCell(row, index, before, changed, after) {
+    if (row.field === "retraction" && index === 1) {
+      const records = row.sourceValue.split(/;\s+/).map((part) =>
+        /^Retraction \(DOI: (10\.\d{4,9}\/[^\s<>]+)\)$/i.exec(part));
+      if (records.every(Boolean)) {
+        return [el("strong", { textContent: t("retraction.true") }),
+          ...records.map(([, doi]) => el("a", {
+            className: "notice-doi", href: "https://doi.org/" + doi, target: "_blank",
+            rel: "noopener noreferrer", textContent: doi,
+          }))];
+      }
+    }
+    return [before, changed ? el("mark", { textContent: changed }) : null, after];
+  }
+
+  function comparisonRecords(records, matched = false) {
+    if (!Array.isArray(records) || records.length < 2) return null;
+    // A shared title is a display shortcut only. Keep every distinct source link.
+    const shared = records[0].title && records.every((item) => item.title === records[0].title);
+    return el("section", { className: matched ? "tied-records matched-records" : "tied-records" }, [
+      el("strong", { textContent: t(matched ? "review.matches" : "review.ties") + " · " + records.length }),
+      matched ? el("span", { className: "match-reason", textContent: t("review.matchesWhy") }) : null,
+      shared && !matched ? el("div", { className: "tie-title", textContent: records[0].title }) : null,
+      el("ol", {}, records.map((record) => {
+        const doi = String(record.doi || "").replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "");
+        const arxiv = record.arxiv_id;
+        const recordUrl = safeHttpUrl(record.url);
+        const forum = recordUrl && new URL(recordUrl).hostname === "openreview.net"
+          ? new URL(recordUrl).searchParams.get("id") : "";
+        const href = forum ? recordUrl : safeHttpUrl(doi ? "https://doi.org/" + doi :
+          arxiv ? "https://arxiv.org/abs/" + arxiv : recordUrl);
+        const label = forum ? "OpenReview · " + forum : doi || (arxiv ? "arXiv:" + arxiv : href);
+        const source = record.metadata_route === "dblp_via_openreview"
+          ? t("review.via") : reviewTools.sourceName(record.source);
+        return el("li", {}, [
+          shared ? null : el("div", { className: "tie-title", textContent: record.title }),
+          el("div", { className: "tie-info" }, [
+            el("b", { textContent: [source, record.year].filter(Boolean).join(" · ") }),
+            el("span", { textContent: record.venue }),
+            href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: label }) : null,
+          ]),
+        ]);
+      })),
+    ]);
+  }
+
+  function locatorEvidence(ref) {
+    const submitted = ref.resolved_fields || ref.original_fields || {};
+    const lookup = ref.locator_lookup;
+    return el("div", { className: "locator-list" }, [
+      lookup.state === "failed" ? el("p", { textContent: t("locator.retained") }) : null,
+      ...lookup.records.map((record) => {
+        const href = safeHttpUrl(record.url);
+        const conflicts = record.conflicts || [];
+        const fields = [
+          ["pages", "locator.page", record.first_page || record.article_number || record.pages],
+          ["author", "field.author", (record.authors || []).join(", ")],
+          ["year", "field.year", record.year],
+        ];
+        return el("section", { className: "locator-record" }, [
+          el("strong", { textContent: record.title }),
+          el("div", { className: "locator-meta", textContent: [
+            record.venue, record.volume, record.pages || record.article_number || record.first_page, record.year,
+          ].filter(Boolean).join(" · ") }),
+          el("div", { textContent: (record.authors || []).join(", ") }),
+          ...fields.filter(([field]) => conflicts.includes(field)).map(([field, label, value]) =>
+            el("div", { className: "locator-diff" }, [
+              el("b", { textContent: t(label) }),
+              el("span", { textContent: t("diff.submitted") + " · " + submitted[field] }),
+              el("span", { textContent: "Crossref · " + (value || "—") }),
+            ])),
+          conflicts.includes("retracted") ? el("b", { className: "locator-diff", textContent: t("locator.retracted") }) : null,
+          href ? el("a", { href, rel: "noopener noreferrer", target: "_blank", textContent: record.doi }) : null,
+        ]);
+      }),
+    ]);
+  }
+
   function buildEvidencePanel(ref) {
     const diffRows = buildFieldDiffRows(ref, state.lang);
+    if (state.reviewKey) {
+      const priority = (row) => {
+        if (row.field === "retraction" && isRetractedReference(ref)) return 0;
+        if (["mismatch", "invalid_input"].includes(row.state)) return 1;
+        if (row.state === "needs_review") return 2;
+        return 3;
+      };
+      diffRows.sort((a, b) => priority(a) - priority(b));
+    }
     const table = el("table", { className: "diff-table" }, [
       el("thead", {}, [
         el("tr", {}, [
@@ -2672,16 +3531,12 @@ function initWorkbench() {
               dataset: { label: t("diff.field") },
               textContent: row.label,
             }),
-            el("td", {
-              className: "diff-val-col",
-              dataset: { label: t("diff.submitted") },
-              textContent: row.inputValue,
-            }),
-            el("td", {
-              className: "diff-val-col",
-              dataset: { label: t("diff.source") },
-              textContent: row.sourceValue,
-            }),
+            ...fieldDifference(row).map(([before, changed, after], i) =>
+              el("td", {
+                className: "diff-val-col",
+                dataset: { label: t(i === 0 ? "diff.submitted" : "diff.source") },
+              }, evidenceCell(row, i, before, changed, after))
+            ),
             el("td", { className: "diff-state-col", dataset: { label: t("diff.state") } }, [
               el("span", { className: `check-pill state-${row.state}`, textContent: row.stateLabel }),
             ]),
@@ -2691,22 +3546,75 @@ function initWorkbench() {
     ]);
 
     const panel = el("div", { className: "evidence-panel" }, [
-      el("div", { className: "diff-table-wrap" }, [table]),
+      ref.locator_lookup && /\band\s+others\s*$/i.test(ref.original_fields?.author || "")
+        ? el("p", { className: "lookup-note", textContent: t("preview.partialHint") }) : null,
+      (ref.manual_only || ref.extraction_review_required || ref.locator_lookup) && ref.raw_reference
+        ? el("details", { className: "extract-original", open: true }, [
+          el("summary", { textContent: t("preview.original") }),
+          el("p", { textContent: ref.raw_reference }),
+        ]) : null,
+      comparisonRecords(ref.tied_candidates),
+      comparisonRecords(ref.corroborating_records, true),
+      ref.locator_lookup?.records?.length ? locatorEvidence(ref) :
+        el("div", { className: "diff-table-wrap" }, [table]),
     ]);
+
+    const evidence = reviewTools.evidenceFor(ref, normalizeSourceFailures(state.job.report.source_failures));
+    if (evidence.affected.length) {
+      panel.append(el("p", { className: "lookup-note", textContent: t("review.affected", {
+        names: evidence.affected.join(" · "),
+      }) }));
+    }
+    const links = reviewTools.submittedLinks(ref).map(({ field, url, resource }) => {
+      const href = safeHttpUrl(url);
+      const host = new URL(href).host;
+      const known = ["github_repository", "huggingface_model", "huggingface_dataset", "nvd_cve"]
+        .includes(resource?.kind);
+      const versions = known ? [
+        resource.kind !== "nvd_cve" && !resource.declared_version && !resource.revision && t("review.noVersion"),
+        resource.declared_version && t("review.declaredVersion", { value: resource.declared_version }),
+        resource.revision && t("review.revision", { value: resource.revision }),
+      ].filter(Boolean) : [];
+      return el("div", { className: "submitted-record" }, [
+        el("a", {
+          href, target: "_blank", rel: "noopener noreferrer", title: href,
+          textContent: (known ? resource.identifier : host + new URL(href).pathname) + " ↗",
+        }),
+        el("span", { textContent: [known && host, field, ...versions].filter(Boolean).join(" · ") }),
+        known ? el("p", { textContent: t("review." + resource.kind) }) : null,
+      ]);
+    });
+    if (links.length) panel.prepend(el("div", { className: "submitted-links" }, [
+      el("strong", { textContent: t("review.submittedLinks") }), ...links,
+    ]));
+    const rejected = reviewTools.rejectedCandidates(ref);
+    if (rejected.length) {
+      panel.append(el("details", { className: "raw-trace-drawer", open: evidence.action === "nearTitle" }, [
+        el("summary", { textContent: t("review.candidates") }),
+        ...rejected.map((item) => el("p", {}, [
+          el("span", { textContent: [reviewTools.sourceName(item.source), item.title,
+            item.year, (item.authors || []).join(", ")].filter(Boolean).join(" · ") }),
+          item.doi ? el("a", { className: "ext-link", href: "https://doi.org/" + item.doi,
+            target: "_blank", rel: "noopener noreferrer", textContent: item.doi }) : null,
+        ])),
+      ]));
+    }
+    const reasons = ref.hallucination_risk?.reasons || [];
+    const includeFirst = normalizeRiskLevel(ref) === "low" && /\b[A-Z]+(?:_[A-Z]+)+\b/.test(reasons[0]);
+    const details = [...new Set([...reasons.slice(includeFirst ? 0 : 1), ...(ref.issues || [])])];
+    if (details.length) panel.append(el("details", { className: "raw-trace-drawer" }, [
+      el("summary", { textContent: t("review.issues") }),
+      el("ul", { className: "ref-reasons" }, details.map((msg) => el("li", { textContent: sanitizeDisplayText(msg) }))),
+    ]));
 
     // Deduplicated release/publication date records (never rendered twice)
     const releases = deduplicateReleases(ref);
     if (releases.length) {
-      panel.append(
-        el("div", { className: "release-summary" }, [
-          el("strong", { textContent: `${t("triage.releases")}: ` }),
-          el("span", {
-            textContent: releases
-              .map((r) => (r.tag && r.date ? `${r.tag} (${r.date})` : r.tag || r.date))
-              .join(" · "),
-          }),
-        ])
-      );
+      panel.append(el("details", { className: "raw-trace-drawer" }, [
+        el("summary", { textContent: t("triage.releases") }),
+        el("ul", { className: "trace-list" }, releases.map((r) =>
+          el("li", { textContent: [r.tag, r.date].filter(Boolean).join(" · ") }))),
+      ]));
     }
 
     // Secondary collapsible Raw Trace & Evidence ID drawer
@@ -2869,6 +3777,7 @@ function initWorkbench() {
     if (!state.jobId) return;
     button.disabled = true;
     button.textContent = t("claim.checking");
+    const generation = state.jobGeneration;
     try {
       const settings = currentSettingsPayload();
       const body = {
@@ -2880,10 +3789,12 @@ function initWorkbench() {
         method: "POST",
         body,
       });
+      if (generation !== state.jobGeneration) return;
       const items = normalizeClaimItems(resp, ref.key, state.lang);
       state.claimChecks.set(ref.key, { raw: resp, items });
       renderReferencesList(state.job?.report?.references || []);
     } catch (err) {
+      if (generation !== state.jobGeneration) return;
       showError(err.message, { showSettings: /api|key|provider/i.test(err.message) });
     } finally {
       button.disabled = false;
@@ -2899,10 +3810,11 @@ function initWorkbench() {
       const data = await apiJson(
         `/api/jobs/${encodeURIComponent(parentId)}/compare/${encodeURIComponent(childId)}`
       );
+      if (state.jobId !== childId || state.job?.status !== "completed") return;
       state.compareCache.set(convKey, data);
       if (state.jobId === childId) renderTriageStep();
     } catch {
-      state.compareCache.delete(convKey);
+      state.compareCache.set(convKey, {});
     }
   }
 
@@ -2928,12 +3840,14 @@ function initWorkbench() {
     const btn = $("run-enrich-btn");
     btn.disabled = true;
     btn.textContent = t("enrich.generating");
+    const generation = state.jobGeneration;
     try {
       const venueStyle = $("enrich-venue-style").value || "preserve";
       const resp = await apiJson(`/api/jobs/${encodeURIComponent(state.jobId)}/enrich`, {
         method: "POST",
         body: { venue_style: venueStyle, lang: state.lang },
       });
+      if (generation !== state.jobGeneration) return;
       const changes = Array.isArray(resp.changes) ? resp.changes : [];
       const patch = resp.bib_patch || {};
       state.lastEnrichedBib = patch.patched_bib || "";
@@ -2944,6 +3858,7 @@ function initWorkbench() {
       renderDiffLinesInto($("enrich-diff-code"), state.lastEnrichedDiff, t("enrich.noChanges"));
       $("enrich-diff-box").hidden = false;
     } catch (err) {
+      if (generation !== state.jobGeneration) return;
       showError(err.message, { showSettings: false });
     } finally {
       btn.disabled = false;
@@ -2954,6 +3869,7 @@ function initWorkbench() {
   async function runInvestigate(ref, button) {
     button.disabled = true;
     button.textContent = t("action.investigating");
+    const generation = state.jobGeneration;
     try {
       const settings = currentSettingsPayload();
       const resp = await apiJson("/api/assist/investigate", {
@@ -2967,9 +3883,11 @@ function initWorkbench() {
           provider: settings.provider?.enabled ? settings.provider : undefined,
         },
       });
+      if (generation !== state.jobGeneration) return;
       state.investigations.set(ref.key, resp);
       renderReferencesList(state.job?.report?.references || []);
     } catch (err) {
+      if (generation !== state.jobGeneration) return;
       showError(err.message, { showSettings: true });
     } finally {
       button.disabled = false;
@@ -2977,23 +3895,42 @@ function initWorkbench() {
     }
   }
 
-  async function toggleAck(key, acknowledged) {
-    if (!state.jobId) return;
-    const previous = state.acknowledgements[key];
-    state.acknowledgements[key] = { acknowledged };
+  async function toggleAck(key, acknowledged, advance = false) {
+    if (!state.jobId || state.job?.isDemo || state.savingAcks.has(key)) return;
+    const jobId = state.jobId;
+    const generation = state.jobGeneration;
+    const active = () => state.jobId === jobId && state.jobGeneration === generation;
+    const refs = state.job.report.references;
+    const queue = advance ? reviewItems(refs) : [];
+    const index = queue.findIndex((item) => item.key === key);
+    state.savingAcks.add(key);
+    clearError();
     renderTriageStep();
     try {
-      const resp = await apiJson(`/api/jobs/${encodeURIComponent(state.jobId)}/ack`, {
+      const resp = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}/ack`, {
         method: "POST",
         body: { key, acknowledged },
       });
-      if (resp.acknowledgements) {
-        state.acknowledgements = { ...resp.acknowledgements };
+      if (!active()) return;
+      // The server returns a full map, but concurrent saves may finish out of order.
+      // Apply only this key and never overwrite a more recent save for another row.
+      const saved = resp.acknowledgements;
+      const item = saved && Object.hasOwn(saved, key) ? saved[key] : { acknowledged };
+      state.acknowledgements = { ...state.acknowledgements, [key]: item };
+      state.savingAcks.delete(key);
+      if (advance && state.reviewKey === key) {
+        const groups = pendingGroups(refs);
+        const pending = groups[state.reviewScope];
+        setReviewKey((pending[index] || pending[0])?.key);
+        if (!pending.length) {
+          toast(groups.all.length ? t("review.groupDone", { n: groups.all.length }) : t("review.done"));
+        }
+      } else {
+        renderTriageStep();
       }
-      renderTriageStep();
     } catch (err) {
-      if (previous === undefined) delete state.acknowledgements[key];
-      else state.acknowledgements[key] = previous;
+      if (!active()) return;
+      state.savingAcks.delete(key);
       renderTriageStep();
       showError(err.message, { showSettings: false });
     }
@@ -3157,11 +4094,13 @@ function initWorkbench() {
       return;
     }
     clearError();
+    const generation = state.jobGeneration;
     try {
       const resp = await apiJson(`/api/jobs/${encodeURIComponent(state.jobId)}/revise`, {
         method: "POST",
         body: { mode, selections, rerun },
       });
+      if (generation !== state.jobGeneration) return;
       const patch = resp.bib_patch || {};
       state.lastPatchBib = patch.patched_bib || "";
       state.lastPatchDiff = patch.unified_diff || "";
@@ -3172,21 +4111,18 @@ function initWorkbench() {
         toast(t("toast.exported"));
       }
       if (resp.child_job_id) {
-        state.jobId = resp.child_job_id;
-        state.expandedKeys.clear();
-        state.investigations.clear();
-        state.claimChecks.clear();
-        state.enrichOpen = false;
-        state.lastEnrichedBib = "";
-        state.lastEnrichedDiff = "";
-        $("enrich-drawer").hidden = true;
-        $("enrich-diff-box").hidden = true;
-        state.revisionOpen = false;
-        $("revision-drawer").hidden = true;
-        $("patch-diff-box").hidden = true;
+        if (jobPdfs.has(state.jobId)) jobPdfs.set(resp.child_job_id, jobPdfs.get(state.jobId));
+        state.busy = true;
+        displayJob({
+          id: resp.child_job_id,
+          status: "queued",
+          filename: state.job.filename,
+          progress: { checked: 0, total: state.job.progress?.total ?? 0 },
+        });
         pollJob(state.jobId);
       }
     } catch (err) {
+      if (generation !== state.jobGeneration) return;
       showError(err.message, { showSettings: false });
     }
   }
@@ -3206,6 +4142,7 @@ function initWorkbench() {
   }
 
   async function downloadExport(fmt) {
+    if (state.job?.status !== "completed" || state.job.isDemo) return;
     if (!state.jobId) {
       showError(t("err.noJob"), { showSettings: false });
       return;
@@ -3268,18 +4205,28 @@ function initWorkbench() {
     }
   }
 
-  async function continueUnverified() {
-    if (!state.jobId) return;
+  async function continueUnverified(keys = null) {
+    if (!state.jobId || state.job.isDemo || state.busy) return;
+    const jobId = state.jobId;
+    state.busy = true;
     $("rerun-menu").open = false;
     try {
-      await apiJson(`/api/jobs/${encodeURIComponent(state.jobId)}/continue`, {
+      const response = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}/continue`, {
         method: "POST",
-        body: {},
+        body: keys ? { keys } : {},
       });
-      toast(t("toast.followupStarted"));
-      state.busy = true;
-      pollJob(state.jobId);
+      if (state.jobId !== jobId) return;
+      if (response.status === "running") {
+        state.compareCache.clear();
+        state.job.status = "running";
+        state.job.progress = { ...state.job.progress, phase: "follow_up" };
+        renderTriageStep();
+        toast(t("toast.followupStarted"));
+      }
+      pollJob(jobId);
     } catch (err) {
+      if (state.jobId !== jobId) return;
+      state.busy = false;
       showError(err.message, { showSettings: true });
     }
   }
@@ -3415,7 +4362,7 @@ function initWorkbench() {
     }
     strip.hidden = false;
 
-    for (const job of state.recentJobs.slice(0, 8)) {
+    for (const job of state.recentJobs.slice(0, 3)) {
       const label = `${job.filename || job.id} · ${t(`job.${job.status}`) || job.status}`;
       const makeBtn = () =>
         el("button", {
@@ -3441,6 +4388,179 @@ function initWorkbench() {
       /* ignore background refresh failure */
     }
   }
+
+  /* ---------- Local history and batch queue ---------- */
+
+  let history = [];
+  let batchFiles = [];
+  const jobPdfs = new Map();
+  const pdfViewer = window.CiteSievePDF.createViewer({ $, t });
+  const deletedJobs = new Set();
+  const tasks = $("tasks-dialog");
+  const activeJob = (status) => status === "queued" || status === "running";
+
+  function taskError(err) {
+    $("tasks-error").hidden = !err;
+    $("tasks-error").textContent = err?.message || "";
+  }
+
+  function taskRow(row, index = null) {
+    const id = row.jobId || row.id;
+    const active = activeJob(row.status);
+    const deleted = deletedJobs.has(id);
+    const { checked = 0, total = 0 } = row.progress || {};
+    const label = deleted ? t("tasks.deleted")
+      : t(["pending", "previewing", "skipped"].includes(row.status) ? "tasks." + row.status : "job." + row.status, { checked, total });
+    const detail = el("div", { className: "task-detail" }, [
+      el("strong", { textContent: row.filename }),
+      el("div", { className: "task-meta", textContent: [
+        row.created_at && new Date(row.created_at).toLocaleString(state.lang === "zh" ? "zh-CN" : "en"),
+        label, !deleted && total && row.status !== "running" ? checked + "/" + total : "",
+      ].filter(Boolean).join(" · ") }),
+    ]);
+    const counts = row.riskCounts || row.risk_counts;
+    if (counts && row.status === "completed" && !deleted) {
+      const strip = el("div", { className: "task-risks" });
+      for (const level of ["high", "medium", "low", "unknown", "none"]) {
+        if (counts[level]) strip.append(el("span", {
+          className: "risk-badge risk-" + level,
+          textContent: t("risk." + level) + " " + counts[level],
+        }));
+      }
+      detail.append(strip);
+    }
+    const note = row.reason === "no_entries" ? t("tasks.noEntries") : row.error;
+    if (note) detail.append(el("div", { className: "task-error", textContent: note }));
+    if (row.diagnostics?.length) {
+      detail.append(el("details", { className: "task-meta" }, [
+        el("summary", { textContent: t("details.diagnostics") + " (" + row.diagnostics.length + ")" }),
+        ...row.diagnostics.map((item) => el("p", { textContent: item.message || item.code })),
+      ]));
+    }
+    const actions = el("div", { className: "task-actions" });
+    if (id && !deleted) {
+      actions.append(el("button", {
+        type: "button", className: "btn btn-sm btn-secondary task-open", textContent: t("tasks.open"),
+        onClick: () => { tasks.close(); openRecentJob(id); },
+      }));
+      if (index === null && !active) {
+        actions.append(el("button", {
+          type: "button", className: "btn btn-sm btn-ghost task-delete", textContent: t("tasks.delete"),
+          onClick: async () => {
+            if (!window.confirm(t("tasks.confirm", { file: row.filename }))) return;
+            try {
+              await apiJson(`/api/jobs/${encodeURIComponent(id)}/delete`, { method: "POST", body: {} });
+              deletedJobs.add(id);
+              jobPdfs.delete(id);
+              if (state.jobId === id) {
+                pdfViewer.close();
+                state.jobId = state.job = null;
+                $("references-list").replaceChildren();
+                goToStep(1);
+              }
+              await Promise.all([loadHistory(), refreshBootstrapRecentJobs()]);
+            } catch (err) { taskError(err); }
+          },
+        }));
+      }
+    } else if (row.status === "skipped" && batchFiles[index]) {
+      actions.append(el("button", {
+        type: "button", className: "btn btn-sm btn-secondary", textContent: t("tasks.review"),
+        onClick: () => {
+          tasks.close();
+          goToStep(1);
+          setInputMode("file");
+          selectFile(batchFiles[index]);
+          runPreview();
+        },
+      }));
+    }
+    return el("div", { className: "task-row" }, [detail, actions]);
+  }
+
+  function renderHistory() {
+    const query = $("history-search").value.toLowerCase().trim();
+    const status = $("history-filter").value;
+    const rows = history.filter((row) => row.filename.toLowerCase().includes(query)
+      && (status === "all" || (status === "active" ? activeJob(row.status) : status === row.status)));
+    $("history-rows").replaceChildren(...rows.map((row) => taskRow(row)));
+    if (!rows.length) $("history-rows").textContent = t("tasks.empty");
+  }
+
+  async function loadHistory() {
+    taskError(null);
+    $("history-rows").textContent = t("tasks.wait");
+    try {
+      const data = await apiJson("/api/jobs");
+      history = data.jobs;
+      renderHistory();
+    } catch (err) {
+      $("history-rows").replaceChildren();
+      taskError(err);
+    }
+  }
+
+  function renderBatch({ rows, running, stopping }) {
+    const finished = rows.filter((r) => ["failed", "skipped", "cancelled", "completed"].includes(r.status)).length;
+    $("batch-count").textContent = rows.length
+      ? t("tasks.done", { n: finished, total: rows.length }) : t("tasks.selected", { n: batchFiles.length });
+    const done = !running && rows.length > 0;
+    if (done) {
+      const ok = rows.filter((r) => r.status === "completed").length;
+      const review = rows.filter((r) => r.status === "skipped").length;
+      $("batch-count").textContent = t("tasks.summary", { ok, review, failed: rows.length - ok - review });
+    }
+    $("batch-start").textContent = t(done ? "tasks.again" : "tasks.start");
+    $("batch-badge").textContent = running ? finished + "/" + rows.length : "";
+    $("batch-choose").disabled = running;
+    $("batch-start").hidden = running;
+    $("batch-start").disabled = !batchFiles.length;
+    $("batch-stop").hidden = !running;
+    $("batch-stop").disabled = stopping;
+    const visible = rows.length ? rows : batchFiles.map((file) => ({ filename: file.name, status: "pending" }));
+    $("batch-rows").replaceChildren(...visible.map((row, i) => {
+      if (row.jobId && !deletedJobs.has(row.jobId) && /\.pdf$/i.test(row.filename)) {
+        jobPdfs.set(row.jobId, batchFiles[i]);
+      }
+      return taskRow(row, i);
+    }));
+  }
+
+  const batch = window.CiteSieveBatch.createBatchRunner({
+    apiJson, readFilePayload, settings: currentSettingsPayload, onChange: renderBatch,
+  });
+  let batchSelected = false;
+  function showTasks(mode) {
+    taskError(null);
+    $("tasks-title").textContent = t("tasks." + mode);
+    $("batch-view").hidden = mode !== "batch";
+    $("history-view").hidden = mode !== "history";
+    if (mode === "history") loadHistory();
+    else renderBatch(batchSelected ? { rows: [], running: false } : batch.getState());
+    tasks.showModal();
+  }
+  $("batch-open").onclick = () => showTasks("batch");
+  $("history-open").onclick = () => showTasks("history");
+  $("tasks-close").onclick = () => tasks.close();
+  $("history-search").oninput = renderHistory;
+  $("history-filter").onchange = renderHistory;
+  $("history-refresh").onclick = loadHistory;
+  $("batch-choose").onclick = () => $("batch-files").click();
+  $("batch-files").onchange = () => {
+    if (batch.getState().running || !$("batch-files").files.length) return;
+    batchFiles = Array.from($("batch-files").files);
+    $("batch-files").value = "";
+    batchSelected = true;
+    renderBatch({ rows: [], running: false });
+  };
+  $("batch-start").onclick = async () => {
+    batchSelected = false;
+    taskError(null);
+    try { await batch.start(batchFiles); }
+    catch (err) { taskError(err); }
+    await refreshBootstrapRecentJobs();
+  };
+  $("batch-stop").onclick = () => batch.stop();
 
   /* ---------- Wire DOM Events ---------- */
 
@@ -3486,6 +4606,12 @@ function initWorkbench() {
   $("tab-paste").addEventListener("click", () => setInputMode("paste"));
 
   const dropzone = $("dropzone");
+  dropzone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      $("file-input").click();
+    }
+  });
   dropzone.addEventListener("dragover", (ev) => {
     ev.preventDefault();
     dropzone.classList.add("is-dragover");
@@ -3494,8 +4620,14 @@ function initWorkbench() {
   dropzone.addEventListener("drop", (ev) => {
     ev.preventDefault();
     dropzone.classList.remove("is-dragover");
-    const file = ev.dataTransfer?.files?.[0];
-    if (file) selectFile(file);
+    const files = ev.dataTransfer?.files;
+    if (files?.length > 1) {
+      if (!batch.getState().running) {
+        batchFiles = Array.from(files);
+        batchSelected = true;
+      }
+      showTasks("batch");
+    } else if (files?.length) selectFile(files[0]);
   });
 
   $("file-input").addEventListener("change", (ev) => {
@@ -3523,6 +4655,16 @@ function initWorkbench() {
 
   $("preview-btn").addEventListener("click", () => runPreview());
 
+  for (const button of document.querySelectorAll("[data-demo-key]")) {
+    button.onclick = () => openRecentJob(null, true, button.dataset.demoKey);
+  }
+  $("demo-open").addEventListener("click", () => openRecentJob(null, true));
+  $("demo-back").addEventListener("click", () => goToStep(1));
+  $("show-failures").addEventListener("click", () => {
+    $("run-details-drawer").open = true;
+    $("run-failures-list").scrollIntoView({ block: "start" });
+  });
+  $("retry-affected").addEventListener("click", () => continueUnverified(affectedKeys(state.job.report, { retryable: true })));
   $("try-sample-btn").addEventListener("click", async () => {
     setInputMode("paste");
     $("paste-format").value = "bib";
@@ -3535,6 +4677,10 @@ function initWorkbench() {
   $("back-to-step1").addEventListener("click", () => goToStep(1));
   $("add-row-top").addEventListener("click", addPreviewRow);
   $("add-row-bottom").addEventListener("click", addPreviewRow);
+  for (const key of ["all", "flagged", "partial", "locators"]) {
+    $("preview-" + key).addEventListener("click", () =>
+      showPreviewPage(0, state.previewGroup === key ? "all" : key));
+  }
   $("confirm-extraction-top").addEventListener("change", (ev) =>
     syncExtractionConfirmation(ev.target.checked)
   );
@@ -3543,6 +4689,22 @@ function initWorkbench() {
   );
   $("start-audit-top").addEventListener("click", startAudit);
   $("start-audit-bottom").addEventListener("click", startAudit);
+
+  // Review one flagged reference at a time, independently of list filters.
+  $("review-start").addEventListener("click", () => {
+    setReviewKey(reviewItems(state.job.report.references)[0]?.key);
+  });
+  $("review-exit").addEventListener("click", () => setReviewKey(null));
+  $("review-confirm").addEventListener("click", () => {
+    if (state.reviewKey) toggleAck(state.reviewKey, true, true);
+  });
+  for (const [id, delta] of [["review-prev", -1], ["review-next", 1]]) {
+    $(id).addEventListener("click", () => {
+      const queue = reviewItems(state.job.report.references);
+      const target = queue[queue.findIndex((ref) => ref.key === state.reviewKey) + delta];
+      if (target) setReviewKey(target.key);
+    });
+  }
 
   // Step 3 Triage, Filters & Actions
   for (const card of document.querySelectorAll(".triage-card")) {
@@ -3568,6 +4730,10 @@ function initWorkbench() {
     renderReferencesList(state.job?.report?.references || []);
   });
 
+  $("unreviewed-only").addEventListener("change", () => {
+    renderReferencesList(state.job?.report?.references || []);
+  });
+
   $("collapse-preprint-drift").addEventListener("change", (ev) => {
     state.collapsePreprintDrift = ev.target.checked;
     renderReferencesList(state.job?.report?.references || []);
@@ -3581,11 +4747,12 @@ function initWorkbench() {
     $("result-search").value = "";
     $("status-filter").value = "ALL";
     $("collapse-preprint-drift").checked = false;
+    $("unreviewed-only").checked = false;
     renderTriageStep();
   });
 
   $("cancel-job-btn").addEventListener("click", cancelActiveJob);
-  $("rerun-continue-btn").addEventListener("click", continueUnverified);
+  $("rerun-continue-btn").addEventListener("click", () => continueUnverified());
   $("rerun-revise-btn").addEventListener("click", () => {
     $("rerun-menu").open = false;
     state.revisionOpen = true;
@@ -3700,12 +4867,13 @@ function initWorkbench() {
   applyLanguage();
   syncStepper();
 
-  apiJson("/api/bootstrap")
+  const bootstrapReady = apiJson("/api/bootstrap")
     .then((data) => {
       state.token = data.token || "";
-      state.version = data.version || "0.2.0";
-      $("app-version").textContent = `v${state.version}`;
-      if (!localStorage.getItem("citesieve-lang") && (data.lang === "zh" || data.lang === "en")) {
+      $("app-version").textContent = data.version ? `v${data.version}` : "";
+      // A late language default must not rebuild a focused demo or edited preview.
+      if (!state.preview && !state.job && data.lang !== state.lang &&
+          !localStorage.getItem("citesieve-lang") && (data.lang === "zh" || data.lang === "en")) {
         state.lang = data.lang;
         applyLanguage();
       }
@@ -3735,6 +4903,7 @@ const CiteSieveUI = {
   getText,
   fieldLabel,
   normalizeSourceFailures,
+  affectedKeys,
   normalizeRiskLevel,
   sortReferencesByRisk,
   formatSimilarity,
@@ -3744,12 +4913,14 @@ const CiteSieveUI = {
   isBenignPreprintYearDrift,
   filterReferences,
   buildFieldDiffRows,
+  fieldDifference,
   deduplicateReleases,
   buildRequestHeaders,
   safeHttpUrl,
   buildScholarUrl,
   computeStepStates,
   mergePreviewRows,
+  previewWindow,
   formatBibtexEntry,
   isReferenceAcknowledged,
   normalizeHealthItems,

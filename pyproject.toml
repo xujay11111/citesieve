@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "citesieve"
-version = "0.2.0"
+version = "0.3.0b1"
 description = "Evidence-linked citation verification, hallucination triage, and format-preserving BibTeX auditing for academic papers."
 readme = "README.md"
 license = { text = "MIT" }
@@ -44,9 +44,9 @@ mcp = ["mcp>=1.0"]
 dev = ["pytest>=8.0", "ruff>=0.8"]
 
 [project.urls]
-Homepage = "https://github.com/XUJay111/citesieve"
-Repository = "https://github.com/XUJay111/citesieve"
-Issues = "https://github.com/XUJay111/citesieve/issues"
+Homepage = "https://github.com/xujay11111/citesieve"
+Repository = "https://github.com/xujay11111/citesieve"
+Issues = "https://github.com/xujay11111/citesieve/issues"
 
 [project.scripts]
 citesieve = "citesieve.workflow.cli:main"

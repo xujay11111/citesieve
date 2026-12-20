@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from citesieve import __version__, core, sources
-from citesieve.i18n import normalize_lang
+from citesieve.core.locator import locator_query
+from citesieve.core.submitted_links import visible_submitted_links
+from citesieve.i18n import normalize_lang, risk_label
 from citesieve.models import ENTRY_STATUSES, RISK_LEVELS, SCHEMA_VERSION
 from citesieve.project.bib_patch import build_bib_patch
 from citesieve.workflow.claims import check_claims as run_claim_checks
@@ -35,6 +37,17 @@ MAX_JOBS: int = 50
 MAX_ACTIVE_JOBS: int = 4
 SNAPSHOT_INTERVAL: float = 2.0
 PROGRESS_INTERVAL: float = 0.4
+
+
+class JobNotCompletedError(ValueError):
+    """Results cannot be exported while the audit is incomplete."""
+
+    def __init__(self, status: str) -> None:
+        super().__init__(f"Audit job status is '{status}'. Export requires a completed audit.")
+
+
+class JobActiveError(ValueError):
+    """Queued and running jobs cannot be deleted."""
 
 
 _KNOWN_EXPORT_EXTS: frozenset[str] = frozenset(
@@ -64,6 +77,113 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _review_record(record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        field: record.get(field)
+        for field in (
+            "source", "title", "authors", "editors", "year", "doi", "arxiv_id", "venue", "url",
+            "entry_type", "volume", "number", "pages", "article_number", "publisher", "software_version",
+            "publication_dates", "linked_registry_doi", "retracted", "retraction_notice",
+            "metadata_conflicts", "metadata_route",
+        )
+    }
+
+
+def _review_checks(ref: dict[str, Any]) -> dict[str, Any]:
+    return {
+        field: (check.get("state"), check.get("source_value"))
+        for field, check in (ref.get("checks") or {}).items()
+    }
+
+
+def _review_issues(ref: dict[str, Any]) -> list[str]:
+    return sorted({
+        json.dumps(
+            {field: issue.get(field) for field in ("code", "field", "severity", "source_value")},
+            sort_keys=True,
+        )
+        for issue in ref.get("issue_details") or []
+    })
+
+
+def _review_candidate_evidence(ref: dict[str, Any]) -> set[str]:
+    """Compare the rejected candidate records exposed for human review."""
+    unresolved = not ref.get("api_data") and ref.get("status") in {"NOT_FOUND", "UNVERIFIED"}
+    return {
+        json.dumps(
+            {
+                "record": _review_record(candidate),
+                "selection": candidate.get("selection"),
+                "title_similarity": candidate.get("title_similarity"),
+                "status": candidate.get("status"),
+                "issues": sorted(set(candidate.get("issue_codes") or [])),
+            },
+            sort_keys=True,
+        )
+        for candidate in ref.get("candidates") or []
+        if isinstance(candidate, dict)
+        and (
+            candidate.get("selection") == "rejected_year_author_conflict"
+            or (
+                unresolved and candidate.get("selection") == "rejected_identity"
+                and isinstance(candidate.get("title_similarity"), (int, float))
+                and candidate["title_similarity"] >= 90
+            )
+        )
+    }
+
+
+def _review_evidence(ref: dict[str, Any]) -> tuple[Any, ...]:
+    """Compare evidence users can act on without considering lookup telemetry."""
+    follow_up = ref.get("follow_up") or {}
+    records = {
+        json.dumps(
+            {
+                "record": _review_record(item.get("record") or {}),
+                "status": item.get("comparison_status"),
+                "issues": sorted(set(item.get("issue_codes") or [])),
+                "issue_details": _review_issues(item),
+                "checks": _review_checks(item),
+                "selection": item.get("selection"),
+                "matching_publication_dates": sorted(set(item.get("matching_publication_dates") or [])),
+                "full_names_supported": item.get("full_names_supported"),
+                "retained_initial_evidence": bool((item.get("record") or {}).get("retained_initial_evidence")),
+            },
+            sort_keys=True,
+        )
+        for item in follow_up.get("evidence") or []
+    }
+    return (
+        ref.get("status"),
+        (ref.get("hallucination_risk") or {}).get("level"),
+        set((ref.get("hallucination_risk") or {}).get("reasons") or []),
+        ref.get("source"),
+        bool(ref.get("retracted")),
+        _review_record(ref.get("api_data") or {}),
+        {json.dumps(_review_record(c), sort_keys=True) for c in ref.get("tied_candidates") or []},
+        {json.dumps(_review_record(c), sort_keys=True) for c in ref.get("corroborating_records") or []},
+        _review_checks(ref),
+        _review_issues(ref),
+        follow_up.get("outcome"),
+        bool(follow_up.get("completed")),
+        tuple(
+            set(follow_up.get(field) or [])
+            for field in ("new_issue_codes", "resolved_issue_codes", "remaining_issue_codes")
+        ),
+        records,
+        (ref.get("locator_lookup") or {}).get("state"),
+        {json.dumps(item, sort_keys=True) for item in (ref.get("locator_lookup") or {}).get("records", [])},
+        {json.dumps(link, sort_keys=True) for link in visible_submitted_links(ref)},
+        _review_candidate_evidence(ref),
+        bool(ref.get("manual_only")),
+        ref.get("raw_reference") if ref.get("manual_only") else None,
+    )
+
+
+def _covers_all_entries(entries: list[dict[str, Any]], results: list[dict[str, Any]]) -> bool:
+    return len(results) == len(entries) and {r.get("key") for r in results} == {e["ID"] for e in entries}
+
+
 def validate_entries(entries: Any) -> list[dict[str, Any]]:
     if not isinstance(entries, list) or not 1 <= len(entries) <= 500:
         raise ValueError("entries must be a list of 1 to 500 bibliography objects")
@@ -78,8 +198,16 @@ def validate_entries(entries: Any) -> list[dict[str, Any]]:
         if not key or key in keys:
             raise ValueError(f"Each entry requires a unique non-empty ID (invalid: {key!r})")
         keys.add(key)
-        if not any(str(entry.get(f) or "").strip() for f in ("title", "doi", "url", "eprint")):
-            raise ValueError(f"Entry '{key}' lacks a verifiable title, DOI, arXiv eprint, or URL")
+        identifiable = any(str(entry.get(f) or "").strip() for f in ("title", "doi", "url", "eprint"))
+        if "_unparsed_reference" in entry and not isinstance(entry["_unparsed_reference"], bool):
+            raise ValueError(f"Entry '{key}' has an invalid _unparsed_reference flag")
+        manual = entry.get("_unparsed_reference") is True
+        if manual and (
+            not isinstance(entry.get("_raw_reference"), str) or not entry["_raw_reference"].strip()
+        ):
+            raise ValueError(f"Entry '{key}' requires non-empty _raw_reference text")
+        if not identifiable and not manual and not locator_query(entry):
+            raise ValueError(f"Entry '{key}' lacks a verifiable title, DOI, arXiv eprint, URL or complete journal citation")
     return copy.deepcopy(entries)
 
 
@@ -136,7 +264,11 @@ def make_report(
     """Construct the canonical Report JSON schema defined in docs/architecture.md Section 6."""
     lang = normalize_lang(lang)
     has_errors = any(d.get("severity") == "error" for d in diagnostics)
-    extraction_review = any(bool(e.get("_extraction_review")) for e in entries)
+    pending_extraction = {e["ID"] for e in entries if e.get("_extraction_review")}
+    extraction_review = bool(pending_extraction)
+    for result in results:
+        if result.get("key") in pending_extraction:
+            result["extraction_review_required"] = True
     input_complete = bool(complete and not has_errors and not extraction_review)
 
     raw_counts = Counter(str(r.get("status") or "UNVERIFIED") for r in results)
@@ -262,13 +394,15 @@ class JobSnapshots:
                     temp_path.unlink(missing_ok=True)
                 raise
 
-    def delete(self, job_id: str) -> None:
-        self._written.pop(job_id, None)
-        if self.state_dir is not None:
-            try:
-                self.path(job_id).unlink(missing_ok=True)
-            except OSError:
-                pass
+    def delete(self, job_id: str) -> bool:
+        with self._lock:
+            if self.state_dir is not None:
+                try:
+                    self.path(job_id).unlink(missing_ok=True)
+                except OSError:
+                    return False
+            self._written.pop(job_id, None)
+            return True
 
     def load(self) -> list[tuple[Path, dict[str, Any]]]:
         if self.state_dir is None or not self.state_dir.is_dir():
@@ -358,6 +492,7 @@ class AuditJobs:
             "patched_bib": job.get("patched_bib"),
             "latest_diff": job.get("latest_diff", ""),
             "follow_up_enabled": job["follow_up_enabled"],
+            "initial_audit_completed": job.get("initial_audit_completed", False),
             "citation_contexts": job.get("citation_contexts") or {},
             "acknowledgements": job["acknowledgements"],
             "report": job["report"],
@@ -366,16 +501,31 @@ class AuditJobs:
         return version, json.dumps(record, ensure_ascii=False)
 
     def _write_snapshot(self, job_id: str, version: int, encoded: str) -> None:
-        try:
-            self.snapshots.write(job_id, version, encoded)
-        except OSError:
-            pass
+        # Serialize writes with deletion and retention eviction. A worker may
+        # have already encoded a snapshot before its job was removed.
+        with self._lock:
+            if job_id in self.jobs:
+                try:
+                    self.snapshots.write(job_id, version, encoded)
+                except OSError:
+                    pass
 
-    def _apply_acknowledgements(self, job: dict[str, Any]) -> None:
+    def _apply_acknowledgements(
+        self, job: dict[str, Any], previous_report: dict[str, Any] | None = None
+    ) -> None:
         acks = job["acknowledgements"]
+        previous_refs = {
+            ref["key"]: ref for ref in (previous_report or {}).get("references", [])
+            if (acks.get(ref["key"]) or {}).get("acknowledged")
+        }
         for ref in job["report"].get("references", []):
             key = ref.get("key")
             ack_info = acks.get(key) if isinstance(key, str) else None
+            if ack_info and ack_info.get("acknowledged") and previous_report is not None:
+                previous = previous_refs.get(key)
+                if previous is None or _review_evidence(previous) != _review_evidence(ref):
+                    ack_info["acknowledged"] = False
+                    ack_info["updated_at"] = job["updated_at"]
             if ack_info and ack_info.get("acknowledged"):
                 ref["acknowledged"] = True
             else:
@@ -391,17 +541,25 @@ class AuditJobs:
         cache_hits: int,
         phase: str,
         force: bool = False,
+        final_status: str | None = None,
+        initial_audit_completed: bool | None = None,
     ) -> None:
         write_payload: tuple[int, str] | None = None
         with self._lock:
             if not force and (time.monotonic() - job["published"]) < PROGRESS_INTERVAL:
                 return
+            if final_status == "completed" and job["cancel"].is_set():
+                final_status = phase = "cancelled"
+                complete = False
+                if initial_audit_completed:
+                    initial_audit_completed = False
             job["updated_at"] = _utc_now()
             job["progress"] = {
                 "checked": len(results),
                 "total": len(job["entries"]),
                 "phase": phase,
             }
+            previous_report = job["report"]
             job["report"] = make_report(
                 job["entries"],
                 copy.deepcopy(results),
@@ -410,13 +568,17 @@ class AuditJobs:
                 cache_hits=cache_hits,
                 filename=job["filename"],
                 lang=job["lang"],
-                execution_status=job["status"],
+                execution_status=final_status or job["status"],
                 follow_up_enabled=job["follow_up_enabled"],
                 revision=job.get("revision_context"),
                 source_kind=job.get("source_kind"),
                 claim_checks=job.get("claim_checks"),
             )
-            self._apply_acknowledgements(job)
+            if final_status is not None:
+                job["status"] = final_status
+            if initial_audit_completed is not None:
+                job["initial_audit_completed"] = initial_audit_completed
+            self._apply_acknowledgements(job, previous_report)
             job["published"] = time.monotonic()
             if self.snapshots.due(job["id"], force=force or job["status"] not in self.ACTIVE):
                 write_payload = self._serialize_snapshot_locked(job)
@@ -483,6 +645,7 @@ class AuditJobs:
                 "patched_bib": None,
                 "latest_diff": "",
                 "follow_up_enabled": follow_up_enabled,
+                "initial_audit_completed": False,
                 "revision_context": revision_context,
                 "citation_contexts": copy.deepcopy(payload.get("citation_contexts") or {}),
                 "claim_checks": None,
@@ -511,13 +674,25 @@ class AuditJobs:
 
     def _run_audit(self, job_id: str, rt: sources.Runtime) -> None:
         with self._lock:
-            job = self.jobs[job_id]
+            job = self.jobs.get(job_id)
+            if job is None or job["status"] != "queued":
+                return
             job["status"] = "running"
             entries = copy.deepcopy(job["entries"])
             diagnostics = copy.deepcopy(job["diagnostics"])
             lang = job["lang"]
             follow_up_enabled = job["follow_up_enabled"]
             cancel_event = job["cancel"]
+
+        by_entry = {e["ID"]: e for e in entries}
+
+        def attach_source(res: dict[str, Any]) -> None:
+            if not res.get("evidence_id"):
+                res["evidence_id"] = f"{job_id}:{res['key']}"
+            src_entry = by_entry.get(res["key"], {})
+            res.setdefault("source_page", src_entry.get("_source_page"))
+            res.setdefault("raw_reference", src_entry.get("_raw_reference", ""))
+            res.setdefault("manuscript_locations", list(src_entry.get("_citation_locations") or []))
 
         results_lock = threading.Lock()
         partial_results: list[dict[str, Any]] = []
@@ -527,19 +702,17 @@ class AuditJobs:
         try:
             with sources.use_runtime(rt):
                 def _on_result(res: dict[str, Any]) -> None:
-                    if not res.get("evidence_id"):
-                        res["evidence_id"] = f"{job_id}:{res['key']}"
+                    attach_source(res)
                     with results_lock:
                         partial_results.append(res)
-                        snapshot_list = list(partial_results)
-                    self._publish(
-                        job,
-                        snapshot_list,
-                        diagnostics,
-                        complete=False,
-                        cache_hits=rt.cache_hits,
-                        phase="verifying",
-                    )
+                        self._publish(
+                            job,
+                            partial_results,
+                            diagnostics,
+                            complete=False,
+                            cache_hits=rt.cache_hits,
+                            phase="verifying",
+                        )
 
                 results = verify_entries(
                     entries,
@@ -548,17 +721,8 @@ class AuditJobs:
                     on_result=_on_result,
                     lang=lang,
                 )
-                by_entry = {e["ID"]: e for e in entries}
                 for res in results:
-                    if not res.get("evidence_id"):
-                        res["evidence_id"] = f"{job_id}:{res['key']}"
-                    src_entry = by_entry.get(res["key"], {})
-                    res.setdefault("source_page", src_entry.get("_source_page"))
-                    res.setdefault("raw_reference", src_entry.get("_raw_reference", ""))
-                    res.setdefault(
-                        "manuscript_locations",
-                        list(src_entry.get("_citation_locations") or []),
-                    )
+                    attach_source(res)
 
                 if follow_up_enabled and not cancel_event.is_set() and len(results) == len(entries):
                     self._publish(
@@ -621,7 +785,7 @@ class AuditJobs:
                                         phase="follow_up",
                                     )
 
-                complete = len(results) == len(entries) and not cancel_event.is_set()
+                complete = _covers_all_entries(entries, results) and not cancel_event.is_set()
                 final_status = "completed" if complete else "cancelled"
                 if not complete:
                     diagnostics.append(
@@ -636,7 +800,9 @@ class AuditJobs:
             results = list(partial_results)
             for entry in entries:
                 if not any(r["key"] == entry["ID"] for r in results):
-                    results.append(unverified_reference(entry, exc, lang=lang))
+                    failed_ref = unverified_reference(entry, exc, lang=lang)
+                    attach_source(failed_ref)
+                    results.append(failed_ref)
             diagnostics.append(
                 {
                     "code": "RUN_FAILED",
@@ -647,7 +813,6 @@ class AuditJobs:
             final_status = "failed"
         finally:
             with self._lock:
-                job["status"] = final_status
                 job["error"] = error_msg
                 job["diagnostics"] = diagnostics
             self._publish(
@@ -658,6 +823,8 @@ class AuditJobs:
                 cache_hits=rt.cache_hits,
                 phase=final_status,
                 force=True,
+                final_status=final_status,
+                initial_audit_completed=(final_status == "completed"),
             )
 
     def _run_followup_job(
@@ -673,7 +840,7 @@ class AuditJobs:
             diagnostics = copy.deepcopy(job["diagnostics"])
             lang = job["lang"]
             cancel_event = job["cancel"]
-            cancel_event.clear()
+            initial_audit_completed = job["initial_audit_completed"]
 
         by_entry = {e["ID"]: e for e in entries}
         target_set = set(target_keys)
@@ -682,7 +849,7 @@ class AuditJobs:
             with sources.use_runtime(rt):
                 fu_slots: list[int] = []
                 for idx, res in enumerate(results):
-                    if res["key"] not in target_set:
+                    if res["key"] not in target_set or res.get("manual_only"):
                         continue
                     constraints = follow_up_constraints(res)
                     if constraints:
@@ -743,16 +910,23 @@ class AuditJobs:
                                 cache_hits=rt.cache_hits,
                                 phase="follow_up",
                             )
-                    if cancel_event.is_set():
-                        final_status = "cancelled"
+                if cancel_event.is_set():
+                    final_status = "cancelled"
+                elif not initial_audit_completed or not _covers_all_entries(entries, results):
+                    # Follow-up only updates existing references, including any failure placeholders.
+                    final_status = (
+                        "failed" if any(d.get("code") == "RUN_FAILED" for d in diagnostics)
+                        else "cancelled"
+                    )
         except Exception as exc:
             with self._lock:
                 job["error"] = str(exc)
             final_status = "failed"
         finally:
             with self._lock:
-                job["status"] = final_status
                 job["follow_up_enabled"] = True
+                if final_status == "completed":
+                    job["error"] = None
             self._publish(
                 job,
                 results,
@@ -761,6 +935,7 @@ class AuditJobs:
                 cache_hits=rt.cache_hits,
                 phase=final_status,
                 force=True,
+                final_status=final_status,
             )
 
     def get(self, job_id: str) -> dict[str, Any]:
@@ -792,14 +967,16 @@ class AuditJobs:
                 "error": job.get("error"),
             }
 
-    def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
-        """List recent audit jobs ordered newest first."""
+    def list_recent(self, limit: int | None = 20) -> list[dict[str, Any]]:
+        """List retained audit jobs newest first, with an optional limit."""
         with self._lock:
             ordered = sorted(
                 self.jobs.values(),
                 key=lambda item: item["created"],
                 reverse=True,
-            )[: max(1, int(limit))]
+            )
+            if limit is not None:
+                ordered = ordered[: max(1, int(limit))]
             return [
                 {
                     "id": j["id"],
@@ -808,9 +985,24 @@ class AuditJobs:
                     "created_at": j["created_at"],
                     "updated_at": j["updated_at"],
                     "progress": dict(j["progress"]),
+                    "risk_counts": {
+                        **dict.fromkeys(RISK_LEVELS, 0),
+                        **(j["report"].get("summary", {}).get("risk_counts") or {}),
+                    },
                 }
                 for j in ordered
             ]
+
+    def delete(self, job_id: str) -> dict[str, Any]:
+        """Remove a terminal job and its stored snapshot."""
+        with self._lock:
+            job = self.jobs[job_id]
+            if job["status"] in self.ACTIVE:
+                raise JobActiveError("Queued or running audit jobs cannot be deleted.")
+            if not self.snapshots.delete(job_id):
+                raise OSError("Could not delete the audit snapshot")
+            del self.jobs[job_id]
+        return {"id": job_id, "deleted": True}
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         """Request cancellation of a job."""
@@ -820,7 +1012,10 @@ class AuditJobs:
                 raise KeyError(job_id)
             job["cancel"].set()
             if job["status"] == "queued":
-                job["status"] = "cancelled"
+                self._publish(
+                    job, [], job["diagnostics"], complete=False, cache_hits=0,
+                    phase="cancelled", force=True, final_status="cancelled",
+                )
             status = job["status"]
         return {"id": job_id, "cancelled": True, "status": status}
 
@@ -838,7 +1033,10 @@ class AuditJobs:
                 raise KeyError(job_id)
             if job["status"] in self.ACTIVE:
                 raise ValueError("Job is already running")
-            refs = job["report"].get("references") or []
+            refs = [
+                ref for ref in job["report"].get("references") or []
+                if not ref.get("manual_only")
+            ]
             if requested_keys is not None:
                 if not isinstance(requested_keys, list) or not all(
                     isinstance(k, str) for k in requested_keys
@@ -857,12 +1055,24 @@ class AuditJobs:
                 cache_dir=self.cache_dir,
                 source_coordinator=self.source_coordinator,
             )
+            job["cancel"].clear()
             job["status"] = "running"
             job["updated_at"] = _utc_now()
             job["progress"]["phase"] = "follow_up"
+            job["report"]["run"].update(execution_status="running", completed=False)
+            job["report"]["coverage"]["input_complete"] = False
+            if self.snapshots.state_dir is not None:
+                version, encoded = self._serialize_snapshot_locked(job)
+                self._write_snapshot(job_id, version, encoded)
 
         self.pool.submit(self._run_followup_job, job_id, target_keys, rt)
         return {"id": job_id, "status": "running", "target_keys": target_keys}
+
+    def _completed_job_locked(self, job_id: str) -> dict[str, Any]:
+        job = self.jobs[job_id]
+        if job["status"] != "completed":
+            raise JobNotCompletedError(job["status"])
+        return job
 
     def revise(self, job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Preview or apply surgical .bib revisions, optionally launching a child audit job."""
@@ -875,9 +1085,7 @@ class AuditJobs:
         rerun = bool(payload.get("rerun", False))
 
         with self._lock:
-            job = self.jobs.get(job_id)
-            if job is None:
-                raise KeyError(job_id)
+            job = self._completed_job_locked(job_id)
             entries = copy.deepcopy(job["entries"])
             report = copy.deepcopy(job["report"])
             lang = job["lang"]
@@ -894,7 +1102,7 @@ class AuditJobs:
         if mode == "apply":
             write_payload: tuple[int, str] | None = None
             with self._lock:
-                job = self.jobs[job_id]
+                job = self._completed_job_locked(job_id)
                 job["patched_bib"] = bib_patch["patched_bib"]
                 job["latest_diff"] = bib_patch["unified_diff"]
                 job["updated_at"] = _utc_now()
@@ -998,9 +1206,7 @@ class AuditJobs:
             raise ValueError("keys must be a list of strings")
 
         with self._lock:
-            job = self.jobs.get(job_id)
-            if job is None:
-                raise KeyError(job_id)
+            job = self._completed_job_locked(job_id)
             entries = copy.deepcopy(job["entries"])
             results = copy.deepcopy(job["report"].get("references") or [])
             lang = normalize_lang(req.get("lang") or job["lang"])
@@ -1163,28 +1369,26 @@ class AuditJobs:
         remaining_risk_keys: list[str] = []
         new_risk_keys: list[str] = []
 
+        changes: list[dict[str, str | None]] = []
         for key in sorted(set(p_refs) | set(c_refs)):
             p_lvl = _lvl(p_refs.get(key)) if key in p_refs else None
             c_lvl = _lvl(c_refs.get(key)) if key in c_refs else None
-            if p_lvl in risky and (c_lvl in clean or c_lvl is None):
+            if p_lvl != c_lvl:
+                changes.append({"key": key, "before": p_lvl, "after": c_lvl})
+            if p_lvl in risky and c_lvl in clean:
                 resolved_keys.append(key)
             if c_lvl in severe:
                 remaining_risk_keys.append(key)
                 if p_lvl not in severe:
                     new_risk_keys.append(key)
 
-        if lang == "zh":
-            summary = (
-                f"较上一轮：高危 {before_counts['high']}→{after_counts['high']} · "
-                f"中危 {before_counts['medium']}→{after_counts['medium']} · "
-                f"已解决 {len(resolved_keys)} 条"
-            )
-        else:
-            summary = (
-                f"Delta vs parent: High {before_counts['high']}→{after_counts['high']} · "
-                f"Medium {before_counts['medium']}→{after_counts['medium']} · "
-                f"Resolved {len(resolved_keys)}"
-            )
+        high = f"{risk_label('high', lang)} {before_counts['high']}→{after_counts['high']}"
+        medium = f"{risk_label('medium', lang)} {before_counts['medium']}→{after_counts['medium']}"
+        summary = (
+            f"较上一轮：{high} · {medium} · 已解决 {len(resolved_keys)} 条"
+            if lang == "zh"
+            else f"Delta vs parent: {high} · {medium} · Resolved {len(resolved_keys)}"
+        )
 
         return {
             "parent_job_id": parent_id,
@@ -1194,6 +1398,7 @@ class AuditJobs:
             "before_risk_counts": before_counts,
             "after_risk_counts": after_counts,
             "delta_risk_counts": delta_counts,
+            "changes": changes,
             "resolved_keys": resolved_keys,
             "remaining_risk_keys": remaining_risk_keys,
             "new_risk_keys": new_risk_keys,
@@ -1211,17 +1416,15 @@ class AuditJobs:
         fmt_norm = fmt.strip().lower()
         lang_norm = normalize_lang(lang)
         with self._lock:
-            job = self.jobs.get(job_id)
-            if job is None:
-                raise KeyError(job_id)
+            job = self._completed_job_locked(job_id)
             report = copy.deepcopy(job["report"])
+            report["run"]["execution_status"] = job["status"]
             entries = copy.deepcopy(job["entries"])
             raw_bib = job["raw_bib"] or render_entries_bibtex(entries)
             patched_bib = job.get("patched_bib")
             latest_diff = job.get("latest_diff", "")
             filename = job["filename"]
 
-        report["run"]["execution_status"] = job["status"]
         stem = _safe_export_stem(filename)
 
         if fmt_norm == "md":
@@ -1277,20 +1480,41 @@ class AuditJobs:
                     continue
                 entries = validate_entries(record["entries"])
                 report = record["report"]
-                if not isinstance(report, dict) or not isinstance(report.get("references"), list):
+                if (
+                    not isinstance(report, dict)
+                    or not isinstance(report.get("references"), list)
+                    or any(not isinstance(ref, dict) for ref in report["references"])
+                ):
                     continue
+                # Preserve historical evidence while applying today's display labels.
+                lang = normalize_lang(record.get("lang"))
+                for ref in report["references"]:
+                    risk = ref.get("hallucination_risk") if isinstance(ref, dict) else None
+                    if isinstance(risk, dict) and isinstance(risk.get("level"), str):
+                        risk["label"] = risk_label(risk["level"], lang)
                 status = str(record["status"])
-                if status in self.ACTIVE:
-                    status = "cancelled"
+                diagnostics = list(report.get("diagnostics") or [])
+                diagnostic_codes = {d.get("code") for d in diagnostics}
+                covers_all = _covers_all_entries(entries, report["references"])
+                initial_audit_completed = record.get(
+                    "initial_audit_completed",
+                    status == "completed"
+                    and (report.get("run") or {}).get("completed") is True
+                    and not diagnostic_codes.intersection({"RUN_INTERRUPTED", "RUN_FAILED"}),
+                ) is True
+                initial_audit_completed = initial_audit_completed and covers_all
+                if status in self.ACTIVE or (status == "completed" and not initial_audit_completed):
+                    status = "failed" if "RUN_FAILED" in diagnostic_codes else "cancelled"
+                    record.setdefault("progress", {})["phase"] = status
                     report.setdefault("run", {})["completed"] = False
-                    report["run"]["execution_status"] = "cancelled"
+                    report["run"]["execution_status"] = status
                     report.setdefault("coverage", {})["input_complete"] = False
                     report.setdefault("summary", {})["needs_review"] = True
                     report.setdefault("diagnostics", []).append(
                         {
                             "code": "RUN_INTERRUPTED",
                             "severity": "warning",
-                            "message": "Server restarted while job was active; completed results retained.",
+                            "message": "The stored audit was incomplete; available evidence was retained.",
                         }
                     )
                 elif status not in {"completed", "cancelled", "failed"}:
@@ -1300,7 +1524,7 @@ class AuditJobs:
                     "status": status,
                     "filename": str(record.get("filename") or "references.bib"),
                     "source_kind": record.get("source_kind") or (report.get("run") or {}).get("source_kind"),
-                    "lang": normalize_lang(record.get("lang")),
+                    "lang": lang,
                     "created": float(record["created"]),
                     "created_at": str(record.get("created_at") or _utc_now()),
                     "updated_at": str(record.get("updated_at") or _utc_now()),
@@ -1310,6 +1534,7 @@ class AuditJobs:
                     "patched_bib": record.get("patched_bib"),
                     "latest_diff": str(record.get("latest_diff") or ""),
                     "follow_up_enabled": bool(record.get("follow_up_enabled", True)),
+                    "initial_audit_completed": initial_audit_completed,
                     "revision_context": copy.deepcopy(report.get("run", {}).get("revision")),
                     "citation_contexts": copy.deepcopy(record.get("citation_contexts") or {}),
                     "claim_checks": copy.deepcopy(report.get("claim_checks")),

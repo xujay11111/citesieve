@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -675,7 +676,19 @@ def test_authenticated_429_caps_retries_and_respects_short_retry_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sleep_calls: list[float] = []
-    monkeypatch.setattr(http_mod.time, "sleep", lambda secs: sleep_calls.append(secs))
+    now = 1000.0
+    coordinator = SourceCoordinator()
+    monkeypatch.setattr(http_mod.time, "time", lambda: now)
+
+    def sleep(secs: float) -> None:
+        nonlocal now
+        sleep_calls.append(secs)
+        assert coordinator.paused("api.semanticscholar.org", "s2-valid") == (
+            now + 1.0, "HTTP 429 rate limited on api.semanticscholar.org"
+        )
+        now += secs
+
+    monkeypatch.setattr(http_mod.time, "sleep", sleep)
 
     calls = 0
     retry_after_header = "1"
@@ -689,7 +702,7 @@ def test_authenticated_429_caps_retries_and_respects_short_retry_after(
     monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _RateLimitedOpener())
 
     # With an API key and Retry-After <= 5s, cap to at most 1 retry (2 attempts total)
-    rt_short = Runtime(semantic_scholar_key="s2-valid")
+    rt_short = Runtime(semantic_scholar_key="s2-valid", source_coordinator=coordinator)
     with use_runtime(rt_short):
         with pytest.raises(ApiRequestError, match="HTTP 429"):
             http_get("https://api.semanticscholar.org/graph/v1/paper/search?query=test", retries=5)
@@ -734,6 +747,71 @@ def test_http_get_retry_short_circuits_when_peer_pauses_host_between_attempts(
             http_get("https://api.example.org/works", retries=3)
     # Must abort immediately after sleep without making a 2nd network request
     assert calls == 1
+
+
+@pytest.mark.parametrize("fetch", [http_get, fetch_text])
+def test_rate_limit_shared_cooldown_expires_and_requests_recover(
+    monkeypatch: pytest.MonkeyPatch, fetch: Any
+) -> None:
+    now = 1000.0
+    calls = 0
+    host = "api.example.org"
+    coordinator = SourceCoordinator(default_concurrency=1)
+    original_slot = http_mod.source_slot
+
+    @contextmanager
+    def observe_slot(url: str):
+        with original_slot(url):
+            try:
+                yield
+            finally:
+                if calls == 1:
+                    assert coordinator.paused(host, "") == (now + 8, f"HTTP 429 rate limited on {host}")
+
+    class Opener:
+        def open(self, req: urllib.request.Request, timeout: float) -> _FakeResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise _http_error(req.full_url, 429, headers={"Retry-After": "8"})
+            return _FakeResponse(b'{"title":"Recovered"}', url=req.full_url)
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: Opener())
+    monkeypatch.setattr(http_mod, "source_slot", observe_slot)
+    monkeypatch.setattr(http_mod.time, "time", lambda: now)
+    with use_runtime(Runtime(source_coordinator=coordinator)):
+        with pytest.raises(ApiRequestError, match="HTTP 429"):
+            fetch(f"https://{host}/record")
+    assert coordinator.paused(host, "") == (now + 8, f"HTTP 429 rate limited on {host}")
+    with use_runtime(Runtime(source_coordinator=coordinator)):
+        with pytest.raises(ApiRequestError, match="source paused"):
+            fetch(f"https://{host}/other-record")
+    assert calls == 1
+
+    now += 8
+    with use_runtime(Runtime(source_coordinator=coordinator)):
+        assert fetch(f"https://{host}/other-record")
+    assert calls == 2
+    assert coordinator.paused(host, "") is None
+
+
+@pytest.mark.parametrize("fetch", [http_get, fetch_text])
+def test_rate_limit_of_redirect_destination_does_not_pause_origin(
+    monkeypatch: pytest.MonkeyPatch, fetch: Any
+) -> None:
+    destination = "https://publisher.example.org/final"
+
+    class Opener:
+        def open(self, req: urllib.request.Request, timeout: float) -> _FakeResponse:
+            raise _http_error(destination, 429, headers={"X-RateLimit-Remaining": "0"})
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: Opener())
+    rt = Runtime(source_coordinator=SourceCoordinator())
+    with use_runtime(rt):
+        with pytest.raises(ApiRequestError, match="HTTP 429 rate limited on publisher.example.org"):
+            fetch("https://doi.org/10.1000/example")
+    assert rt.paused_source("publisher.example.org") is not None
+    assert rt.paused_source("doi.org") is None
 
 
 def test_sources_package_exports_and_no_core_dependency() -> None:
@@ -793,3 +871,74 @@ def test_sources_package_exports_and_no_core_dependency() -> None:
         check=False,
     )
     assert proc.returncode == 0, f"Unexpected citesieve.core import: {proc.stderr}"
+
+
+@pytest.mark.parametrize("fetch", [http_get, fetch_text])
+def test_service_unavailable_retry_after_pauses_peer_requests(
+    monkeypatch: pytest.MonkeyPatch, fetch: Any
+) -> None:
+    now = 1000.0
+    calls = 0
+
+    class UnavailableOpener:
+        def open(self, req: urllib.request.Request, timeout: float) -> _FakeResponse:
+            nonlocal calls
+            calls += 1
+            raise _http_error(req.full_url, 503, headers={"Retry-After": "120"})
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: UnavailableOpener())
+    monkeypatch.setattr(http_mod.time, "time", lambda: now)
+    monkeypatch.setattr(http_mod.time, "sleep", lambda delay: pytest.fail(f"Unexpected sleep: {delay}"))
+    coordinator = SourceCoordinator()
+    with use_runtime(Runtime(source_coordinator=coordinator)):
+        with pytest.raises(ApiRequestError, match="HTTP 503"):
+            fetch("https://api.example.org/unavailable")
+    assert coordinator.paused("api.example.org", "") == (now + 120, "HTTP 503")
+    with use_runtime(Runtime(source_coordinator=coordinator)):
+        with pytest.raises(ApiRequestError, match="source paused"):
+            fetch("https://api.example.org/another-query")
+    assert calls == 1
+
+
+def test_json_null_response_does_not_cache_a_false_absence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    url = "https://api.example.org/record"
+    responses = iter([b"null", b'{"title": "Recovered"}'])
+
+    class Opener:
+        def open(self, req: urllib.request.Request, timeout: float) -> _FakeResponse:
+            return _FakeResponse(next(responses), url=req.full_url)
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: Opener())
+    with use_runtime(Runtime(cache_dir=tmp_path)):
+        # Previous versions could persist JSON null for a full cache TTL.
+        cache_set(url, None)
+        with pytest.raises(ApiRequestError, match="Unexpected null JSON response"):
+            http_get(url)
+        assert http_get(url) == {"title": "Recovered"}
+        assert http_get(url) == {"title": "Recovered"}
+
+
+@pytest.mark.parametrize("fetch", [http_get, fetch_text])
+def test_body_read_deadline_rejects_a_late_eof(
+    monkeypatch: pytest.MonkeyPatch, fetch: Any
+) -> None:
+    now = 0.0
+
+    class SlowResponse(_FakeResponse):
+        def read(self, amt: int = -1) -> bytes:
+            nonlocal now
+            chunk = super().read(amt)
+            if not chunk:
+                now += 3.0
+            return chunk
+
+    class Opener:
+        def open(self, req: urllib.request.Request, timeout: float) -> _FakeResponse:
+            return SlowResponse(b"{}", url=req.full_url)
+
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now)
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: Opener())
+    with pytest.raises(ApiRequestError, match="HTTP response read deadline exceeded"):
+        fetch("https://api.example.org/data", timeout=2.0)

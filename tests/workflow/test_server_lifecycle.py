@@ -1,4 +1,4 @@
-"""Loopback end-to-end lifecycle & security tests for WorkbenchServer across all 11 /api/* endpoints."""
+"""Loopback end-to-end lifecycle & security tests for WorkbenchServer across the /api/* endpoints."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from citesieve import sources
+from citesieve.workflow import jobs
 from citesieve.workflow.server import create_server
 
 
@@ -44,6 +45,193 @@ def _request(
         return resp.status, {k.lower(): v for k, v in resp.getheaders()}, raw
     finally:
         conn.close()
+
+
+@pytest.mark.loopback
+@pytest.mark.parametrize("terminal_status", ["cancelled", "failed"])
+def test_incomplete_workbench_job_refuses_exports(
+    terminal_status: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result_published = threading.Event()
+    finish_audit = threading.Event()
+
+    def verify(entries: list[dict[str, Any]], **kwargs: Any) -> list[dict[str, Any]]:
+        result = jobs.unverified_reference(entries[0], RuntimeError("source unavailable"), lang="en")
+        kwargs["on_result"](result)
+        result_published.set()
+        if not finish_audit.wait(timeout=10):
+            raise RuntimeError("test did not release the audit")
+        if terminal_status == "failed":
+            raise RuntimeError("audit failed")
+        return [result]
+
+    monkeypatch.setattr(jobs, "PROGRESS_INTERVAL", 0)
+    monkeypatch.setattr(jobs, "verify_entries", verify)
+    monkeypatch.setattr(
+        jobs,
+        "review_reference",
+        lambda entry, result, **kwargs: {**result, "evidence_id": "followed-up"},
+    )
+    server = create_server(host="127.0.0.1", port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    headers = {"X-CiteSieve-Token": server.token}
+    try:
+        st, _, raw = _request(
+            server.server_port,
+            "POST",
+            "/api/jobs",
+            body={
+                "filename": "refs.bib",
+                "entries": [
+                    {"ID": "first", "ENTRYTYPE": "article", "title": "First"},
+                    {"ID": "second", "ENTRYTYPE": "article", "title": "Second"},
+                ],
+                "settings": {"follow_up": False, "cache": False},
+            },
+            headers=headers,
+        )
+        assert st == 202
+        path = f"/api/jobs/{json.loads(raw)['id']}"
+        assert result_published.wait(timeout=5)
+        st, _, raw = _request(server.server_port, "POST", f"{path}/delete", headers=headers)
+        assert st == 409
+        assert json.loads(raw)["code"] == "JOB_ACTIVE"
+
+        def assert_export_conflict(status: str) -> None:
+            for method, suffix in [
+                *(("GET", f"export/{fmt}") for fmt in ("html", "md", "json", "csv", "bib", "patch")),
+                ("POST", "revise"),
+                ("POST", "enrich"),
+            ]:
+                st, response_headers, raw = _request(
+                    server.server_port,
+                    method,
+                    f"{path}/{suffix}",
+                    body={} if method == "POST" else None,
+                    headers=headers,
+                )
+                assert st == 409, (suffix, raw)
+                assert "content-disposition" not in response_headers
+                payload = json.loads(raw)
+                assert payload["code"] == "JOB_NOT_COMPLETED"
+                assert status in payload["error"]
+
+        def wait_for_terminal_job() -> dict[str, Any]:
+            for _ in range(100):
+                st, _, raw = _request(server.server_port, "GET", path, headers=headers)
+                assert st == 200
+                snapshot = json.loads(raw)
+                if snapshot["status"] != "running":
+                    return snapshot
+                time.sleep(0.01)
+            pytest.fail("Audit did not settle")
+
+        assert_export_conflict("running")
+        if terminal_status == "cancelled":
+            st, _, _ = _request(server.server_port, "POST", f"{path}/cancel", headers=headers)
+            assert st == 200
+        finish_audit.set()
+        snapshot = wait_for_terminal_job()
+        assert snapshot["status"] == terminal_status
+        assert snapshot["report"]["run"]["completed"] is False
+        assert snapshot["report"]["references"][0]["key"] == "first"
+        assert_export_conflict(terminal_status)
+
+        st, _, raw = _request(
+            server.server_port,
+            "POST",
+            f"{path}/continue",
+            body={"keys": ["first"]},
+            headers=headers,
+        )
+        assert st == 202
+        assert json.loads(raw)["target_keys"] == ["first"]
+        snapshot = wait_for_terminal_job()
+        assert snapshot["status"] == terminal_status
+        assert snapshot["report"]["run"]["completed"] is False
+        assert snapshot["report"]["references"][0]["evidence_id"] == "followed-up"
+        assert_export_conflict(terminal_status)
+    finally:
+        finish_audit.set()
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.loopback
+def test_history_deletion_prevents_a_delayed_snapshot_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        jobs,
+        "verify_entries",
+        lambda entries, **kwargs: [
+            jobs.unverified_reference(entries[0], RuntimeError("source unavailable"), lang="en")
+        ],
+    )
+    pending_write = threading.Event()
+    release_write = threading.Event()
+    original_write = jobs.AuditJobs._write_snapshot
+
+    def delay_final_write(
+        manager: jobs.AuditJobs, job_id: str, version: int, encoded: str
+    ) -> None:
+        if json.loads(encoded)["status"] == "completed":
+            pending_write.set()
+            assert release_write.wait(timeout=10)
+        original_write(manager, job_id, version, encoded)
+
+    monkeypatch.setattr(jobs.AuditJobs, "_write_snapshot", delay_final_write)
+    server = create_server(port=0, state_dir=tmp_path)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_port
+    headers = {"X-CiteSieve-Token": server.token}
+    try:
+        assert _request(port, "GET", "/api/jobs")[0] == 403
+        st, _, raw = _request(
+            port,
+            "POST",
+            "/api/jobs",
+            body={
+                "filename": "refs.bib",
+                "entries": [{"ID": "first", "ENTRYTYPE": "article", "title": "First"}],
+                "settings": {"follow_up": False, "cache": False},
+            },
+            headers=headers,
+        )
+        assert st == 202
+        job_id = json.loads(raw)["id"]
+        delete_path = f"/api/jobs/{job_id}/delete"
+        assert pending_write.wait(timeout=5)
+        assert server.jobs.snapshots.path(job_id).exists()
+
+        st, _, raw = _request(port, "GET", "/api/jobs", headers=headers)
+        assert st == 200
+        [summary] = json.loads(raw)["jobs"]
+        assert summary == {
+            "id": job_id,
+            "filename": "refs.bib",
+            "status": "completed",
+            "created_at": summary["created_at"],
+            "updated_at": summary["updated_at"],
+            "progress": {"checked": 1, "total": 1, "phase": "completed"},
+            "risk_counts": server.jobs.get(job_id)["report"]["summary"]["risk_counts"],
+        }
+        assert _request(port, "POST", delete_path)[0] == 403
+        st, _, raw = _request(port, "POST", delete_path, headers=headers)
+        assert st == 200
+        assert json.loads(raw) == {"id": job_id, "deleted": True}
+        assert _request(port, "POST", delete_path, headers=headers)[0] == 404
+        assert _request(port, "GET", f"/api/jobs/{job_id}", headers=headers)[0] == 404
+        st, _, raw = _request(port, "GET", "/api/jobs", headers=headers)
+        assert st == 200
+        assert json.loads(raw) == {"jobs": []}
+    finally:
+        release_write.set()
+        server.shutdown()
+        server.server_close()
+    assert not server.jobs.snapshots.path(job_id).exists()
+    with create_server(port=0, state_dir=tmp_path) as restarted:
+        assert restarted.jobs.list_recent() == []
 
 
 @pytest.mark.loopback
@@ -141,6 +329,7 @@ def test_workbench_server_full_lifecycle_and_security(tmp_path: Path) -> None:
             patch.object(sources, "search_acl_anthology", return_value=[]),
             patch.object(sources, "search_dblp", return_value=[]),
             patch.object(sources, "search_semantic_scholar", return_value=[]),
+            patch.object(sources, "search_europe_pmc", return_value=[]),
             patch.object(sources, "fetch_crossref_doi", return_value=cr_rec),
         ):
             st, _, raw = _request(
@@ -254,6 +443,13 @@ def test_workbench_server_full_lifecycle_and_security(tmp_path: Path) -> None:
                 if json.loads(raw)["status"] != "running":
                     break
                 time.sleep(0.05)
+            followed_up = json.loads(raw)
+            assert followed_up["status"] == "completed"
+            assert followed_up["acknowledgements"]["he2016"]["acknowledged"] is False
+            st, _, _ = _request(
+                port, "GET", f"/api/jobs/{job_id}/export/json", headers=auth_headers
+            )
+            assert st == 200
 
             # 12. POST /api/jobs/<id>/cancel (endpoint #5)
             st, _, raw = _request(
@@ -370,7 +566,65 @@ def test_workbench_server_full_lifecycle_and_security(tmp_path: Path) -> None:
     restarted = create_server(host="127.0.0.1", port=0, state_dir=state_dir)
     try:
         restored = restarted.jobs.get(job_id)
-        assert restored["acknowledgements"]["he2016"]["acknowledged"] is True
-        assert restored["report"]["references"][0]["acknowledged"] is True
+        assert restored["acknowledgements"] == followed_up["acknowledgements"]
+        assert restored["acknowledgements"]["he2016"]["note"] == "Verified against CVPR proceedings"
+        assert "acknowledged" not in restored["report"]["references"][0]
     finally:
         restarted.server_close()
+
+
+def test_revision_comparison_distinguishes_removed_and_resolved() -> None:
+    def snapshot(**levels: str) -> dict[str, Any]:
+        return {
+            "lang": "en",
+            "cancel": threading.Event(),
+            "report": {
+                "references": [
+                    {"key": key, "hallucination_risk": {"level": level}}
+                    for key, level in levels.items()
+                ],
+            },
+        }
+
+    manager = jobs.AuditJobs()
+    try:
+        manager.jobs["old"] = snapshot(removed="high", fixed="medium", same="low")
+        manager.jobs["new"] = snapshot(added="medium", fixed="none", same="low")
+        result = manager.compare_jobs("old", "new")
+        assert result["resolved_keys"] == ["fixed"]
+        assert result["changes"] == [
+            {"key": "added", "before": None, "after": "medium"},
+            {"key": "fixed", "before": "medium", "after": "none"},
+            {"key": "removed", "before": "high", "after": None},
+        ]
+    finally:
+        manager.close()
+
+
+@pytest.mark.loopback
+def test_only_binary_previews_get_base64_overhead(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    from citesieve.project import intake
+    from citesieve.workflow import server as web
+
+    for module in (intake, web):
+        monkeypatch.setattr(module, "MAX_PROJECT_BYTES", 300)
+        monkeypatch.setattr(module, "MAX_REQUEST_BYTES", 300)
+    with web.create_server(port=0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        headers = {"X-CiteSieve-Token": server.token}
+        try:
+            with patch.object(intake, "_preview_zip", return_value={"format": "zip"}) as unzip:
+                def post(path, body):
+                    return _request(server.server_port, "POST", path, body=body, headers=headers)[0]
+
+                payload = {"filename": "a.zip", "content_base64": base64.b64encode(b"x"*300).decode()}
+                assert post("/api/preview", payload) == 200
+                assert post("/api/jobs", payload) == 400
+                assert post("/api/preview", {"content": "x"*310}) == 400
+                payload["content_base64"] = base64.b64encode(b"x"*301).decode()
+                assert post("/api/preview", payload) == 400
+                unzip.assert_called_once()
+        finally:
+            server.shutdown()

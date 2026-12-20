@@ -2,9 +2,11 @@
 
 CiteSieve is evaluated transparently across **both high-difficulty adversarial hallucinations and uncurated real multi-discipline papers**, with **zero `OK`-prefilter circularity**.
 
-## 1. Methodology & Anti-Bias Guarantees
+The live figures below describe historical runs. The current offline gate uses a separate recording of the same 50 public inputs. It reports 1 high, 0 medium, 16 low, 3 unknown and 30 clear. The original 206-case snapshot lacks complete evidence for 133 cases. See the [current validation record](review-validation.md).
 
-1. **No Selection Bias**: Real-paper benchmarks (`scripts/benchmark_runner.py --mode collect`) fetch raw public arXiv source packages / `.bib` / `.bbl` / PDFs and sample up to `--per-paper 25` references deterministically (`random.Random(seed)`) **before** running verification. Difficult entries (webpages, software repos, print books, `et al.` abbreviations, PDF ligatures) are never dropped.
+## 1. Methodology and limitations
+
+1. **Sampling before verification**: Real-paper benchmarks (`scripts/benchmark_runner.py --mode collect`) fetch raw public arXiv source packages / `.bib` / `.bbl` / PDFs and sample up to `--per-paper 25` references deterministically (`random.Random(seed)`) **before** running verification. Difficult entries (webpages, software repos, print books, `et al.` abbreviations, PDF ligatures) are never dropped.
 2. **Full-Pipeline Verification**: Offline replay runs the real `verify_reference` + `compare_entry` + `assess_risk` pipeline while mocking only external network adapters from per-case snapshots (including recorded `source_trace` upstream errors so `UNVERIFIED` / circuit-breaker behavior replays faithfully).
 3. **Release Exit Criteria**:
    - `Recall@retracted`: **100.0%**
@@ -112,7 +114,7 @@ PYTHONPATH=src python scripts/compare_upstream.py
 PYTHONPATH=src python scripts/benchmark_runner.py \
   --mode offline \
   --dataset benchmarks/adversarial_hallucinations.jsonl \
-  --real-snapshot benchmarks/real_public_replay.jsonl \
+  --real-snapshot benchmarks/real_public_recorded.jsonl \
   --strict
 
 # 4. Collect a fresh cross-discipline real-paper snapshot (no OK pre-filtering)

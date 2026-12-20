@@ -9,7 +9,7 @@ Thank you for your interest in contributing to **CiteSieve**! Whether you are fi
 CiteSieve requires **Python 3.10+** (and **Node.js 20+** if running the frontend unit test suite).
 
 ```bash
-git clone https://github.com/XUJay111/citesieve.git
+git clone https://github.com/xujay11111/citesieve.git
 cd citesieve
 
 python -m venv .venv

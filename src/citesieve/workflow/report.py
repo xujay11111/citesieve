@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from citesieve.core.submitted_links import visible_submitted_links
 from citesieve.i18n import normalize_lang, risk_label, status_label, t
 from citesieve.models import ENTRY_STATUSES, RISK_LEVELS, RISK_ORDER
-from citesieve.workflow.html_report import render_html_report
+from citesieve.workflow.html_report import (
+    is_original_visible,
+    locator_fields,
+    locator_state_label,
+    matching_source_label,
+    rejected_candidate_text,
+    rejected_candidates,
+    render_html_report,
+    submitted_resource_review,
+)
 
 
 def _clean_md_value(value: Any, lang: str) -> str:
@@ -49,7 +61,9 @@ def _safe_url(value: Any) -> str:
         parsed = urlsplit(raw)
     except ValueError:
         return ""
-    return raw if parsed.scheme in {"http", "https"} and parsed.hostname else ""
+    if parsed.scheme in {"http", "https"} and parsed.hostname and not (parsed.username or parsed.password):
+        return raw
+    return ""
 
 
 def _risk_level(ref: dict[str, Any]) -> str:
@@ -69,43 +83,88 @@ def _risk_level(ref: dict[str, Any]) -> str:
     return "low"
 
 
-def _render_entry_detail_md(ref: dict[str, Any], lang: str) -> list[str]:
-    lvl = _risk_level(ref)
-    status = str(ref.get("status") or "UNVERIFIED")
-    key = str(ref.get("key") or "unknown")
-    orig = ref.get("original_fields") or {}
-    api = ref.get("api_data") or {}
-    checks = ref.get("checks") or {}
+def _matching_md_text(value: Any) -> str:
+    text = html.escape(str(value).replace("\n", " ").replace("\r", " "), quote=False)
+    return re.sub(r"([\\`*_\[\]{}()!|#~])", r"\\\1", text)
 
-    lines: list[str] = [
-        f"### `{key}` — {risk_label(lvl, lang)} ({status_label(status, lang)})",
-        "",
-    ]
-    if ref.get("retracted"):
-        lines.append(f"> **{t('report.retracted_warning', lang=lang)}**")
+
+def _render_matching_records_md(ref: dict[str, Any], lang: str, *, include_key: bool = False) -> list[str]:
+    records = ref.get("corroborating_records") or []
+    if not records:
+        return []
+    title = "多来源一致" if lang == "zh" else "Matching records"
+    heading = f"**{title}**"
+    if include_key:
+        heading += f" — {_matching_md_text(ref.get('key') or '')}"
+    lines = [heading, ""]
+    for record in records:
+        source = _matching_md_text(matching_source_label(record, lang))
+        parts = [_matching_md_text(record.get("title") or ("未提供" if lang == "zh" else "—"))]
+        for field in ("year", "venue"):
+            if record.get(field):
+                parts.append(_matching_md_text(record[field]))
+        if record.get("doi"):
+            doi = str(record["doi"])
+            parts.append(f"DOI: [{_matching_md_text(doi)}](https://doi.org/{quote(doi, safe='/')})")
+        if record.get("arxiv_id"):
+            parts.append(f"arXiv: {_matching_md_text(record['arxiv_id'])}")
+        url = _safe_url(record.get("url"))
+        if url:
+            label = "来源链接" if lang == "zh" else "Source Link"
+            escaped_url = html.escape(quote(url, safe=":/?@&=+$,;#%~[]!-.*'"), quote=False)
+            parts.append(f"[{label}](<{escaped_url}>)")
+        lines.append(f"- **{source}** — {' · '.join(parts)}")
+    lines.append("")
+    return lines
+
+
+def _render_manual_evidence_md(ref: dict[str, Any], lang: str, *, include_key: bool = False) -> list[str]:
+    lines: list[str] = []
+    suffix = f" — {_matching_md_text(ref.get('key') or '')}" if include_key else ""
+    if ref.get("manual_only"):
+        instruction = "此条目需人工核实。" if lang == "zh" else "This entry requires manual verification."
+        lines.extend([instruction + suffix, ""])
+    if is_original_visible(ref):
+        heading = "原始引用" if lang == "zh" else "Original reference"
+        lines.extend([f"**{heading}**{suffix}", "", _matching_md_text(ref["raw_reference"]), ""])
+    records = rejected_candidates(ref)
+    if records:
+        heading = "已排除候选（待人工核实）" if lang == "zh" else "Rejected candidates (manual verification required)"
+        lines.extend([f"**{heading}**{suffix}", ""])
+        for record in records:
+            lines.append("- " + " · ".join(_matching_md_text(part) for part in rejected_candidate_text(record, lang)))
         lines.append("")
+    return lines
 
-    meta_parts: list[str] = []
-    if ref.get("source"):
-        score = ref.get("match_score")
-        score_str = f"{float(score):.1f}%" if score is not None else "—"
-        if lang == "zh":
-            meta_parts.append(f"验证来源：`{ref['source']}`（相似度 {score_str}）")
-        else:
-            meta_parts.append(f"Source: `{ref['source']}` (similarity {score_str})")
-    ev_url = _safe_url(ref.get("evidence_url") or api.get("url"))
-    if ev_url:
-        link_text = "来源链接" if lang == "zh" else "Source Link"
-        meta_parts.append(f"[{link_text}]({ev_url})")
-    api_doi = str(api.get("doi") or "").strip()
-    if api_doi:
-        meta_parts.append(f"DOI: [{api_doi}](https://doi.org/{quote(api_doi, safe='/')})")
-    if ref.get("acknowledged"):
-        meta_parts.append("已人工确认" if lang == "zh" else "Acknowledged")
-    if meta_parts:
-        lines.append(" · ".join(meta_parts))
-        lines.append("")
 
+def _render_locator_lookup_md(ref: dict[str, Any], lang: str, *, include_key: bool = False) -> list[str]:
+    lookup = ref.get("locator_lookup")
+    if not isinstance(lookup, dict):
+        return []
+    title = "卷页定位候选" if lang == "zh" else "Volume and page lookup candidates"
+    heading = f"**{title}** — {locator_state_label(lookup.get('state'), lang)}"
+    if include_key:
+        heading += f" — {_matching_md_text(ref.get('key') or '')}"
+    instruction = "原始引用缺少题名，请根据卷页等信息人工确认候选。" if lang == "zh" else "The submitted citation lacks a title. Compare candidates manually using the volume and page details."
+    if lookup.get("state") == "failed" and lookup.get("records"):
+        instruction = "本次检索失败，以下为上次的候选。" if lang == "zh" else "Lookup failed. Showing previous candidates."
+    input_label = "原始引用" if lang == "zh" else "Submitted citation"
+    original = " · ".join(f"{label}: {_matching_md_text(value)}" for label, value in locator_fields(ref.get("original_fields") or {}, lang))
+    lines = [heading, "", instruction, "", f"**{input_label}**: {original}", ""]
+    for record in lookup.get("records") or []:
+        parts = [f"{label}: {_matching_md_text(value)}" for label, value in locator_fields(record, lang)]
+        url = _safe_url(record.get("url"))
+        if url:
+            label = "来源链接" if lang == "zh" else "Source Link"
+            escaped_url = html.escape(quote(url, safe=":/?@&=+$,;#%~[]!-.*'"), quote=False)
+            parts.append(f"[{label}](<{escaped_url}>)")
+        lines.append(f"- {' · '.join(parts)}")
+    lines.append("")
+    return lines
+
+
+def _field_diff_md(ref: dict, orig: dict, api: dict, checks: dict, lang: str) -> list[str]:
+    lines = []
     # 4-column Field Diff table
     lines.append(
         f"| {t('report.field', lang=lang)} | {t('report.input_value', lang=lang)} "
@@ -170,6 +229,79 @@ def _render_entry_detail_md(ref: dict[str, Any], lang: str) -> list[str]:
             f"| {_clean_md_value(src_val, lang)} | {t(f'check.{state}', lang=lang)} |"
         )
     lines.append("")
+    return lines
+
+
+def _render_submitted_links_md(
+    ref: dict[str, Any], lang: str, *, include_key: bool = False,
+) -> list[str]:
+    links = visible_submitted_links(ref)
+    if not links:
+        return []
+    title = "原文声明链接（未核实）" if lang == "zh" else "Submitted links (unverified)"
+    heading = f"**{title}**"
+    if include_key:
+        heading += f" — {_matching_md_text(ref.get('key') or '')}"
+    lines = [heading, ""]
+    for link in links:
+        field = link["field"]
+        url = link["url"]
+        destination = html.escape(quote(url, safe=":/?#@!$&*+,;=%-._~"), quote=False)
+        lines.append(f"- {field}: [{_matching_md_text(url)}]({destination})")
+        if link.get("resource"):
+            fields, guidance = submitted_resource_review(link["resource"], lang)
+            lines.append("  - " + " · ".join(
+                f"{_matching_md_text(label)}: {_matching_md_text(value)}" for label, value in fields
+            ))
+            lines.append(f"  - {_matching_md_text(guidance)}")
+    lines.append("")
+    return lines
+
+
+def _render_entry_detail_md(ref: dict[str, Any], lang: str) -> list[str]:
+    lvl = _risk_level(ref)
+    status = str(ref.get("status") or "UNVERIFIED")
+    key = str(ref.get("key") or "unknown")
+    orig = ref.get("original_fields") or {}
+    api = ref.get("api_data") or {}
+    checks = ref.get("checks") or {}
+
+    lines: list[str] = [
+        f"### `{key}` — {risk_label(lvl, lang)} ({status_label(status, lang)})",
+        "",
+    ]
+    if ref.get("retracted"):
+        lines.append(f"> **{t('report.retracted_warning', lang=lang)}**")
+        lines.append("")
+
+    meta_parts: list[str] = []
+    if ref.get("source"):
+        score = ref.get("match_score")
+        score_str = f"{float(score):.1f}%" if score is not None else "—"
+        if lang == "zh":
+            meta_parts.append(f"验证来源：`{ref['source']}`（相似度 {score_str}）")
+        else:
+            meta_parts.append(f"Source: `{ref['source']}` (similarity {score_str})")
+    ev_url = _safe_url(ref.get("evidence_url") or api.get("url"))
+    if ev_url:
+        link_text = "来源链接" if lang == "zh" else "Source Link"
+        meta_parts.append(f"[{link_text}]({ev_url})")
+    api_doi = str(api.get("doi") or "").strip()
+    if api_doi:
+        meta_parts.append(f"DOI: [{api_doi}](https://doi.org/{quote(api_doi, safe='/')})")
+    if ref.get("acknowledged"):
+        meta_parts.append("已人工确认" if lang == "zh" else "Acknowledged")
+    if meta_parts:
+        lines.append(" · ".join(meta_parts))
+        lines.append("")
+
+    if not (ref.get("locator_lookup") or {}).get("records"):
+        lines.extend(_field_diff_md(ref, orig, api, checks, lang))
+
+    lines.extend(_render_matching_records_md(ref, lang))
+    lines.extend(_render_locator_lookup_md(ref, lang))
+    lines.extend(_render_submitted_links_md(ref, lang))
+    lines.extend(_render_manual_evidence_md(ref, lang))
 
     reasons = list((ref.get("hallucination_risk") or {}).get("reasons") or [])
     if reasons:
@@ -179,6 +311,8 @@ def _render_entry_detail_md(ref: dict[str, Any], lang: str) -> list[str]:
         lines.append("")
 
     issues = list(ref.get("issues") or [])
+    if ref.get("locator_lookup"):
+        issues = [issue for issue in issues if issue not in reasons]
     if issues:
         issue_hdr = "问题明细" if lang == "zh" else "Issues"
         lines.append(f"**{issue_hdr}**:")
@@ -229,7 +363,7 @@ def report_markdown(report: dict[str, Any], *, lang: str = "zh") -> str:
     total_n = coverage.get("bibliography_entries", len(references))
     selected_input = _clean_md_value(run.get("selected_input") or "references", lang)
     checked_at = _clean_md_value(run.get("checked_at") or "", lang)
-    tool_version = _clean_md_value(run.get("tool_version") or "0.2.0", lang)
+    tool_version = _clean_md_value(run.get("tool_version") or "—", lang)
 
     # Lines 1-28: Single H1 + Metadata + Executive Risk & Status Summary Table
     lines: list[str] = [
@@ -249,14 +383,14 @@ def report_markdown(report: dict[str, Any], *, lang: str = "zh") -> str:
     if lang == "zh":
         lines.extend(
             [
-                "| 幻觉风险等级 | 数量 | 核验状态 | 数量 |",
+                "| 复核等级 | 数量 | 核验状态 | 数量 |",
                 "| --- | ---: | --- | ---: |",
             ]
         )
     else:
         lines.extend(
             [
-                "| Hallucination Risk | Count | Verification Status | Count |",
+                "| Review Level | Count | Verification Status | Count |",
                 "| --- | ---: | --- | ---: |",
             ]
         )
@@ -285,28 +419,32 @@ def report_markdown(report: dict[str, Any], *, lang: str = "zh") -> str:
     ]
     clean = [r for r in sorted_refs if not r.get("retracted") and _risk_level(r) == "none"]
 
-    # Section 1: High & Medium Risk / Retracted
     s1_title = (
-        f"## 1. 疑似幻觉与撤稿预警（高/中风险，共 {len(high_med)} 条）"
+        f"## 1. 高优先级复核、重点复核与撤稿预警（共 {len(high_med)} 条）"
         if lang == "zh"
-        else f"## 1. Suspected Hallucinations & Retracted (High & Medium Risk, {len(high_med)})"
+        else f"## 1. High priority, Needs review, and retractions ({len(high_med)})"
     )
     lines.extend([s1_title, ""])
     if not high_med:
-        lines.extend(["无高/中风险条目。" if lang == "zh" else "No high or medium risk entries.", ""])
+        lines.extend([
+            "暂无此类条目。" if lang == "zh" else "No entries in this section.",
+            "",
+        ])
     else:
         for ref in high_med:
             lines.extend(_render_entry_detail_md(ref, lang))
 
-    # Section 2: Low & Unknown Risk
     s2_title = (
-        f"## 2. 书目瑕疵与无法判断（低风险/未知，共 {len(low_unk)} 条）"
+        f"## 2. 书目瑕疵与无法判断（共 {len(low_unk)} 条）"
         if lang == "zh"
-        else f"## 2. Bibliographic Defects & Unknown (Low & Unknown Risk, {len(low_unk)})"
+        else f"## 2. Minor issues and Inconclusive ({len(low_unk)})"
     )
     lines.extend([s2_title, ""])
     if not low_unk:
-        lines.extend(["无低风险或无法判断条目。" if lang == "zh" else "No low or unknown risk entries.", ""])
+        lines.extend([
+            "暂无此类条目。" if lang == "zh" else "No entries in this section.",
+            "",
+        ])
     else:
         for ref in low_unk:
             lines.extend(_render_entry_detail_md(ref, lang))
@@ -332,6 +470,11 @@ def report_markdown(report: dict[str, Any], *, lang: str = "zh") -> str:
             score = f"{float(ref.get('match_score') or 0):.1f}%"
             lines.append(f"| `{ref.get('key', '')}` | {title} | {year} | {src} | {score} |")
         lines.append("")
+        for ref in clean:
+            lines.extend(_render_matching_records_md(ref, lang, include_key=True))
+            lines.extend(_render_locator_lookup_md(ref, lang, include_key=True))
+            lines.extend(_render_submitted_links_md(ref, lang, include_key=True))
+            lines.extend(_render_manual_evidence_md(ref, lang, include_key=True))
 
     # Optional section: Duplicate citations
     duplicates = list(report.get("duplicates") or [])

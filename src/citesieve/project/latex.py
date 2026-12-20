@@ -581,7 +581,7 @@ def collect_latex_project(
 
         for bbl_path in bbl_paths:
             try:
-                parsed_bbl = inspect_bbl(bbl_path)
+                parsed_bbl = inspect_bbl(bbl_path, disambiguate_keys=False)
                 all_entries.extend(parsed_bbl.entries)
                 if not parsed_bbl.entries:
                     diagnostics.extend(parsed_bbl.diagnostics)
@@ -598,7 +598,7 @@ def collect_latex_project(
     # Detect duplicate citation keys across collected .bib files
     key_counts = Counter(entry.get("ID", "") for entry in all_entries if entry.get("ID"))
     for dup_key, count in key_counts.items():
-        if count > 1:
+        if count > 1 and source_format != "bbl":
             diagnostics.append(
                 {
                     "code": "DUPLICATE_KEY",
@@ -620,7 +620,11 @@ def collect_latex_project(
         for entry in resolved_entries
         if str(entry.get("ENTRYTYPE", "")).lower() != "xdata"
     ]
-    entry_ids = {entry.get("ID", "") for entry in bib_entries}
+    if source_format == "bbl":
+        from citesieve.project.bbl import disambiguate_bbl_keys
+
+        diagnostics.extend(disambiguate_bbl_keys(bib_entries))
+    entry_ids = {entry.get("_original_key", entry["ID"]) for entry in bib_entries}
 
     cited_keys: list[str] = []
     uncited_keys: list[str] = []
@@ -635,12 +639,12 @@ def collect_latex_project(
             selected_entries = list(bib_entries)
             uncited_keys = []
         else:
-            selected_entries = [e for e in bib_entries if e.get("ID") in cited_set]
-            uncited_keys = [e.get("ID", "") for e in bib_entries if e.get("ID") not in cited_set]
+            selected_entries = [e for e in bib_entries if e.get("_original_key", e["ID"]) in cited_set]
+            uncited_keys = [e["ID"] for e in bib_entries if e.get("_original_key", e["ID"]) not in cited_set]
 
         for entry in selected_entries:
             key = entry.get("ID", "")
-            entry["_citation_locations"] = list(citations.get(key, []))
+            entry["_citation_locations"] = [] if "_original_key" in entry else list(citations.get(key, []))
 
         if missing_keys:
             diagnostics.append(
@@ -659,6 +663,7 @@ def collect_latex_project(
             diagnostics.append(
                 {
                     "code": "UNUSED_ENTRIES",
+                    "count": len(uncited_keys),
                     "message": t("diag.UNUSED_ENTRIES", lang="zh", count=len(uncited_keys)),
                     "severity": "warning",
                 }

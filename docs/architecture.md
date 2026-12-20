@@ -1,4 +1,4 @@
-# CiteSieve Architecture & Cross-Module Contracts (`v0.2.0`)
+# CiteSieve Architecture & Cross-Module Contracts (`v0.3.0b1`)
 
 This document is the authoritative contract between CiteSieve's five subsystems:
 `core`, `sources`, `project`, `workflow`, and `web`. Every implementation and
@@ -214,7 +214,7 @@ Internal layout:
 - `project/remote_sources.py`: `parse_openreview_spec`, `fetch_openreview_paper`, `is_pdf_url`, `fetch_pdf_url_paper`
 - `project/grobid.py`: `extract_references_grobid` (XXE-safe TEI-XML parser blocking `169.254.0.0/16` metadata; seamless static PDF fallback on error)
 - `project/claims.py`: `extract_citation_contexts`, `extract_citation_contexts_from_tex` (recursive `.tex` traversal capturing `file`, `line`, `section`, `sentence`, ±1 sentence `context`, `co_cited_keys`)
-- `project/intake.py`: `extract_project_zip`, `preview_input`, `llm_extract_references`, `MAX_PROJECT_BYTES` (50 MB), `MAX_REQUEST_BYTES` (50 MB)
+- `project/intake.py`: `extract_project_zip`, `preview_input`, `llm_extract_references`, `MAX_PROJECT_BYTES` (50 MB), `MAX_REQUEST_BYTES` (50 MiB). Only `/api/preview` allows extra space for base64 encoding and bounded JSON metadata. The decoded file limit remains 50 MiB.
 - `project/bib_patch.py`: `build_bib_patch`, `apply_bib_patch` (span-anchored format-preserving edits + `unified_diff`)
 
 ### `preview_input(payload)` Contract
@@ -304,15 +304,17 @@ Internal layout:
 - `local_request()` validates `Host ∈ {"127.0.0.1", "localhost", "::1"}` and `Origin` (if present) equals `http://<Host>`, executed inside `try/except` with `BrokenPipeError` suppressed cleanly.
 - All mutating endpoints (`POST`) and job-scoped / health `GET` endpoints require header `X-CiteSieve-Token: <token>` from `GET /api/bootstrap`.
 - Strict CSP (`default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'`), `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`.
-- Static assets: `GET /` (`index.html`), `GET /app.js`, `GET /style.css` served from `src/citesieve/web/`.
+- Static assets are allowlisted under `src/citesieve/web/`. The demo, batch runner, PDF viewer, PDF.js renderer and worker are all served locally.
 
-### Locked Endpoints (14 Routes)
+### Workbench endpoints
 
 | Method & Path | Status | Request / Query | Response JSON / Payload |
 | --- | --- | --- | --- |
 | `GET /api/bootstrap` | `200` | — | `{"token", "version", "lang", "supported_langs", "capabilities": {"pdf", "mcp", "assist"}, "recent_jobs": [...]}` |
 | `POST /api/preview` | `200` | `{"filename"?, "content"?, "content_base64"?, "main_tex"?, "format"?, "arxiv_id"?, "openreview_id"?, "pdf_url"?, "grobid_url"?, "provider"?}` | `preview_input(...)` dict (incl. `source_kind`, `citation_contexts`, `tex_files`) |
 | `POST /api/jobs` | `202` | `{"filename", "entries", "diagnostics"?, "raw_bib"?, "citation_contexts"?, "source_kind"?, "settings"?}` | `{"id", "status": "queued"\|"running", "job": <JobSnapshot>}` |
+| `GET /api/jobs` | `200` | — | `{"jobs": [...]}` with filename, timestamps, status, progress and risk counts, newest first |
+| `POST /api/jobs/<id>/delete` | `200` / `409` | `{}` | `{"id", "deleted": true}` or `JOB_ACTIVE` |
 | `GET /api/jobs/<id>` | `200` | — | `<JobSnapshot>`: `{"id", "status", "filename", "parent_job_id", "created_at", "updated_at", "progress", "report", "review_plan", "acknowledgements", "error"}` |
 | `POST /api/jobs/<id>/cancel` | `200` | `{}` | `{"id", "cancelled": true, "status"}` |
 | `POST /api/jobs/<id>/continue` | `202` | `{"keys"?: list[str]}` | `{"id", "status": "running", "target_keys": list[str]}` |
@@ -320,11 +322,15 @@ Internal layout:
 | `POST /api/jobs/<id>/ack` | `200` | `{"key", "acknowledged": bool, "note"?: str}` | `{"id", "key", "acknowledged", "note", "acknowledgements"}` |
 | `POST /api/jobs/<id>/enrich` | `200` | `{"venue_style"?: "preserve"\|"short"\|"full", "keys"?: list[str], "lang"?: str}` | `{"id", "venue_style", "changes", "bib_patch": {"hunks", "patched_bib", "unified_diff", "skipped"}}` |
 | `POST /api/jobs/<id>/claims` | `200` | `{"keys"?: list[str], "contexts"?: dict, "provider"?: dict, "lang"?: str}` | `check_claims(...)` dict (merged into persisted job claim checks) |
-| `GET /api/jobs/<id>/compare/<other_id>` | `200` | — | Convergence delta (`before_risk_counts`, `after_risk_counts`, `delta_risk_counts`, `resolved_keys`, `remaining_risk_keys`, `new_risk_keys`, `summary`) |
+| `GET /api/jobs/<id>/compare/<other_id>` | `200` | — | Convergence delta (`changes` by key with nullable `before` and `after`, `before_risk_counts`, `after_risk_counts`, `delta_risk_counts`, `resolved_keys`, `remaining_risk_keys`, `new_risk_keys`, `summary`) |
 | `GET /api/jobs/<id>/export/<fmt>` | `200` | `<fmt>` ∈ `md\|html\|json\|csv\|bib\|patch`; `?lang=zh\|en` | Attachment bytes with appropriate `Content-Type` and `Content-Disposition` |
 | `GET` / `POST /api/sources/health` | `200` | Query or JSON `{"timeout"?, "grobid_url"?, "settings"?}` | `check_sources_health(...)` dict (incl. `europe_pmc`, `openlibrary`, optional `grobid`) |
 | `POST /api/assist/investigate` | `200` | `{"job_id"?, "key"?, "entry"?, "result"?, "lang"?, "provider"?}` | `{"key", "mode": "deterministic"\|"llm", "summary", "evidence_links", "next_steps", "suggested_queries"}` |
 
+The batch queue runs in the current tab and uses the single-paper endpoints in order. A file requiring extraction review is set aside for the user. The tab holds local PDF file handles for comparison. Snapshots keep reference excerpts and page numbers, without the complete PDF. The renderer highlights text only when the normalized reference matches uniquely on the recorded page.
+
 ### Error Response Convention
+
+Export, enrichment and revision require a completed job. Other execution states return HTTP 409 with code `JOB_NOT_COMPLETED`.
 
 All 4xx/5xx API responses return JSON `{"error": str, "code"?: str}` with clean UTF-8 encoding and never drop the socket silently.

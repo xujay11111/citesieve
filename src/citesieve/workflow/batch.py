@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from citesieve import project, sources
-from citesieve.i18n import normalize_lang
+from citesieve.i18n import normalize_lang, risk_label
 from citesieve.workflow.followup import needs_follow_up, review_reference, unverified_follow_up
 from citesieve.workflow.jobs import make_report
 from citesieve.workflow.pipeline import verify_entries
@@ -210,6 +210,9 @@ def run_batch_audit(
     }
 
 
+_BATCH_RISK_LEVELS = ("high", "medium", "unknown", "low", "none")
+
+
 def batch_summary_markdown(batch_report: dict[str, Any], *, lang: str = "zh") -> str:
     resolved_lang = normalize_lang(lang or batch_report.get("lang") or "zh")
     totals = batch_report.get("totals") or {}
@@ -219,29 +222,30 @@ def batch_summary_markdown(batch_report: dict[str, Any], *, lang: str = "zh") ->
         if resolved_lang == "zh"
         else "# CiteSieve Batch Citation Audit Leaderboard"
     )
+    labels = [risk_label(level, resolved_lang) for level in _BATCH_RISK_LEVELS]
     if resolved_lang == "zh":
-        header = "| 排名 | 论文 / 输入 | 来源 | 文献数 | 已撤稿 | 高危 | 中危 | 未知 | 低危 | 通过 | 重复组 | 耗时(s) |"
+        columns = ["排名", "论文 / 输入", "来源", "文献数", "已撤稿", *labels, "重复组", "耗时(s)"]
         summary_line = (
             f"共核查 **{totals.get('papers', 0)}** 篇文档 / **{totals.get('references', 0)}** 条引用："
-            f"已撤稿 **{totals.get('retracted', 0)}** · 高危 **{totals.get('high', 0)}** · "
-            f"中危 **{totals.get('medium', 0)}** · 未知 **{totals.get('unknown', 0)}** · "
-            f"低危 **{totals.get('low', 0)}** · 通过 **{totals.get('none', 0)}**"
+            f"已撤稿 **{totals.get('retracted', 0)}**"
         )
     else:
-        header = "| Rank | Paper / Input | Source | Refs | Retracted | High | Medium | Unknown | Low | OK | Dup Groups | Time(s) |"
+        columns = ["Rank", "Paper / Input", "Source", "Refs", "Retracted", *labels, "Dup Groups", "Time(s)"]
         summary_line = (
             f"Audited **{totals.get('papers', 0)}** papers / **{totals.get('references', 0)}** references: "
-            f"Retracted **{totals.get('retracted', 0)}** · High **{totals.get('high', 0)}** · "
-            f"Medium **{totals.get('medium', 0)}** · Unknown **{totals.get('unknown', 0)}** · "
-            f"Low **{totals.get('low', 0)}** · Verified **{totals.get('none', 0)}**"
+            f"Retracted **{totals.get('retracted', 0)}**"
         )
+    risk_totals = [
+        f"{label} **{totals.get(level, 0)}**"
+        for level, label in zip(_BATCH_RISK_LEVELS, labels, strict=True)
+    ]
 
     lines = [
         title,
         "",
-        summary_line,
+        " · ".join([summary_line, *risk_totals]),
         "",
-        header,
+        "| " + " | ".join(columns) + " |",
         "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for rank, p in enumerate(papers, 1):
@@ -322,10 +326,11 @@ def batch_summary_html(batch_report: dict[str, Any], *, lang: str = "zh") -> str
     is_zh = resolved_lang == "zh"
 
     heading = "CiteSieve 批量文献核查排行榜" if is_zh else "CiteSieve Batch Citation Audit Leaderboard"
+    labels = [risk_label(level, resolved_lang) for level in _BATCH_RISK_LEVELS]
     cols = (
-        ["排名", "论文 / 输入", "来源", "引用数", "已撤稿", "高危", "中危", "未知", "低危", "通过", "重复组", "耗时(s)"]
+        ["排名", "论文 / 输入", "来源", "引用数", "已撤稿", *labels, "重复组", "耗时(s)"]
         if is_zh
-        else ["Rank", "Paper / Input", "Source", "Refs", "Retracted", "High", "Medium", "Unknown", "Low", "Verified", "Duplicates", "Time(s)"]
+        else ["Rank", "Paper / Input", "Source", "Refs", "Retracted", *labels, "Duplicates", "Time(s)"]
     )
     rows_html: list[str] = []
     for rank, p in enumerate(papers, 1):
@@ -358,8 +363,8 @@ def batch_summary_html(batch_report: dict[str, Any], *, lang: str = "zh") -> str
         ("论文数" if is_zh else "Papers", totals.get("papers", 0), ""),
         ("引用总数" if is_zh else "References", totals.get("references", 0), ""),
         ("已撤稿" if is_zh else "Retracted", totals.get("retracted", 0), "high"),
-        ("高危" if is_zh else "High Risk", totals.get("high", 0), "high"),
-        ("中危" if is_zh else "Medium Risk", totals.get("medium", 0), "med"),
+        (risk_label("high", resolved_lang), totals.get("high", 0), "high"),
+        (risk_label("medium", resolved_lang), totals.get("medium", 0), "med"),
         ("重复组" if is_zh else "Duplicate Groups", totals.get("duplicate_groups", 0), ""),
     ]
     kpis_html = "".join(

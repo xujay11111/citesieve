@@ -15,9 +15,12 @@ from rapidfuzz import fuzz
 from citesieve import core, sources
 from citesieve.workflow.pipeline import (
     candidate_identity,
+    distant_title_candidate,
     entry_arxiv_id,
     is_non_paper_url_entry,
     record_arxiv_id,
+    unrelated_component,
+    verify_reference,
 )
 
 # Choices requiring explicit user/input revision — never auto-cleared by a later lookup.
@@ -96,7 +99,7 @@ def _is_benign_matched_warning(result: dict[str, Any]) -> bool:
 def needs_follow_up(result: dict[str, Any]) -> bool:
     """Return True if an entry is unresolved and has not completed follow-up yet."""
     review = result.get("follow_up") or {}
-    if result.get("status") == "OK" or bool(review.get("completed")):
+    if result.get("manual_only") or result.get("locator_lookup") or result.get("status") == "OK" or bool(review.get("completed")):
         return False
     # If Pass 1 already fetched a reachable webpage for a non-paper URL resource,
     # Pass 2 has no additional academic registries to query.
@@ -511,6 +514,19 @@ def _review_reference_impl(
     lang: str = "zh",
 ) -> dict[str, Any]:
     is_cancelled = cancelled or (lambda: False)
+    if initial.get("manual_only"):
+        return initial
+    if initial.get("locator_lookup"):
+        updated = verify_reference(entry, cancelled=cancelled, lang=lang)
+        if is_cancelled():
+            return initial
+        for field in ("source_page", "raw_reference", "extraction_review_required", "evidence_id"):
+            if field in initial:
+                updated[field] = initial[field]
+        lookup = updated.get("locator_lookup") or {}
+        if lookup.get("state") == "failed":
+            lookup["records"] = copy.deepcopy(initial["locator_lookup"]["records"])
+        return updated
     records, trace = _collect_followup_sources(
         entry, initial, cancelled=is_cancelled, lang=lang
     )
@@ -621,6 +637,8 @@ def _review_reference_impl(
             if assessed["status"] == "OK":
                 assessed["status"] = "WARNING"
 
+        component = not precise_source and unrelated_component(str(entry.get("title") or ""), record)
+        rejected_identity = not precise_source and distant_title_candidate(assessed, record)
         codes = {i["code"] for i in assessed.get("issue_details", [])}
         if (
             assessed["checks"].get("authors", {}).get("state") == "matched"
@@ -668,6 +686,10 @@ def _review_reference_impl(
                 "issue_details": assessed["issue_details"],
                 "submitted_source": direct_source,
                 "full_names_supported": full_names_supported,
+                "selection": (
+                    "rejected_component" if component else
+                    "rejected_year_author_conflict" if rejected_identity else "eligible"
+                ),
                 "date_interpretation": (
                     "Alternate explicit publication date; original record year retained"
                     if alternative
@@ -675,6 +697,8 @@ def _review_reference_impl(
                 ),
             }
         )
+        if component or rejected_identity:
+            continue
         assessments.append((assessed, ev_id, record))
 
         for field_name, chk in assessed.get("checks", {}).items():

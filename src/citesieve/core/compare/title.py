@@ -12,7 +12,8 @@ _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _CJK_INTER_SPACE_RE = re.compile(
     r"(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])\s+(?=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])"
 )
-_CJK_NEGATIONS = frozenset({"不", "非", "无", "未", "反"})
+_CJK_NEGATIONS = frozenset({"不", "非", "无", "無", "未", "反"})
+_CJK_SUPERVISION_RE = re.compile(r"([有无無半全弱自])(?:监督|監督)(?=学习|學習|训练|訓練)")
 _CJK_ANTONYM_PAIRS: tuple[tuple[str, str], ...] = (
     ("无监督", "有监督"),
     ("非线性", "线性"),
@@ -315,6 +316,22 @@ def _cjk_title_difference(left_norm: str, right_norm: str) -> tuple[str, list[st
             set(extract_title_numbers(compact_left)) ^ set(extract_title_numbers(compact_right))
         )
         return "critical", nums or [compact_left, compact_right]
+
+    # Character alignment often leaves only the contrasting prefix (有/半),
+    # because the rest of the supervision term is shared.
+    supervision_left = {
+        match[1].replace("無", "无"): match[0]
+        for match in _CJK_SUPERVISION_RE.finditer(compact_left)
+    }
+    supervision_right = {
+        match[1].replace("無", "无"): match[0]
+        for match in _CJK_SUPERVISION_RE.finditer(compact_right)
+    }
+    if supervision_left and supervision_right:
+        changed = supervision_left.keys() ^ supervision_right.keys()
+        if changed:
+            terms = supervision_left | supervision_right
+            return "critical", [term for prefix, term in terms.items() if prefix in changed]
 
     matcher = difflib.SequenceMatcher(a=compact_left, b=compact_right)
     diffs: list[str] = []

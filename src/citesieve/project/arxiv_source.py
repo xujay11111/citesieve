@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from citesieve.project.bbl import inspect_bbl
+from citesieve.project.bbl import inspect_bbl, omit_ambiguous_bbl_contexts
 from citesieve.project.intake import MAX_PROJECT_BYTES, preview_input
 from citesieve.project.latex import collect_latex_project, extract_cited_keys, list_tex_candidates
 
@@ -309,8 +309,8 @@ def _extract_from_eprint_bytes(
             from citesieve.project.claims import extract_citation_contexts
 
             try:
-                citation_contexts = (
-                    extract_citation_contexts(root, main=selected_rel) if selected_rel else {}
+                citation_contexts = omit_ambiguous_bbl_contexts(
+                    entries, extract_citation_contexts(root, main=selected_rel) if selected_rel else {}
                 )
             except Exception:
                 citation_contexts = {}
@@ -323,7 +323,7 @@ def _extract_from_eprint_bytes(
                 "diagnostics": diagnostics,
                 "tex_files": rel_tex or [_rel(p) for p in project.get("tex_files", [])],
                 "selected_main": selected_rel,
-                "extraction_review_required": False,
+                "extraction_review_required": any(entry.get("_extraction_review") for entry in entries),
                 "raw_bib": project.get("raw_bib") or None,
                 "citation_contexts": citation_contexts,
             }
@@ -339,10 +339,10 @@ def _extract_from_eprint_bytes(
         cited = extract_cited_keys(tex_text, file=f"arxiv:{arxiv_id}.tex")
         if cited and "*" not in cited:
             cited_set = set(cited)
-            filtered = [e for e in entries if e.get("ID") in cited_set]
+            filtered = [e for e in entries if e.get("_original_key", e["ID"]) in cited_set]
             if filtered:
                 for e in filtered:
-                    e["_citation_locations"] = list(cited.get(e["ID"], []))[:20]
+                    e["_citation_locations"] = [] if "_original_key" in e else list(cited.get(e["ID"], []))[:20]
                 entries = filtered
         from citesieve.project.claims import extract_citation_contexts_from_tex
 
@@ -355,10 +355,10 @@ def _extract_from_eprint_bytes(
             "diagnostics": list(parsed_bbl.diagnostics),
             "tex_files": [f"arxiv:{arxiv_id}.tex"],
             "selected_main": f"arxiv:{arxiv_id}.tex",
-            "extraction_review_required": False,
+            "extraction_review_required": any(entry.get("_extraction_review") for entry in entries),
             "raw_bib": None,
-            "citation_contexts": extract_citation_contexts_from_tex(
-                tex_text, file=f"arxiv:{arxiv_id}.tex"
+            "citation_contexts": omit_ambiguous_bbl_contexts(
+                entries, extract_citation_contexts_from_tex(tex_text, file=f"arxiv:{arxiv_id}.tex")
             ),
         }
     return None

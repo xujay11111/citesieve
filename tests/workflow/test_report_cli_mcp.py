@@ -12,6 +12,8 @@ from unittest.mock import patch
 import pytest
 
 from citesieve import sources
+from citesieve.core.review_plan import build_review_plan, review_plan_markdown
+from citesieve.workflow.batch import batch_summary_html, batch_summary_markdown
 from citesieve.workflow.cli import main as cli_main
 from citesieve.workflow.jobs import make_report
 from citesieve.workflow.mcp_server import (
@@ -149,6 +151,42 @@ def test_report_html_self_contained_no_cdn_and_xss_safe(lang: str) -> None:
     # XSS payload escaped cleanly!
     assert "<script>alert(1)</script>" not in doc
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in doc
+
+
+@pytest.mark.parametrize(
+    ("lang", "labels", "retracted"),
+    [
+        ("zh", ("高优先级复核", "重点复核", "书目瑕疵", "无法判断", "未见异常"), "已撤稿"),
+        ("en", ("High priority", "Needs review", "Minor issues", "Inconclusive", "No issues found"), "RETRACTED"),
+    ],
+)
+def test_reports_localize_risk_labels_for_legacy_rows(lang, labels, retracted):
+    report = _sample_report()
+    row = report["references"][0]
+    risk = row["hallucination_risk"]
+    assert risk["level"] == "high"
+    assert risk["label"] == "高优先级复核"
+    risk["label"] = "legacy-risk-label"
+    risk["reasons"] = ["retained evidence"]
+
+    for render in (report_html, report_markdown):
+        rendered = render(report, lang=lang)
+        assert all(label in rendered for label in labels)
+        assert "legacy-risk-label" not in rendered
+        assert "retained evidence" in rendered
+        assert retracted in rendered
+
+    plan = build_review_plan(report, lang=lang)
+    item = next(item for item in plan["items"] if item["key"] == row["key"])
+    assert item["risk_label"] == labels[0]
+    item["risk_label"] = "legacy-risk-label"
+    rendered_plan = review_plan_markdown(plan, lang=lang)
+    assert labels[0] in rendered_plan
+    assert "legacy-risk-label" not in rendered_plan
+    assert "retained evidence" in rendered_plan
+
+    for render in (batch_summary_html, batch_summary_markdown):
+        assert all(label in render({}, lang=lang) for label in labels)
 
 
 def test_cli_check_refuses_overwrite_and_supports_json_and_changed_only(

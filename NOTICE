@@ -12,3 +12,8 @@ Subsequent architecture refactoring, multi-source concurrency, hallucination
 risk triage, format-preserving BibTeX patching, bilingual reporting, local web
 workbench, and MCP integration were developed independently under the MIT
 License.
+
+The optional in-browser PDF viewer uses Mozilla PDF.js 6.5.438
+(https://github.com/mozilla/pdf.js), Apache License 2.0.
+The unmodified pdf.min.mjs and pdf.worker.min.mjs files are from pdfjs-dist.
+See src/citesieve/web/PDFJS-LICENSE.txt for the full license.

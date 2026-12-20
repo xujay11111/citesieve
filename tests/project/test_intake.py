@@ -7,8 +7,10 @@ import io
 import json
 import stat
 import struct
+import time
 import zipfile
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -172,6 +174,32 @@ def test_preview_bib_and_txt_formats() -> None:
     assert res_txt["entries"][0]["year"] == "2017"
 
 
+@pytest.mark.parametrize("needs_review", [False, True])
+@pytest.mark.parametrize("kind", ["bbl", "tex", "zip"])
+def test_preview_propagates_bbl_extraction_review(kind: str, needs_review: bool) -> None:
+    bbl = (
+        "\\begin{thebibliography}{2}\n"
+        "\\bibitem{good} Alice Smith. \\newblock Solo Paper. \\newblock Nature, 2024.\n"
+    )
+    if needs_review:
+        bbl += "\\bibitem{uncertain} Unstructured citation without recognizable fields.\n"
+    bbl += "\\end{thebibliography}\n"
+    if kind == "zip":
+        archive = _make_zip({
+            "main.tex": "\\documentclass{article}\\begin{document}\\nocite{*}\\end{document}",
+            "main.bbl": bbl,
+        })
+        payload = {"filename": "submission.zip", "content_base64": base64.b64encode(archive).decode()}
+    else:
+        payload = {"filename": f"refs.{kind}", "format": kind, "content": bbl}
+    result = preview_input(payload)
+    assert result["format"] == kind
+    assert [entry["_extraction_review"] for entry in result["entries"]] == (
+        [False, True] if needs_review else [False]
+    )
+    assert result["extraction_review_required"] is needs_review
+
+
 def test_llm_extract_ssrf_blocking_and_grounding() -> None:
     blocks = ["[1] Alice Smith. Real Paper Title. Nature, 2022. doi:10.1000/abc"]
 
@@ -278,6 +306,45 @@ def test_pdf_static_title_splitter_preserves_dots_and_splits_glued_venue() -> No
     assert ref55["year"] == "2023"
 
 
+@pytest.mark.parametrize(
+    ("reference", "title", "year"),
+    [
+        (
+            "Structured information extraction from scientiﬁc text with large language models. "
+            "Nature Communications , 15 (1), 1418, 2024. arXiv:2212.05238.",
+            "Structured information extraction from scientiﬁc text with large language models",
+            "2024",
+        ),
+        (
+            "Can Node.js v2.5 handle U.S. data? Software Methods, 8 ( 2 ):104–109, 2023.",
+            "Can Node.js v2.5 handle U.S. data?",
+            "2023",
+        ),
+        (
+            "深度学习能识别 v2.5 噪音吗？ Software Methods, 8 (2):104, 2023.",
+            "深度学习能识别 v2.5 噪音吗？",
+            "2023",
+        ),
+        (
+            "Experiments with Node.js v2.5. Model Groups , 15 (1), 1418 observations, 2024.",
+            "Experiments with Node.js v2.5. Model Groups , 15 (1), 1418 observations",
+            "2024",
+        ),
+    ],
+)
+def test_pdf_static_title_splitter_recognizes_spaced_journal_citation(
+    reference: str, title: str, year: str
+) -> None:
+    from citesieve.project.intake import literal_fields
+
+    raw = f"[2] Jane Doe. {reference}"
+    entry = literal_fields(raw, 2)
+    assert entry["title"] == title
+    assert entry["year"] == year
+    assert entry["_raw_reference"] == raw
+    assert entry["_extraction_review"] is True
+
+
 def test_pdf_appendix_boundary_defragmentation_and_degenerate_fragment_filter() -> None:
     """Live 2612.13658v1 PDF regressions: stop at supplementary headings, rejoin word-per-line, drop garbage."""
     import base64
@@ -368,3 +435,188 @@ def test_pdf_appendix_boundary_defragmentation_and_degenerate_fragment_filter() 
     review_diags = [d for d in prev["diagnostics"] if d["code"] == "EXTRACTION_REVIEW"]
     assert len(review_diags) == 1
     assert "filtered 6" in review_diags[0]["message"]
+
+
+def test_uploaded_pdf_reference_locations_reach_the_job_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pypdf = pytest.importorskip("pypdf")
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    from citesieve.workflow import jobs
+
+    writer = pypdf.PdfWriter()
+    first_lines = ["[1]", "Jane", "Doe.", "A", "Study", "of", "Hy-"]
+    last_lines = [
+        "phenation.", "Proceedings", "of", "Testing,", "2024.",
+        "[2]", "Max", "Roe.", "Studies", "in", "Language.", "Methods", "Journal,", "2025.",
+    ]
+    for lines in (
+        ["MANUSCRIPT BODY: NOT A REFERENCE", *first_lines, *last_lines],
+        ["References", *first_lines],
+        last_lines,
+    ):
+        page = writer.add_blank_page(width=612, height=792)
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({
+                NameObject("/F1"): DictionaryObject({
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                }),
+            }),
+        })
+        stream = DecodedStreamObject()
+        draw_lines = " T* ".join(f"({line}) Tj" for line in lines)
+        stream.set_data(f"BT /F1 12 Tf 14 TL 40 760 Td {draw_lines} ET".encode())
+        page[NameObject("/Contents")] = stream
+
+    buf = io.BytesIO()
+    writer.write(buf)
+    encoded_pdf = base64.b64encode(buf.getvalue()).decode()
+    preview = preview_input({"filename": "paper.pdf", "content_base64": encoded_pdf})
+    entries = preview["entries"]
+    assert [entry["_source_page"] for entry in entries] == [2, 3]
+    excerpts = [entry["_raw_reference"] for entry in entries]
+    assert excerpts[0] == "\n".join(first_lines + last_lines[:5])
+    assert excerpts[1] == "\n".join(last_lines[5:])
+
+    def verify(entries: list[dict[str, Any]], **kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            jobs.unverified_reference(entry, RuntimeError("offline fixture"), lang=kwargs["lang"])
+            for entry in entries
+        ]
+
+    monkeypatch.setattr(jobs, "verify_entries", verify)
+    manager = jobs.AuditJobs(state_dir=tmp_path)
+    try:
+        job_id = manager.start({**preview, "settings": {"cache": False, "follow_up": False}})
+        for _ in range(100):
+            snapshot = manager.get(job_id)
+            if snapshot["status"] not in manager.ACTIVE:
+                break
+            time.sleep(0.01)
+        assert snapshot["status"] == "completed"
+        references = snapshot["report"]["references"]
+        assert [(ref["source_page"], ref["raw_reference"]) for ref in references] == list(
+            zip((2, 3), excerpts, strict=True)
+        )
+    finally:
+        manager.close()
+
+    for record in (preview, snapshot, json.loads((tmp_path / f"job-{job_id}.json").read_text())):
+        serialized = json.dumps(record)
+        assert encoded_pdf not in serialized
+        assert "MANUSCRIPT BODY: NOT A REFERENCE" not in serialized
+
+    grobid_entry = {
+        "ID": "b0",
+        "ENTRYTYPE": "article",
+        "title": "A Study of Hyphenation",
+        "_raw_reference": "Jane Doe. A Study of Hyphenation. Proceedings of Testing, 2024.",
+    }
+    with patch("citesieve.project.grobid.extract_references_grobid", return_value=[grobid_entry]):
+        grobid_preview = preview_input({
+            "filename": "paper.pdf",
+            "content_base64": encoded_pdf,
+            "grobid_url": "http://127.0.0.1:8070",
+        })
+    assert grobid_preview["entries"][0]["_source_page"] == 2
+    assert "Hy-\nphenation." in grobid_preview["entries"][0]["_raw_reference"]
+
+
+def test_static_pdf_uses_layout_for_flattened_apa_references() -> None:
+    pytest.importorskip("pypdf")
+    older = (
+        "Example, A., & Writer, B. (2010). A comparison of reference structures. "
+        "BMC Bioinformatics , 11 (1), 492. https://doi.org/10.1186/1234"
+    )
+    newest = (
+        "Writer, B. (2026). New results in reference structures. "
+        "Examples and Applications, 24(2), 16. https://doi.org/10.1007/5678"
+    )
+    preprint = (
+        "Dover, C. (2022). Evaluating models (arXiv:2212.05238). arXiv. "
+        "https://doi.org/10.48550/arXiv.2212.05238"
+    )
+
+    class Page:
+        def extract_text(self, *, extraction_mode: str = "plain", **_kwargs: Any) -> str:
+            if extraction_mode == "layout":
+                return "\n".join(("References", older, newest, preprint))
+            return "References  " + "   ".join((older, newest, preprint))
+
+    with patch("pypdf.PdfReader") as reader:
+        reader.return_value.is_encrypted = False
+        reader.return_value.pages = [Page()]
+        result = preview_input({"filename": "example.pdf", "content_base64": "cGRm"})
+    assert result["extraction_review_required"]
+    assert [
+        (entry["title"], entry["year"], entry["doi"], entry.get("eprint"), entry["_source_page"])
+        for entry in result["entries"]
+    ] == [
+        ("A comparison of reference structures", "2010", "10.1186/1234", None, 1),
+        ("New results in reference structures", "2026", "10.1007/5678", None, 1),
+        ("Evaluating models", "2022", "10.48550/arxiv.2212.05238", "2212.05238", 1),
+    ]
+    assert [entry["_raw_reference"] for entry in result["entries"]] == [older, newest, preprint]
+
+
+@pytest.mark.parametrize(
+    "error", [TypeError("Unsupported extraction mode"), RuntimeError("Bad PDF layout")]
+)
+def test_static_pdf_retains_plain_text_when_layout_extraction_fails(error: Exception) -> None:
+    pytest.importorskip("pypdf")
+    first = (
+        "Example, A., & Writer, B. (2010). A comparison of reference structures. "
+        "BMC Bioinformatics, 11 (1), 492. https://doi.org/10.1186/1234"
+    )
+    second = (
+        "Writer, B. (2026). New results in reference structures. "
+        "Examples and Applications, 24(2), 16. https://doi.org/10.1007/5678"
+    )
+    flattened = "References  " + "   ".join((first, second))
+
+    class Page:
+        def __init__(self, text: str, fail_layout: bool = False) -> None:
+            self.text = text
+            self.fail_layout = fail_layout
+
+        def extract_text(self, *, extraction_mode: str = "plain", **_kwargs: Any) -> str:
+            if extraction_mode == "layout" and self.fail_layout:
+                raise error
+            return self.text
+
+    with patch("pypdf.PdfReader") as reader:
+        reader.return_value.is_encrypted = False
+        normal_page = Page("References\n" + first)
+        reader.return_value.pages = [normal_page, Page(flattened)]
+        payload = {"filename": "example.pdf", "content_base64": "cGRm"}
+        plain = preview_input(payload)
+        reader.return_value.pages = [normal_page, Page(flattened, fail_layout=True)]
+        result = preview_input(payload)
+
+    assert plain["entries"]
+    assert result["entries"] == plain["entries"]
+    assert result["extraction_review_required"]
+    [warning] = [d for d in result["diagnostics"] if d["code"] == "PDF_LAYOUT_FALLBACK"]
+    assert warning["severity"] == "warning"
+    assert "Verify reference boundaries" in warning["message"]
+
+
+def test_misc_note_only_recovery_preserves_declarations_and_does_not_guess():
+    from citesieve.project.intake import _preview_bib_text
+    from citesieve.workflow.jobs import validate_entries
+
+    raw = r'''@misc{paper, note={C. Yu and J. Smith, "An explicit title," Mar. 2014, \emph{arXiv:1403.2877}}}
+    @misc{software, note={Visit https://example.org/releases for source code}}
+    @misc{normal, title={An existing title}, note={Comment on arXiv:1403.2877}}'''
+    preview = _preview_bib_text(raw, "notes.bib")
+    paper, resource, normal = validate_entries(preview["entries"])
+    assert preview["extraction_review_required"] and preview["raw_bib"] == raw
+    assert paper["eprint"] == "1403.2877" and paper["year"] == "2014"
+    assert paper["author"] == "C. Yu and J. Smith" and paper["title"] == "An explicit title"
+    assert paper["_raw_reference"] == paper["note"] and paper["_extraction_review"]
+    assert set(paper["_declared_fields"]) == {"ID", "ENTRYTYPE", "note"}
+    assert resource["_unparsed_reference"] and not resource.get("url")
+    assert not normal.get("eprint") and not normal.get("_extraction_review")

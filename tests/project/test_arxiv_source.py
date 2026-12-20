@@ -131,6 +131,30 @@ def test_fetch_arxiv_paper_prefers_bib_then_bbl_then_single_tex_then_pdf() -> No
     assert res_pdf["extraction_review_required"] is True
 
 
+@pytest.mark.parametrize("needs_review", [False, True])
+@pytest.mark.parametrize("archive", [False, True])
+def test_arxiv_bbl_propagates_extraction_review(archive: bool, needs_review: bool) -> None:
+    bbl = (
+        "\\begin{thebibliography}{2}\n"
+        "\\bibitem{good} Alice Smith. \\newblock Solo Paper. \\newblock Nature, 2024.\n"
+    )
+    if needs_review:
+        bbl += "\\bibitem{uncertain} Unstructured citation without recognizable fields.\n"
+    bbl += "\\end{thebibliography}\n"
+    main = "\\documentclass{article}\\begin{document}\\nocite{*}"
+    if archive:
+        content = _make_targz({"main.tex": main + "\\end{document}", "main.bbl": bbl})
+    else:
+        content = gzip.compress((main + bbl + "\\end{document}").encode())
+    with patch.object(sources, "fetch_bytes", return_value=(content, "application/x-eprint")):
+        result = fetch_arxiv_paper("2401.12345")
+    assert result["source_kind"] == "arxiv_bbl"
+    assert [entry["_extraction_review"] for entry in result["entries"]] == (
+        [False, True] if needs_review else [False]
+    )
+    assert result["extraction_review_required"] is needs_review
+
+
 def test_fetch_arxiv_paper_blocks_tar_slip_symlink_and_tar_bomb() -> None:
     # 1. Tar-slip (..) MUST abort immediately (never fall back to PDF!)
     tar_slip = _make_targz({"../../escape.tex": "evil"})
@@ -152,3 +176,26 @@ def test_fetch_arxiv_paper_blocks_tar_slip_symlink_and_tar_bomb() -> None:
     with patch.object(sources, "fetch_bytes", return_value=(tar_bomb, "application/x-eprint-tar")):
         with pytest.raises(ValueError, match="maximum decompressed size"):
             fetch_arxiv_paper("arxiv:2501.00004", max_bytes=64 * 1024)
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_arxiv_duplicate_bbl_keys_preserve_rows_and_ambiguous_contexts(archive: bool) -> None:
+    bbl = r"""
+    \begin{thebibliography}{3}
+    \bibitem{same} Alice Smith. \newblock First Paper. \newblock Nature, 2020.
+    \bibitem{same} Bob Jones. \newblock Second Paper. \newblock Science, 2021.
+    \bibitem{other} Carol Brown. \newblock Third Paper. \newblock Nature, 2022.
+    \end{thebibliography}
+    """
+    main = r"\documentclass{article}\begin{document}A result \cite{same,other}."
+    if archive:
+        content = _make_targz({"main.tex": main + r"\end{document}", "main.bbl": bbl})
+    else:
+        content = gzip.compress((main + bbl + r"\end{document}").encode())
+    with patch.object(sources, "fetch_bytes", return_value=(content, "application/x-eprint")):
+        result = fetch_arxiv_paper("2401.12345")
+    assert [e["ID"] for e in result["entries"]] == ["same", "same__duplicate_2", "other"]
+    assert any(d["code"] == "DUPLICATE_BBL_KEY" for d in result["diagnostics"])
+    assert all(not e.get("_citation_locations") for e in result["entries"] if e.get("_original_key"))
+    assert set(result["citation_contexts"]) == {"other"}
+    assert result["citation_contexts"]["other"][0]["co_cited_keys"] == []

@@ -6,6 +6,7 @@ import html
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from citesieve.core.submitted_links import visible_submitted_links
 from citesieve.i18n import normalize_lang, risk_label, status_label, t
 from citesieve.models import ENTRY_STATUSES, RISK_LEVELS, RISK_ORDER
 
@@ -20,7 +21,7 @@ def _safe_http_url(value: Any) -> str:
         parsed = urlsplit(raw)
     except ValueError:
         return ""
-    if parsed.scheme in {"http", "https"} and parsed.hostname:
+    if parsed.scheme in {"http", "https"} and parsed.hostname and not (parsed.username or parsed.password):
         return raw
     return ""
 
@@ -297,6 +298,10 @@ header.report-header h1 {
   color: var(--high);
   font-weight: 600;
 }
+.locator-evidence { overflow-wrap: anywhere; }
+.locator-evidence ul { list-style: none; padding: 0; }
+.locator-evidence li { padding: 12px; background: var(--surface-alt); border-radius: 8px; }
+.locator-evidence a { color: var(--accent); }
 .meta-links {
   margin: 10px 0;
   font-size: 13px;
@@ -516,6 +521,216 @@ def _render_diff_table(ref: dict[str, Any], lang: str) -> str:
     )
 
 
+def matching_source_label(record: dict[str, Any], lang: str) -> str:
+    if record.get("metadata_route") == "dblp_via_openreview":
+        return "DBLP（经 OpenReview）" if lang == "zh" else "DBLP via OpenReview"
+    source = str(record.get("source") or "")
+    return {
+        "crossref": "Crossref", "openreview": "OpenReview", "openreview_title": "OpenReview", "dblp": "DBLP",
+    }.get(source, source)
+
+
+def rejected_candidates(ref: dict[str, Any]) -> list[dict[str, Any]]:
+    unresolved = not ref.get("api_data") and ref.get("status") in {"UNVERIFIED", "NOT_FOUND"}
+    return [
+        item for item in ref.get("candidates") or []
+        if isinstance(item, dict) and (
+            item.get("selection") == "rejected_year_author_conflict"
+            or (
+                unresolved and item.get("selection") == "rejected_identity"
+                and isinstance(item.get("title_similarity"), (int, float))
+                and item["title_similarity"] >= 90
+            )
+        )
+    ]
+
+
+def rejected_candidate_text(record: dict[str, Any], lang: str) -> list[str]:
+    authors = record.get("authors") or []
+    return [
+        str(value) for value in (
+            matching_source_label(record, lang), record.get("title"), record.get("year"),
+            ", ".join(map(str, authors)) if isinstance(authors, list) else authors,
+            f"DOI: {record['doi']}" if record.get("doi") else "",
+        ) if value
+    ]
+
+
+def is_original_visible(ref: dict[str, Any]) -> bool:
+    return bool(ref.get("raw_reference") and (
+        ref.get("manual_only") or ref.get("extraction_review_required") or ref.get("locator_lookup")
+    ))
+
+
+def _render_rejected_candidates(ref: dict[str, Any], lang: str) -> str:
+    records = rejected_candidates(ref)
+    if not records:
+        return ""
+    heading = "已排除候选（待人工核实）" if lang == "zh" else "Rejected candidates (manual verification required)"
+    rows = "".join(
+        f"<li>{' · '.join(_esc(part) for part in rejected_candidate_text(record, lang))}</li>"
+        for record in records
+    )
+    return f"<div><strong>{heading}</strong><ul>{rows}</ul></div>"
+
+
+def _render_matching_records(ref: dict[str, Any], lang: str) -> str:
+    records = ref.get("corroborating_records") or []
+    if not records:
+        return ""
+    rows: list[str] = []
+    for record in records:
+        source = matching_source_label(record, lang)
+        parts = [_esc(_fmt_cell(record.get("title"), lang))]
+        for field in ("year", "venue"):
+            if record.get(field):
+                parts.append(_esc(record[field]))
+        if record.get("doi"):
+            doi = str(record["doi"])
+            doi_url = f"https://doi.org/{quote(doi, safe='/')}"
+            parts.append(f'<a href="{_esc(doi_url)}" target="_blank" rel="noopener noreferrer">DOI: {_esc(doi)}</a>')
+        if record.get("arxiv_id"):
+            parts.append(f"arXiv: {_esc(record['arxiv_id'])}")
+        url = _safe_http_url(record.get("url"))
+        if url:
+            label = "查看来源记录" if lang == "zh" else "Open Source Record"
+            parts.append(f'<a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">{_esc(label)}</a>')
+        rows.append(f"<li><strong>{_esc(source)}</strong> — {' · '.join(parts)}</li>")
+    title = "多来源一致" if lang == "zh" else "Matching records"
+    return f"<div><strong>{title}</strong><ul>{''.join(rows)}</ul></div>"
+
+
+def locator_state_label(state: Any, lang: str) -> str:
+    labels = {
+        "candidate": ("待确认候选", "Candidate for review"),
+        "conflict": ("候选存在冲突", "Conflicting candidate"),
+        "ambiguous": ("存在多个候选", "Multiple candidates"),
+        "empty": ("未找到候选", "No candidates found"),
+        "failed": ("查询失败", "Lookup failed"),
+    }
+    return labels.get(state, ("待人工确认", "Manual review required"))[0 if lang == "zh" else 1]
+
+
+def locator_fields(record: dict[str, Any], lang: str) -> list[tuple[str, str]]:
+    labels = {
+        "title": ("题名", "Title"), "authors": ("作者", "Authors"),
+        "venue": ("期刊", "Journal"), "volume": ("卷号", "Volume"),
+        "pages": ("页码", "Pages"), "article_number": ("文章号", "Article number"),
+        "first_page": ("首页", "First page"), "year": ("年份", "Year"),
+        "doi": ("DOI", "DOI"), "conflicts": ("冲突项", "Conflicts"),
+        "retracted": ("撤稿", "Retraction"),
+    }
+    idx = 0 if lang == "zh" else 1
+    values = dict(record)
+    values["venue"] = record.get("venue") or record.get("journal") or record.get("booktitle")
+    values["authors"] = record.get("authors") or record.get("author")
+    if values.get("first_page") in (values.get("pages"), values.get("article_number")):
+        values.pop("first_page", None)
+    if record.get("conflicts"):
+        conflict_labels = {
+            **labels, "journal": labels["venue"], "author": labels["authors"],
+            "source": ("来源", "Source"), "type": ("文献类型", "Record type"),
+            "metadata": ("元数据", "Metadata"),
+        }
+        values["conflicts"] = ", ".join(
+            conflict_labels[code][idx] if code in conflict_labels else str(code) for code in record["conflicts"]
+        )
+    if record.get("retracted"):
+        values["retracted"] = "已撤稿" if lang == "zh" else "Retracted"
+    fields = []
+    for field, label in labels.items():
+        value = values.get(field)
+        if value:
+            if isinstance(value, list):
+                value = ", ".join(str(item) for item in value)
+            fields.append((label[idx], str(value)))
+    return fields
+
+
+def _render_locator_lookup(ref: dict[str, Any], lang: str) -> str:
+    lookup = ref.get("locator_lookup")
+    if not isinstance(lookup, dict):
+        return ""
+    heading = "卷页定位候选" if lang == "zh" else "Volume and page lookup candidates"
+    instruction = "原始引用缺少题名，请根据卷页等信息人工确认候选。" if lang == "zh" else "The submitted citation lacks a title. Compare candidates manually using the volume and page details."
+    if lookup.get("state") == "failed" and lookup.get("records"):
+        instruction = "本次检索失败，以下为上次的候选。" if lang == "zh" else "Lookup failed. Showing previous candidates."
+    input_label = "原始引用" if lang == "zh" else "Submitted citation"
+    original = " · ".join(f"{_esc(label)}: {_esc(value)}" for label, value in locator_fields(ref.get("original_fields") or {}, lang))
+    rows = []
+    for record in lookup.get("records") or []:
+        parts = [f"{_esc(label)}: {_esc(value)}" for label, value in locator_fields(record, lang)]
+        url = _safe_http_url(record.get("url"))
+        if url:
+            link_label = "查看来源记录" if lang == "zh" else "Open Source Record"
+            parts.append(f'<a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">{link_label}</a>')
+        rows.append(f"<li>{' · '.join(parts)}</li>")
+    record_list = f"<ul>{''.join(rows)}</ul>" if rows else ""
+    return (f'<div class="locator-evidence"><strong>{heading}</strong> — {_esc(locator_state_label(lookup.get("state"), lang))}'
+            f"<p>{instruction}</p><p><strong>{input_label}:</strong> {original}</p>{record_list}</div>")
+
+
+def submitted_resource_review(resource: dict[str, Any], lang: str) -> tuple[list[tuple[str, str]], str]:
+    """Describe declared resource identifiers and manual review steps in both locales."""
+    labels = {
+        "github_repository": ("仓库标识", "Repository identifier"),
+        "huggingface_model": ("模型标识", "Model identifier"),
+        "huggingface_dataset": ("数据集标识", "Dataset identifier"),
+        "nvd_cve": ("CVE 编号", "CVE identifier"),
+    }
+    instructions = {
+        "github_repository": (
+            "打开仓库核对 Releases、Tags 或提交记录中的所引版本，并检查 CITATION.cff 或 README 中的推荐引用。",
+            "Check the cited release, tag or commit in the repository and compare the recommended citation in CITATION.cff or README.",
+        ),
+        "huggingface_model": (
+            "打开模型卡核对所有者、模型名称、具体修订版本、许可证和推荐引用。",
+            "Check the model card for its owner, model name, specific revision, license and recommended citation.",
+        ),
+        "huggingface_dataset": (
+            "打开数据集卡核对所有者、数据集名称、具体修订版本、许可证和推荐引用。",
+            "Check the dataset card for its owner, dataset name, specific revision, license and recommended citation.",
+        ),
+        "nvd_cve": (
+            "核对 NVD 中的 CVE 编号、公开日期、记录状态以及受影响产品及版本。",
+            "Compare the CVE identifier, publication date, record status and affected products and versions in NVD.",
+        ),
+    }
+    revision_labels = {
+        "tag": ("原文链接中的标签", "Tag in submitted URL"),
+        "commit": ("原文链接中的提交", "Commit in submitted URL"),
+        "ref": ("原文链接中的修订引用", "Revision ref in submitted URL"),
+    }
+    idx = 0 if lang == "zh" else 1
+    kind = resource["kind"]
+    fields = [(labels[kind][idx], resource["identifier"])]
+    if resource.get("revision"):
+        fields.append((revision_labels[resource["revision_kind"]][idx], resource["revision"]))
+    if resource.get("declared_version"):
+        fields.append((("原文声明版本", "Declared version")[idx], resource["declared_version"]))
+    if kind != "nvd_cve" and not (resource.get("revision") or resource.get("declared_version")):
+        fields.append((("版本", "Version")[idx], ("原文未明确声明", "Not explicitly declared")[idx]))
+    return fields, instructions[kind][idx]
+
+
+def _render_submitted_links(ref: dict[str, Any], lang: str) -> str:
+    links = visible_submitted_links(ref)
+    if not links:
+        return ""
+    heading = "原文声明链接（未核实）" if lang == "zh" else "Submitted links (unverified)"
+    rows = []
+    for link in links:
+        field = _esc(link["field"])
+        url = _esc(link["url"])
+        parts = [f'{field}: <a href="{url}" target="_blank" rel="noopener noreferrer">{url}</a>']
+        if link.get("resource"):
+            fields, guidance = submitted_resource_review(link["resource"], lang)
+            parts.append("<div>" + " · ".join(f"{_esc(label)}: {_esc(value)}" for label, value in fields) + "</div>")
+            parts.append(f"<p>{_esc(guidance)}</p>")
+        rows.append(f"<li>{''.join(parts)}</li>")
+    return f"<div><strong>{heading}</strong><ul>{''.join(rows)}</ul></div>"
+
+
 def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
     """Render a complete, self-contained single-file HTML report."""
     lang = normalize_lang(lang or report.get("lang"))
@@ -576,11 +791,17 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
         status = str(ref.get("status") or "UNVERIFIED")
         key = str(ref.get("key") or "")
         bib_title = str(ref.get("bib_title") or (ref.get("original_fields") or {}).get("title") or "")
+        lookup = ref.get("locator_lookup") or {}
+        fields = ref.get("resolved_fields") or ref.get("original_fields") or {}
+        if lookup and not bib_title:
+            bib_title = " · ".join(str(fields[k]) for k in ("journal", "volume", "pages") if fields.get(k))
         bib_authors = str(ref.get("bib_authors") or (ref.get("original_fields") or {}).get("author") or "")
         bib_year = str(ref.get("bib_year") or (ref.get("original_fields") or {}).get("year") or "")
         bib_doi = str(ref.get("bib_doi") or (ref.get("original_fields") or {}).get("doi") or "")
         search_blob = " ".join(part for part in (key, bib_title, bib_authors, bib_year, bib_doi) if part)
 
+        for candidate in lookup.get("records", []):
+            search_blob += " " + " ".join(str(candidate.get(k) or "") for k in ("title", "doi", "first_page"))
         open_attr = " open" if lvl in {"high", "medium"} or ref.get("retracted") else ""
         badges = [
             f'<span class="badge badge-{_esc(lvl)}">{_esc(risk_label(lvl, lang))}</span>',
@@ -594,6 +815,12 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
             badges.append(f'<span class="badge badge-ack">{_esc(ack_tag)}</span>')
 
         body_parts: list[str] = []
+        if ref.get("manual_only"):
+            instruction = "此条目需人工核实。" if lang == "zh" else "This entry requires manual verification."
+            body_parts.append(f"<p>{instruction}</p>")
+        if is_original_visible(ref):
+            label = "原始引用" if lang == "zh" else "Original reference"
+            body_parts.append(f"<div><strong>{label}</strong><p>{_esc(ref['raw_reference'])}</p></div>")
         if ref.get("retracted"):
             body_parts.append(
                 f'<div class="retracted-alert">{_esc(t("report.retracted_warning", lang=lang))}</div>'
@@ -624,7 +851,20 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
         if meta_items:
             body_parts.append(f'<div class="meta-links">{"".join(meta_items)}</div>')
 
-        body_parts.append(_render_diff_table(ref, lang))
+        if not lookup.get("records"):
+            body_parts.append(_render_diff_table(ref, lang))
+        matching = _render_matching_records(ref, lang)
+        if matching:
+            body_parts.append(matching)
+        locator = _render_locator_lookup(ref, lang)
+        if locator:
+            body_parts.append(locator)
+        submitted = _render_submitted_links(ref, lang)
+        if submitted:
+            body_parts.append(submitted)
+        rejected = _render_rejected_candidates(ref, lang)
+        if rejected:
+            body_parts.append(rejected)
 
         reasons = list((ref.get("hallucination_risk") or {}).get("reasons") or [])
         if reasons:
@@ -633,6 +873,8 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
             body_parts.append(f"<div><strong>{r_title}:</strong><ul class='reasons-list'>{r_items}</ul></div>")
 
         issues = list(ref.get("issues") or [])
+        if ref.get("locator_lookup"):
+            issues = [issue for issue in issues if issue not in reasons]
         if issues:
             i_title = "问题明细" if lang == "zh" else "Issues"
             i_items = "".join(f"<li>{_esc(i)}</li>" for i in issues)
@@ -768,7 +1010,7 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
         f"    <span>{_esc(t('report.selected_input', lang=lang))}: <strong>{_esc(run.get('selected_input', 'references'))}</strong></span>\n"
         f"    <span>{_esc(t('report.checked_at', lang=lang))}: {_esc(run.get('checked_at', ''))}</span>\n"
         f"    <span>{_esc(t('report.coverage', lang=lang))}: {checked_n} / {total_n}</span>\n"
-        f"    <span>{_esc(t('report.tool_version', lang=lang))}: {_esc(run.get('tool_version', '0.2.0'))}</span>\n"
+        f"    <span>{_esc(t('report.tool_version', lang=lang))}: {_esc(run.get('tool_version') or '—')}</span>\n"
         "  </div>\n"
         f'  <div class="disclaimer">{_esc(t("report.disclaimer", lang=lang))}</div>\n'
         "</header>\n"

@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -335,8 +337,12 @@ def test_offline_snapshot_replay_preserves_upstream_errors_as_unverified_unknown
     assert by_id["real-ransac-1981"]["status"] == "UNVERIFIED"
     assert by_id["real-ransac-1981"]["predicted_risk"] == "unknown"
     assert by_id["real-clear2026-doi-err"]["predicted_risk"] == "low"
-    assert out["metrics"]["fpr_high"] == 0.0
-    assert out["metrics"]["fpr_high_medium"] == 0.0
+    assert all(by_id[row["id"]]["replay_status"] == "partial" for row in snaps)
+    assert out["metrics"]["fpr_high"] is None
+    assert out["metrics"]["fpr_high_medium"] is None
+    assert out["metrics"]["runnable_real_high"] == 0
+    assert out["metrics"]["partial_replay_cases"] == 2
+    assert not out["metrics"]["all_exit_criteria_passed"]
 
 
 def test_live_mode_reports_metrics_and_strict_exit_code(tmp_path: Path) -> None:
@@ -381,10 +387,193 @@ def test_live_mode_reports_metrics_and_strict_exit_code(tmp_path: Path) -> None:
 
     # Verify CLI returns 0 without --strict even if criteria fail, and 1 with --strict
     assert br.main(["--mode", "offline", "--dataset", str(br.DEFAULT_ADVERSARIAL_PATH)]) == 0
-    if not br.run_offline_mode(br.DEFAULT_ADVERSARIAL_PATH)["metrics"]["all_exit_criteria_passed"]:
+    if not br.run_offline_mode(br.DEFAULT_ADVERSARIAL_PATH)["metrics"]["applicable_criteria_passed"]:
         assert (
             br.main(
                 ["--mode", "offline", "--dataset", str(br.DEFAULT_ADVERSARIAL_PATH), "--strict"]
             )
             == 1
         )
+
+
+@pytest.mark.parametrize("as_dataset", [True, False])
+def test_offline_legacy_unverified_snapshot_without_evidence_is_unreplayable(
+    tmp_path: Path, as_dataset: bool
+) -> None:
+    legacy = {
+        "id": "missing-trace",
+        "category": "real:cv",
+        "discipline": "cv",
+        "paper": "paper",
+        "label": "negative",
+        "entry": {"ID": "legacy", "title": "Historical citation"},
+        "status": "UNVERIFIED",
+        "predicted_risk": "unknown",
+        "source": None,
+        "api_data": None,
+    }
+    traces = [
+        {**legacy, "id": "found-without-record", "source_trace": [
+            {"source": "crossref_title", "outcome": "found"}
+        ]},
+        {**legacy, "id": "empty-fields", "source_trace": [], "api_errors": {}, "api_data": {}},
+        {**legacy, "id": "explicit-failure", "api_errors": {"crossref_title": "timeout"}},
+        {**legacy, "id": "explicit-no-match", "source_trace": [
+            {"source": "crossref_title", "outcome": "no_match"}
+        ]},
+    ]
+    input_path = tmp_path / "snapshot.jsonl"
+    br.write_jsonl(input_path, [legacy, *traces])
+    adversarial_path = tmp_path / "adversarial.jsonl"
+    br.write_jsonl(adversarial_path, br.load_jsonl(br.DEFAULT_ADVERSARIAL_PATH)[:1])
+    out_dir = tmp_path / "results"
+    argv = ["--mode", "offline", "--out-dir", str(out_dir), "--strict"]
+    if as_dataset:
+        argv += ["--dataset", str(input_path)]
+    else:
+        argv += ["--dataset", str(adversarial_path), "--real-snapshot", str(input_path)]
+
+    with patch.object(br, "verify_reference", wraps=br.verify_reference) as verify:
+        assert br.main(argv) == 1
+        assert verify.call_count == (2 if as_dataset else 3)
+
+    results = br.load_jsonl(out_dir / "offline_results.jsonl")
+    skipped = [row for row in results if row.get("replay_status") == "unreplayable"]
+    assert [row["id"] for row in skipped] == ["missing-trace", "found-without-record", "empty-fields"]
+    assert all(row["predicted_risk"] is None and row["pass"] is None for row in skipped)
+    assert skipped[0]["snapshot"] == legacy
+    metrics = json.loads((out_dir / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["total_cases"] == len(results)
+    partial = [row for row in results if row.get("replay_status") == "partial"]
+    assert [row["id"] for row in partial] == ["explicit-failure", "explicit-no-match"]
+    assert all(row["missing_adapters"] and row["pass"] is None for row in partial)
+    assert metrics["evaluated_cases"] == len(results) - 5
+    assert metrics["real_negative_cases"] == 0
+    assert metrics["runnable_real_cases"] == 2
+    assert metrics["partial_replay_cases"] == 2
+    assert not metrics["exit_criteria"]["no_partial_replays"]
+    assert metrics["unreplayable_by_reason"] == {"missing_source_evidence": 3}
+    assert metrics["exit_criteria"]["all_cases_replayable"] is False
+    assert "real:cv" not in metrics["by_category"]
+    assert "| Unreplayable Cases | 3 |" in (out_dir / "summary.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("skipped", [True, False])
+def test_recorded_sources_only_replays_explicit_evidence(skipped: bool) -> None:
+    record = {
+        "source": "crossref",
+        "title": "A study of historical citations",
+        "authors": ["John Smith"],
+        "year": "1999",
+    }
+    snapshot = {
+        "label": "negative",
+        "entry": {
+            "ID": "study",
+            "ENTRYTYPE": "article",
+            "title": record["title"],
+            "author": "John Smith",
+            "year": "1999",
+        },
+        "recorded_sources": {
+            "crossref_title": [record],
+            "arxiv_title": [],
+        },
+        "api_errors": {"openreview_title": "HTTP 429"},
+        "source_trace": [
+            {"source": "openalex_title", "outcome": "skipped" if skipped else "no_match"},
+        ],
+    }
+    replay = br._run_offline_single(snapshot)
+    assert replay["replay_status"] == ("evaluated" if skipped else "partial")
+    assert replay["missing_adapters"] == ([] if skipped else ["openalex_title"])
+    assert replay["pass"] == (True if skipped else None)
+    trace = {row["source"]: row["outcome"] for row in replay["source_trace"]}
+    assert trace["crossref_title"] == "found"
+    assert trace["arxiv_title"] == "no_match"
+    assert trace["openreview_title"] == "failed"
+    if skipped:
+        assert trace["openalex_title"] == "skipped"
+
+
+def test_recorded_sources_with_null_identifier_preserves_miss() -> None:
+    snapshot = {
+        "label": "negative",
+        "entry": {"ID": "test", "ENTRYTYPE": "article", "doi": "10.1234/missing"},
+        "recorded_sources": {"crossref_doi": None, "datacite_doi": None},
+    }
+    replay = br._run_offline_single(snapshot)
+    assert replay["replay_status"] == "evaluated"
+    assert replay["missing_adapters"] == []
+    assert all(trace["outcome"] == "no_match" for trace in replay["source_trace"])
+
+
+
+@pytest.mark.parametrize(
+    "label,category,total,high,metric,criterion,rounded",
+    [
+        ("negative", "real:test", 499, 10, "fpr_high", "fpr_high_le_2pct", 0.02),
+        ("positive", "fake_or_hijacked_identifier", 1999, 1899,
+         "recall_fake_or_hijacked_identifier", "recall_fake_or_hijacked_id_ge_95", 0.95),
+        ("positive", "retracted_paper", 20001, 20000,
+         "recall_retracted", "recall_retracted_eq_100", 1.0),
+        ("positive", "fabrication", 1999, 1899,
+         "recall_high_medium", "recall_high_medium_ge_95", 0.95),
+    ],
+)
+def test_release_thresholds_compare_unrounded_counts(
+    label, category, total, high, metric, criterion, rounded
+):
+    rows = [
+        {
+            "category": category,
+            "label": label,
+            "predicted_risk": "high" if i < high else "none",
+        }
+        for i in range(total)
+    ]
+    metrics = br.compute_metrics(rows, total_seconds=0.0)
+    assert metrics[metric] == rounded
+    assert not metrics["exit_criteria"][criterion]
+
+
+def test_uncovered_checks_and_review_workload_are_explicit(tmp_path):
+    rows = [
+        dict(category="real:test", label="negative", status="OK", predicted_risk="none", extraction_review=True),
+        dict(category="real:test", label="negative", status="UNVERIFIED", predicted_risk="unknown",
+             extraction_review=True, lookup_interrupted=True),
+        dict(category="real:test", label="negative", status="OK", predicted_risk="none"),
+    ]
+    result = br.compute_metrics(rows, total_seconds=0)
+    assert result["exit_criteria"]["recall_retracted_eq_100"] is None
+    assert result["applicable_criteria_passed"] and not result["all_exit_criteria_passed"]
+    assert result["real_review_count"] == 2
+    assert result["real_interrupted"] == 1
+    assert "Untested criteria" in br.render_summary_markdown(result, mode="offline")
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("")
+    assert br.main(["--dataset", str(empty), "--strict"]) == 1
+    assert br.main(["--real-snapshot", str(empty), "--release"]) == 1
+
+
+def test_release_requires_distinct_snapshot_rows(tmp_path):
+    sample = br.DEFAULT_ADVERSARIAL_PATH.with_name("real_public_recorded.jsonl")
+    row = sample.read_text().splitlines()[0]
+    path = tmp_path / "duplicate.jsonl"
+    path.write_text(row + "\n" + row + "\n")
+    result = br.run_offline_mode(br.DEFAULT_ADVERSARIAL_PATH, real_snapshot_path=path)
+    assert not result["metrics"]["release_gate_passed"]
+    assert "Complete offline release gate | NOT PASSED" in result["summary_md"]
+
+
+def test_collect_retains_papers_with_no_extracted_entries_and_manual_cases(tmp_path):
+    spec = tmp_path / "papers.json"
+    spec.write_text(json.dumps([{"arxiv_id": "2501.00001v1"}, {"arxiv_id": "2501.00002v1"}]))
+    manual = {"ID": "unparsed", "title": "", "_unparsed_reference": True, "_extraction_review": True}
+    with patch.object(br, "fetch_arxiv_paper", side_effect=[{"entries": []}, {"entries": [manual]}]):
+        result = br.run_collect_mode(spec, out_dir=tmp_path, use_cache=False)
+    assert result["metrics"]["papers_without_entries"] == 1
+    assert result["metrics"]["real_review_count"] == 1
+    assert result["metrics"]["real_interrupted"] == 0
+    assert [p["sampled"] for p in br.load_jsonl(tmp_path / "paper_manifest.jsonl")] == [0, 1]
+    assert result["snapshots"][0]["entry"] == manual

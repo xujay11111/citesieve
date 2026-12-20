@@ -19,7 +19,7 @@ from citesieve.core.compare.identifiers import extract_arxiv_id, normalize_doi
 from citesieve.core.compare.title import extract_title_numbers, normalize_title
 from citesieve.core.names import name_parts, normalize_name, same_person, split_authors
 from citesieve.core.risk import assess_risk
-from citesieve.i18n import category_label, normalize_lang, status_label
+from citesieve.i18n import category_label, normalize_lang, risk_label, status_label
 from citesieve.models import RISK_ORDER, SCHEMA_VERSION
 
 PUBLICATION_KINDS: frozenset[str] = frozenset(
@@ -65,7 +65,7 @@ _COMPANION_TITLE_RE = re.compile(r"^(?:code|data|dataset|supplementary materials
 
 _ACTIONS: dict[str, dict[str, str]] = {
     "zh": {
-        "high_risk": "高风险条目，请优先人工核查原始出处、标识符及撤稿状态；未确认来源前请勿直接替换。",
+        "high_risk": "请优先人工核查原始出处、标识符及撤稿状态；未确认来源前请勿直接替换。",
         "source_required": "补充可定位的官方文献/项目页面或标识符，核对原文提取；现有记录不足以直接替换字段。",
         "source_partial": "来源只支持部分字段；需核查明确署名或出版日期，勿将更新日期当作出版年。",
         "author_review": "对照实际引用版本的完整署名；缩写、名序差异、团队署名或同姓需人工确认。",
@@ -91,7 +91,7 @@ _ACTIONS: dict[str, dict[str, str]] = {
         "blk_arxiv_diff": "候选与提交 arXiv 编号不同",
     },
     "en": {
-        "high_risk": "High-risk entry: verify original source, identifiers, and retraction status manually before citing or replacing.",
+        "high_risk": "Manually verify the original source, identifiers, and retraction status before citing or replacing.",
         "source_required": "Locate an authoritative publication/project URL or identifier and check original text; current evidence cannot support replacement.",
         "source_partial": "Source supports only partial fields; confirm explicit authorship or publication year.",
         "author_review": "Verify full authorship against the cited edition; initials, name-order variants, or group credits require confirmation.",
@@ -689,7 +689,7 @@ def _make_plan_item(
         "section": section,
         "title": str(entry.get("title") or row.get("bib_title") or ""),
         "risk_level": risk_level,
-        "risk_label": str(risk.get("label") or ""),
+        "risk_label": risk_label(risk_level, lang),
         "risk_reasons": list(risk.get("reasons") or []),
         "initial_status": str(row.get("status") or ""),
         "follow_up_status": follow.get("outcome"),
@@ -766,7 +766,7 @@ def _md_escape(value: Any, empty_label: str) -> str:
 def _render_md_item(item: dict[str, Any], *, is_en: bool, resolved_lang: str, empty: str) -> list[str]:
     key = _md_escape(item.get("key"), empty)
     title = _md_escape(item.get("title"), empty)
-    risk_lbl = _md_escape(item.get("risk_label") or item.get("risk_level"), empty)
+    risk_lbl = _md_escape(risk_label(item.get("risk_level") or "unknown", resolved_lang), empty)
     cat_lbl = _md_escape(item.get("category_label") or item.get("category"), empty)
     st_lbl = status_label(str(item.get("initial_status") or ""), lang=resolved_lang)
     lines = [f"### `{key}` · {title}", ""]
@@ -939,7 +939,7 @@ def review_plan_csv(plan: dict[str, Any], *, lang: str = "zh") -> str:
             item.get("key", ""),
             item.get("risk_level", "")
             if resolved_lang == "en"
-            else (item.get("risk_label") or item.get("risk_level", "")),
+            else risk_label(item.get("risk_level") or "unknown", resolved_lang),
             item.get("initial_status", ""),
             item.get("category", "")
             if resolved_lang == "en"
