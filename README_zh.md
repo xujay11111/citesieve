@@ -21,6 +21,19 @@ citesieve serve
 
 [更新日志](CHANGELOG.md) · [公开评测](docs/benchmark-report.md) · [部署与密钥](docs/deployment.md) · [架构](docs/architecture.md) · [参与贡献](CONTRIBUTING.md)
 
+<details>
+<summary>查看工作台操作动图和命令行用法</summary>
+
+![内置演示，含人为修改的引用](docs/assets/review.gif)
+
+在仓库根目录运行以下命令，联网查询后导出可离线查看的 HTML 报告。
+
+```bash
+citesieve check examples/demo_paper/demo_paper.zip --lang zh --format html -o demo.html
+```
+
+</details>
+
 ## 30 秒按角色选择入口
 
 | 你的角色 | 推荐命令 / 入口 | 核心能力 |

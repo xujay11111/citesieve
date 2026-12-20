@@ -21,6 +21,19 @@ Live checks send bibliographic queries to external services. The default workflo
 
 [Changelog](CHANGELOG.md) · [Benchmarks](docs/benchmark-report.md) · [Deployment](docs/deployment.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md)
 
+<details>
+<summary>Watch the sample workflow and try the CLI</summary>
+
+![Sample workflow with deliberately altered references and Chinese captions](docs/assets/review.gif)
+
+From a local checkout, generate a self-contained HTML report with a live lookup.
+
+```bash
+citesieve check examples/demo_paper/demo_paper.zip --lang en --format html -o demo.html
+```
+
+</details>
+
 ## 30-Second Quickstart by Persona
 
 | Who You Are | Recommended Entry | What It Gives You |
