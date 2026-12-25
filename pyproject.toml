@@ -31,7 +31,7 @@ classifiers = [
     "Topic :: Text Processing :: Markup :: LaTeX",
 ]
 dependencies = [
-    "bibtexparser>=1.4,<2",
+    "bibtexparser>=1.4,<3",
     "rapidfuzz>=3.0",
     "rich>=13.0",
     "pyyaml>=6.0",
