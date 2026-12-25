@@ -72,6 +72,19 @@ def _extract_openlibrary_record(doc: dict[str, Any]) -> dict[str, Any]:
     ).to_dict()
 
 
+def _query_openlibrary(params: dict[str, Any], *, cap: int) -> list[dict[str, Any]]:
+    data = http_get(OPENLIBRARY_SEARCH_URL, params=params, timeout=6.0, retries=1)
+    if data is None:
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("docs"), list):
+        raise ApiRequestError("Open Library returned no usable search response")
+    return [
+        _extract_openlibrary_record(doc)
+        for doc in data["docs"][:cap]
+        if isinstance(doc, dict) and clean_text(doc.get("title"))
+    ]
+
+
 def search_openlibrary_books(
     title: str,
     *,
@@ -79,33 +92,25 @@ def search_openlibrary_books(
     isbn: str = "",
     limit: int = 5,
 ) -> list[dict[str, Any]]:
-    """Search Open Library for books/monographs by ISBN or title (+ optional author)."""
+    """Search Open Library for books/monographs by ISBN (with title fallback) or title."""
     cap = max(1, min(int(limit), 25))
     cleaned_isbn = re.sub(r"[^0-9Xx]", "", isbn or "")
     cleaned_title = clean_text(title)
     cleaned_author = clean_text(author)
 
-    params: dict[str, Any] = {
+    base_params: dict[str, Any] = {
         "limit": cap,
         "fields": "key,title,author_name,first_publish_year,publisher,isbn",
     }
     if cleaned_isbn:
-        params["isbn"] = cleaned_isbn
-    elif cleaned_title:
-        params["title"] = cleaned_title
-        if cleaned_author:
-            params["author"] = cleaned_author
-    else:
+        isbn_hits = _query_openlibrary({**base_params, "isbn": cleaned_isbn}, cap=cap)
+        if isbn_hits or not cleaned_title:
+            return isbn_hits
+
+    if not cleaned_title:
         return []
 
-    data = http_get(OPENLIBRARY_SEARCH_URL, params=params, timeout=6.0, retries=1)
-    if data is None:
-        return []
-    if not isinstance(data, dict) or not isinstance(data.get("docs"), list):
-        raise ApiRequestError("Open Library returned no usable search response")
-
-    return [
-        _extract_openlibrary_record(doc)
-        for doc in data["docs"][:cap]
-        if isinstance(doc, dict) and clean_text(doc.get("title"))
-    ]
+    title_params: dict[str, Any] = {**base_params, "title": cleaned_title}
+    if cleaned_author:
+        title_params["author"] = cleaned_author
+    return _query_openlibrary(title_params, cap=cap)

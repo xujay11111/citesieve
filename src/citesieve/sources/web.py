@@ -31,7 +31,7 @@ from citesieve.sources.http import (
     fetch_text_with_url,
     validate_http_url,
 )
-from citesieve.sources.runtime import cache_get, cache_set
+from citesieve.sources.runtime import cache_get, cache_get_entry, cache_set, cache_set_not_found
 
 ARTICLE_TYPES = frozenset({"Article", "ScholarlyArticle", "TechArticle", "NewsArticle", "BlogPosting"})
 LANGUAGE_PARAMS = frozenset({"lang", "language", "hl", "locale"})
@@ -534,15 +534,23 @@ def extract_page_records(
 
 
 def webpage_metadata(url: str) -> dict[str, Any] | None:
-    """Fetch a webpage once and extract structured citation metadata or declared page title.
+    """Fetch a webpage once (with disk caching) and extract citation metadata or page title.
 
     Supports ``citation_*`` tags, article JSON-LD, embedded BibTeX, same-document alternate
     language links, and declared GitHub repository titles without double-parsing HTML.
     Returns ``None`` on HTTP 404 or when no usable title/metadata is present.
     """
+    cache_id = f"webpage-meta-v1:{url}"
+    cache_status, cached_value = cache_get_entry(cache_id)
+    if cache_status == "ok" and isinstance(cached_value, dict):
+        return copy.deepcopy(cached_value)
+    if cache_status == "not_found":
+        return None
+
     try:
         text, final_url = fetch_text_with_url(url)
     except SourceNotFound:
+        cache_set_not_found(cache_id)
         return None
 
     page = _Page()
@@ -571,6 +579,7 @@ def webpage_metadata(url: str) -> dict[str, Any] | None:
         primary = dict(records[0])
         if len(records) > 1:
             primary["all_records"] = records
+        cache_set(cache_id, primary)
         return primary
 
     repository = github_repository(url)
@@ -583,7 +592,7 @@ def webpage_metadata(url: str) -> dict[str, Any] | None:
         )
         if not match or f"{match.group(1)}/{match.group(2)}".casefold() != repository:
             raise ApiRequestError("GitHub page does not declare the requested repository identity")
-        return SourceRecord(
+        gh_record = SourceRecord(
             source="webpage",
             title=match.group(2),
             venue="Web page",
@@ -602,17 +611,21 @@ def webpage_metadata(url: str) -> dict[str, Any] | None:
                 ],
             },
         ).to_dict()
+        cache_set(cache_id, gh_record)
+        return gh_record
 
     if not page.page_title:
         return None
 
-    return SourceRecord(
+    html_record = SourceRecord(
         source="webpage",
         title=page.page_title,
         venue="Web page",
         url=final_url,
         metadata_route="html_title",
     ).to_dict()
+    cache_set(cache_id, html_record)
+    return html_record
 
 
 # ── Bounded PDF front-matter extraction ───────────────────────────────────────

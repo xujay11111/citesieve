@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from citesieve.sources._text import strip_api_key_from_url
+from citesieve.sources._text import sanitize_secrets, strip_api_key_from_url
 from citesieve.sources.abstracts import fetch_abstract_for_result
 from citesieve.sources.arxiv import (
     arxiv_history_metadata,
@@ -15,6 +15,7 @@ from citesieve.sources.books import search_openlibrary_books
 from citesieve.sources.cs import (
     SUPPLEMENTARY_SOURCES,
     acl_index_path,
+    fetch_semantic_scholar_paper,
     search_acl_anthology,
     search_dblp,
     search_openreview,
@@ -35,6 +36,7 @@ from citesieve.sources.registries import (
     fetch_crossref_doi,
     fetch_datacite_doi,
     fetch_openalex_doi,
+    fetch_openalex_doi_batch,
     reconstruct_openalex_abstract,
     search_crossref_locator,
     search_crossref_title,
@@ -47,8 +49,10 @@ from citesieve.sources.runtime import (
     SourceCoordinator,
     bind_context,
     cache_get,
+    cache_get_entry,
     cache_key,
     cache_set,
+    cache_set_not_found,
     current_runtime,
     run_in_context,
     source_slot,
@@ -73,8 +77,10 @@ __all__ = [
     "arxiv_history_metadata",
     "bind_context",
     "cache_get",
+    "cache_get_entry",
     "cache_key",
     "cache_set",
+    "cache_set_not_found",
     "check_sources_health",
     "current_runtime",
     "extract_page_records",
@@ -86,8 +92,10 @@ __all__ = [
     "fetch_datacite_doi",
     "fetch_europe_pmc_doi",
     "fetch_openalex_doi",
+    "fetch_openalex_doi_batch",
     "fetch_pdf_front_matter",
     "fetch_pmid",
+    "fetch_semantic_scholar_paper",
     "fetch_text",
     "fetch_text_with_url",
     "http_get",
@@ -97,6 +105,7 @@ __all__ = [
     "repository_records_with_trace",
     "run_in_context",
     "same_document_url",
+    "sanitize_secrets",
     "search_acl_anthology",
     "search_arxiv_candidates",
     "search_crossref_locator",

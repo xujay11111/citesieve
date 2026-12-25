@@ -19,7 +19,7 @@ from citesieve.sources._text import (
 )
 from citesieve.sources.http import ApiRequestError, SourceNotFound, fetch_text_with_url
 from citesieve.sources.registries import fetch_datacite_doi
-from citesieve.sources.runtime import cache_get, cache_set
+from citesieve.sources.runtime import cache_get, cache_get_entry, cache_set, cache_set_not_found
 
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 ARXIV_ABS_URL = "https://arxiv.org/abs/"
@@ -28,6 +28,11 @@ _ARXIV_NS = "{http://arxiv.org/schemas/atom}"
 _ARXIV_HOSTS = frozenset({"export.arxiv.org", "arxiv.org", "www.arxiv.org"})
 _ARXIV_ID_FULL_RE = re.compile(r"(?:\d{4}\.\d{4,5}|[A-Za-z][A-Za-z0-9.-]*/\d{7})(?:v[1-9]\d*)?")
 _VERSION_SUFFIX_RE = re.compile(r"v([1-9]\d*)$")
+_UNSAFE_XML_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+_ARXIV_WITHDRAWN_RE = re.compile(
+    r"(?:^\s*withdrawn\b|\b(?:withdrawn\s+by|has\s+been\s+withdrawn|paper\s+(?:was\s+)?withdrawn|retracted\s+by|has\s+been\s+retracted)\b)",
+    re.I,
+)
 
 _GENERIC_COLON_PREFIXES = frozenset(
     {
@@ -131,18 +136,36 @@ def _record_arxiv_id(record: dict[str, Any]) -> str:
     return from_url or from_doi
 
 
+def _parse_arxiv_xml(text: str, *, context: str = "arXiv Atom API") -> ET.Element:
+    """Safely parse arXiv XML while rejecting DOCTYPE/ENTITY declarations (XXE guard)."""
+    if not isinstance(text, str) or _UNSAFE_XML_DECL_RE.search(text):
+        raise ApiRequestError(f"Unsafe XML declaration rejected from {context}")
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ApiRequestError(f"Invalid XML from {context}") from exc
+
+
+def _is_arxiv_withdrawn(comment: str) -> bool:
+    return bool(comment and _ARXIV_WITHDRAWN_RE.search(comment))
+
+
 class _ArxivAbstractParser(HTMLParser):
-    """Parse official arXiv citation_* meta tags and submission-history entries."""
+    """Parse official arXiv citation_* meta tags, abstract blockquote, and submission history."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.fields: dict[str, list[str]] = {}
         self.history_parts: list[str] = []
         self.history_links: list[str] = []
+        self.abstract_parts: list[str] = []
         self._history_depth: int = 0
+        self._abstract_depth: int = 0
+        self._skip_descriptor: int = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {k.lower(): (v or "") for k, v in attrs}
+        classes = set(values.get("class", "").split())
         if tag == "meta":
             name = values.get("name", "").lower()
             if name.startswith("citation_"):
@@ -150,18 +173,31 @@ class _ArxivAbstractParser(HTMLParser):
         if tag == "div":
             if self._history_depth:
                 self._history_depth += 1
-            elif "submission-history" in values.get("class", "").split():
+            elif "submission-history" in classes:
                 self._history_depth = 1
         if self._history_depth and tag == "a" and values.get("href"):
             self.history_links.append(values["href"])
+        if tag == "blockquote":
+            if self._abstract_depth:
+                self._abstract_depth += 1
+            elif "abstract" in classes:
+                self._abstract_depth = 1
+        elif self._abstract_depth and tag == "span" and "descriptor" in classes:
+            self._skip_descriptor += 1
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "div" and self._history_depth:
             self._history_depth -= 1
+        if tag == "blockquote" and self._abstract_depth:
+            self._abstract_depth -= 1
+        elif tag == "span" and self._skip_descriptor:
+            self._skip_descriptor -= 1
 
     def handle_data(self, data: str) -> None:
         if self._history_depth:
             self.history_parts.append(data)
+        if self._abstract_depth and not self._skip_descriptor:
+            self.abstract_parts.append(data)
 
 
 def _parse_arxiv_atom_entry(
@@ -207,6 +243,7 @@ def _parse_arxiv_atom_entry(
         pub_dates["updated"] = updated[:10]
 
     abstract = clean_text(entry.findtext(f"{_ATOM_NS}summary", ""))
+    comment = clean_text(entry.findtext(f"{_ARXIV_NS}comment", ""))
     extra: dict[str, Any] = {
         "metadata_url": final_url,
         "requested_identifier": requested_identifier,
@@ -221,6 +258,11 @@ def _parse_arxiv_atom_entry(
     }
     if abstract:
         extra["abstract"] = abstract
+    if comment:
+        extra["arxiv_comment"] = comment
+        if _is_arxiv_withdrawn(comment):
+            extra["withdrawn"] = True
+            extra["withdrawal_notice"] = comment
 
     return SourceRecord(
         source="arxiv",
@@ -243,34 +285,42 @@ def _fetch_arxiv_atom(identifier: str) -> dict[str, Any]:
     """Fetch a single arXiv record from the official Atom API."""
     _arxiv_base(identifier)
     cache_id = f"arxiv-atom-v1:{identifier}"
-    cached, cached_record = cache_get(cache_id)
+    cache_status, cached_record = cache_get_entry(cache_id)
     if (
-        cached
+        cache_status == "ok"
         and isinstance(cached_record, dict)
         and cached_record.get("requested_identifier") == identifier
     ):
         return cached_record
+    if cache_status == "not_found":
+        raise SourceNotFound(f"arXiv cached not-found for {identifier}")
 
     query_url = f"{ARXIV_API_URL}?{urllib.parse.urlencode({'id_list': identifier})}"
-    text, final_url = fetch_text_with_url(query_url)
+    try:
+        text, final_url = fetch_text_with_url(query_url)
+    except SourceNotFound:
+        cache_set_not_found(cache_id)
+        raise
     final_host = (urllib.parse.urlsplit(final_url).hostname or "").casefold()
     if final_host not in _ARXIV_HOSTS:
         raise ApiRequestError("arXiv API redirected to an unexpected host")
 
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ApiRequestError("Invalid XML from arXiv Atom API") from exc
+    root = _parse_arxiv_xml(text, context="arXiv Atom API")
 
     entry = root.find(f"{_ATOM_NS}entry")
     if entry is None:
+        cache_set_not_found(cache_id)
         raise SourceNotFound(f"arXiv returned no entry for {identifier}")
 
-    record = _parse_arxiv_atom_entry(
-        entry,
-        requested_identifier=identifier,
-        final_url=final_url,
-    )
+    try:
+        record = _parse_arxiv_atom_entry(
+            entry,
+            requested_identifier=identifier,
+            final_url=final_url,
+        )
+    except SourceNotFound:
+        cache_set_not_found(cache_id)
+        raise
     cache_set(cache_id, record)
     return record
 
@@ -353,10 +403,7 @@ def fetch_arxiv_batch(
             final_host = (urllib.parse.urlsplit(final_url).hostname or "").casefold()
             if final_host not in _ARXIV_HOSTS:
                 raise ApiRequestError("arXiv API redirected to an unexpected host")
-            try:
-                root = ET.fromstring(text)
-            except ET.ParseError as exc:
-                raise ApiRequestError("Invalid XML from arXiv Atom API") from exc
+            root = _parse_arxiv_xml(text, context="arXiv Atom API")
         except ApiRequestError as exc:
             if first_error is None:
                 first_error = exc
@@ -488,6 +535,27 @@ def _fetch_arxiv_abstract_html(identifier: str) -> dict[str, Any]:
     if online_date:
         pub_dates["citation_online_date"] = online_date
 
+    raw_meta_abstract = clean_text((fields.get("citation_abstract") or [""])[0])
+    raw_block_abstract = clean_text(" ".join(parser.abstract_parts))
+    raw_block_abstract = re.sub(r"^Abstract\s*:\s*", "", raw_block_abstract, flags=re.I)
+    html_abstract = raw_meta_abstract or raw_block_abstract
+
+    extra: dict[str, Any] = {
+        "metadata_url": final_url,
+        "requested_identifier": identifier,
+        "returned_identifier": returned,
+        "requested_version": identifier if explicit else None,
+        "returned_version": returned_version_match.group() if returned_version_match else None,
+        "submission_history": history,
+        "date_basis": {
+            "year_field": "citation_date",
+            "citation_date": citation_date,
+            "citation_online_date": online_date,
+        },
+    }
+    if html_abstract:
+        extra["abstract"] = html_abstract
+
     source_name = "arxiv_version_html" if explicit else "arxiv_abstract_html"
     record = SourceRecord(
         source=source_name,
@@ -502,19 +570,7 @@ def _fetch_arxiv_abstract_html(identifier: str) -> dict[str, Any]:
         metadata_route=source_name,
         publication_dates=pub_dates,
         raw_id=returned,
-        extra={
-            "metadata_url": final_url,
-            "requested_identifier": identifier,
-            "returned_identifier": returned,
-            "requested_version": identifier if explicit else None,
-            "returned_version": returned_version_match.group() if returned_version_match else None,
-            "submission_history": history,
-            "date_basis": {
-                "year_field": "citation_date",
-                "citation_date": citation_date,
-                "citation_online_date": online_date,
-            },
-        },
+        extra=extra,
     ).to_dict()
     cache_set(cache_id, record)
     return record
@@ -724,35 +780,36 @@ def build_arxiv_title_query(title: str, *, author: str = "") -> str:
     return query
 
 
-def search_arxiv_candidates(
-    title: str,
-    *,
-    author: str = "",
-    max_results: int = 5,
-) -> list[dict[str, Any]]:
-    """Search arXiv Atom API by title (and optional first-author surname)."""
-    query = build_arxiv_title_query(title, author=author)
-    if not query:
-        return []
-    limit = max(1, min(int(max_results), 20))
-    url = f"{ARXIV_API_URL}?{urllib.parse.urlencode({'search_query': query, 'start': 0, 'max_results': limit, 'sortBy': 'relevance'})}"
+def _run_arxiv_search_query(query: str, *, limit: int) -> list[dict[str, Any]]:
+    cache_id = f"arxiv-search-v1:{limit}:{query}"
+    cached, cached_results = cache_get(cache_id)
+    if cached and isinstance(cached_results, list):
+        return list(cached_results)
+
+    url = (
+        f"{ARXIV_API_URL}?"
+        f"{urllib.parse.urlencode({'search_query': query, 'start': 0, 'max_results': limit, 'sortBy': 'relevance'})}"
+    )
     text, final_url = fetch_text_with_url(url)
     final_host = (urllib.parse.urlsplit(final_url).hostname or "").casefold()
     if final_host not in _ARXIV_HOSTS:
         raise ApiRequestError("arXiv search redirected to an unexpected host")
 
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ApiRequestError("Invalid XML from arXiv search API") from exc
+    root = _parse_arxiv_xml(text, context="arXiv search API")
 
     results: list[dict[str, Any]] = []
     for entry in root.findall(f"{_ATOM_NS}entry")[:limit]:
         entry_url = clean_text(entry.findtext(f"{_ATOM_NS}id", ""))
+        entry_title = clean_text(entry.findtext(f"{_ATOM_NS}title", ""))
+        if not entry_url or "arxiv.org/api/errors" in entry_url or entry_title.casefold() == "error":
+            continue
         identifier = extract_arxiv_id(entry_url)
         if not identifier:
-            raise ApiRequestError("arXiv search returned a non-arXiv document identity")
-        _arxiv_base(identifier)
+            continue
+        try:
+            _arxiv_base(identifier)
+        except ApiRequestError:
+            continue
         published = clean_text(entry.findtext(f"{_ATOM_NS}published", ""))
         updated = clean_text(entry.findtext(f"{_ATOM_NS}updated", ""))
         year = published[:4] if re.match(r"\d{4}", published) else ""
@@ -770,6 +827,7 @@ def search_arxiv_candidates(
             pub_dates["updated"] = updated[:10]
 
         abstract = clean_text(entry.findtext(f"{_ATOM_NS}summary", ""))
+        comment = clean_text(entry.findtext(f"{_ARXIV_NS}comment", ""))
         extra: dict[str, Any] = {
             "query": query,
             "returned_identifier": identifier,
@@ -781,11 +839,16 @@ def search_arxiv_candidates(
         }
         if abstract:
             extra["abstract"] = abstract
+        if comment:
+            extra["arxiv_comment"] = comment
+            if _is_arxiv_withdrawn(comment):
+                extra["withdrawn"] = True
+                extra["withdrawal_notice"] = comment
 
         results.append(
             SourceRecord(
                 source="arxiv_title",
-                title=clean_text(entry.findtext(f"{_ATOM_NS}title", "")),
+                title=entry_title,
                 authors=authors,
                 year=year,
                 doi=doi,
@@ -799,4 +862,25 @@ def search_arxiv_candidates(
                 extra=extra,
             ).to_dict()
         )
+    cache_set(cache_id, results)
     return results
+
+
+def search_arxiv_candidates(
+    title: str,
+    *,
+    author: str = "",
+    max_results: int = 5,
+) -> list[dict[str, Any]]:
+    """Search arXiv Atom API by title (and optional first-author surname), cached with no-author retry."""
+    query = build_arxiv_title_query(title, author=author)
+    if not query:
+        return []
+    limit = max(1, min(int(max_results), 20))
+    results = _run_arxiv_search_query(query, limit=limit)
+    if results or ' AND au:"' not in query:
+        return results
+    relaxed_query = build_arxiv_title_query(title, author="")
+    if not relaxed_query or relaxed_query == query:
+        return results
+    return _run_arxiv_search_query(relaxed_query, limit=limit)

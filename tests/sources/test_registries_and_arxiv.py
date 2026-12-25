@@ -122,13 +122,39 @@ def test_crossref_retraction_detection_update_to_and_relation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payloads = {
-        "10.1000/retracted-update": {
+        "10.1000/retracted-updated-by": {
             "status": "ok",
             "message": {
-                "title": ["Retracted Study via update-to"],
+                "title": ["Retracted Study via updated-by"],
                 "author": [{"given": "Jane", "family": "Doe"}],
                 "issued": {"date-parts": [[2020]]},
-                "DOI": "10.1000/retracted-update",
+                "DOI": "10.1000/retracted-updated-by",
+                "updated-by": [
+                    {
+                        "type": "retraction",
+                        "label": "Retraction",
+                        "DOI": "10.1000/retraction-notice",
+                    },
+                    {
+                        "type": "expression_of_concern",
+                        "label": "Expression of concern",
+                        "DOI": "10.1000/eoc-notice",
+                    },
+                    {
+                        "type": "erratum",
+                        "label": "Erratum",
+                        "DOI": "10.1000/erratum-notice",
+                    },
+                ],
+            },
+        },
+        "10.1000/retraction-notice-update-to": {
+            "status": "ok",
+            "message": {
+                "title": ["Retraction Notice for Original Study"],
+                "author": [{"given": "Editor", "family": "Board"}],
+                "issued": {"date-parts": [[2021]]},
+                "DOI": "10.1000/retraction-notice-update-to",
                 "update-to": [
                     {
                         "type": "retraction",
@@ -136,6 +162,9 @@ def test_crossref_retraction_detection_update_to_and_relation(
                         "DOI": "10.1000/original-paper",
                     }
                 ],
+                "relation": {
+                    "retracts": [{"id-type": "doi", "id": "10.1000/original-paper"}]
+                },
             },
         },
         "10.1000/retracted-relation": {
@@ -160,11 +189,18 @@ def test_crossref_retraction_detection_update_to_and_relation(
 
     monkeypatch.setattr("citesieve.sources.registries.http_get", fake_http_get)
 
-    r1 = fetch_crossref_doi("10.1000/retracted-update")
+    r1 = fetch_crossref_doi("10.1000/retracted-updated-by")
     assert r1 is not None
     assert r1["retracted"] is True
     assert "Retraction" in r1["retraction_notice"]
-    assert "10.1000/original-paper" in r1["retraction_notice"]
+    assert "10.1000/retraction-notice" in r1["retraction_notice"]
+    assert r1["expression_of_concern"] == ["Expression of concern (DOI: 10.1000/eoc-notice)"]
+    assert r1["erratum_notices"] == ["Erratum (DOI: 10.1000/erratum-notice)"]
+
+    notice = fetch_crossref_doi("10.1000/retraction-notice-update-to")
+    assert notice is not None
+    assert notice["retracted"] is False
+    assert notice["is_retraction_notice"] is True
 
     r2 = fetch_crossref_doi("10.1000/retracted-relation")
     assert r2 is not None
@@ -303,10 +339,10 @@ def test_openalex_env_key_cache_stripping_and_retraction(
     assert rt2.cache_hits == 1
     assert results2 == results1
 
-    # Confirm secret never leaked into cache filenames or contents
-    for cache_file in tmp_path.glob("*.json"):
-        assert "secret-oa-env-key" not in cache_file.name
-        assert "secret-oa-env-key" not in cache_file.read_text(encoding="utf-8")
+    # Confirm secret never leaked into SQLite WAL cache filenames or database contents
+    db_file = tmp_path / "cache.sqlite3"
+    assert db_file.is_file()
+    assert b"secret-oa-env-key" not in db_file.read_bytes()
 
 
 # ── arXiv tests ───────────────────────────────────────────────────────────────
@@ -625,3 +661,222 @@ def test_fetch_arxiv_batch_chunking_cache_split_missing_ids_and_parity(
         "date_basis",
     ):
         assert batch_single[field] == single_rec[field], f"Mismatch on field {field}"
+
+
+# ── Batching, Precision Search, DataCite Abstracts, & arXiv Hardening Tests ──
+
+
+def test_fetch_openalex_doi_batch_chunks_and_shares_single_doi_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from citesieve.sources import fetch_openalex_doi_batch
+    from citesieve.sources.registries import fetch_openalex_doi
+
+    seen_calls: list[dict[str, Any]] = []
+
+    def fake_http_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        seen_calls.append({"url": url, "params": dict(params or {})})
+        filt = (params or {}).get("filter", "")
+        dois_in_req = [
+            d.removeprefix("https://doi.org/")
+            for d in filt.removeprefix("doi:").split("|")
+            if d
+        ]
+        return {
+            "results": [
+                {
+                    "id": f"https://openalex.org/W{idx}",
+                    "title": f"Paper {d}",
+                    "authorships": [{"author": {"display_name": "Ada Lovelace"}}],
+                    "publication_year": 2024,
+                    "doi": f"https://doi.org/{d}",
+                    "is_retracted": False,
+                }
+                for idx, d in enumerate(dois_in_req)
+                if not d.endswith("missing")
+            ]
+        }
+
+    monkeypatch.setattr("citesieve.sources.registries.http_get", fake_http_get)
+
+    rt = Runtime(cache_dir=tmp_path)
+    batch = fetch_openalex_doi_batch(
+        ["10.1000/a1", "https://doi.org/10.1000/a2", "10.1000/missing", "10.1000/a1"],
+        runtime=rt,
+    )
+    assert len(seen_calls) == 1
+    assert "doi:https://doi.org/10.1000/a1|https://doi.org/10.1000/a2|https://doi.org/10.1000/missing" in seen_calls[0]["params"]["filter"]
+    assert set(batch.keys()) == {"10.1000/a1", "10.1000/a2"}
+    assert batch["10.1000/a1"]["title"] == "Paper 10.1000/a1"
+
+    # Subsequent batch call for already-cached DOIs makes ZERO network requests!
+    seen_calls.clear()
+    batch2 = fetch_openalex_doi_batch(["10.1000/a1", "10.1000/a2"], runtime=rt)
+    assert len(seen_calls) == 0
+    assert batch2["10.1000/a1"]["title"] == "Paper 10.1000/a1"
+
+    # Verify fetch_openalex_doi cache URL matches batch-populated cache
+    with use_runtime(rt):
+        from citesieve.sources.registries import _openalex_doi_cache_url
+        from citesieve.sources.runtime import cache_get
+
+        _, _, single_url = _openalex_doi_cache_url("10.1000/a1")
+        hit, val = cache_get(single_url)
+        assert hit is True
+        assert val["title"] == "Paper 10.1000/a1"
+        _ = fetch_openalex_doi  # imported cleanly
+
+
+def test_openalex_title_filter_with_search_fallback_and_datacite_and_or_abstract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    oa_params_seen: list[dict[str, Any]] = []
+
+    def fake_oa_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        p = dict(params or {})
+        oa_params_seen.append(p)
+        if "filter" in p:
+            return {"results": []}
+        return {
+            "results": [
+                {
+                    "id": "https://openalex.org/W55",
+                    "title": "Fallback OpenAlex Hit",
+                    "authorships": [],
+                    "publication_year": 2024,
+                    "doi": "https://doi.org/10.1000/fb",
+                    "is_retracted": False,
+                }
+            ]
+        }
+
+    monkeypatch.setattr("citesieve.sources.registries.http_get", fake_oa_get)
+    oa_hits = search_openalex_title("Fallback OpenAlex Hit", rows=3)
+    assert len(oa_params_seen) == 2
+    assert oa_params_seen[0]["filter"] == "title.search:fallback openalex hit"
+    assert oa_params_seen[1]["search"] == "fallback openalex hit"
+    assert len(oa_hits) == 1
+
+    dc_queries: list[str] = []
+
+    def fake_dc_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        q = str((params or {}).get("query") or "")
+        dc_queries.append(q)
+        if " AND " in q:
+            return {"data": []}
+        return {
+            "data": [
+                {
+                    "id": "10.5281/zenodo.99",
+                    "attributes": {
+                        "titles": [{"title": "Quantum Graph Dataset"}],
+                        "creators": [{"name": "Ada Lovelace"}],
+                        "publicationYear": 2024,
+                        "publisher": "Zenodo",
+                        "doi": "10.5281/zenodo.99",
+                        "descriptions": [
+                            {"descriptionType": "Methods", "description": "Ignored"},
+                            {"descriptionType": "Abstract", "description": "<p>A curated <b>quantum</b> graph dataset.</p>"},
+                        ],
+                    },
+                }
+            ]
+        }
+
+    monkeypatch.setattr("citesieve.sources.registries.http_get", fake_dc_get)
+    dc_hits = search_datacite_title("Quantum Graph Dataset", rows=3)
+    assert len(dc_queries) == 2
+    assert " AND " in dc_queries[0]
+    assert " OR " in dc_queries[1]
+    assert dc_hits[0]["abstract"] == "A curated quantum graph dataset."
+
+
+def test_arxiv_xxe_rejection_withdrawal_comment_html_abstract_and_search_resilience(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. XXE / DOCTYPE rejected
+    xxe_xml = """<?xml version="1.0"?>
+    <!DOCTYPE feed [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+    <feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/2401.00001</id></entry></feed>"""
+    monkeypatch.setattr(arxiv_mod, "fetch_text_with_url", lambda url, **kw: (xxe_xml, url))
+    with pytest.raises(ApiRequestError, match="Unsafe XML"):
+        arxiv_mod._fetch_arxiv_atom("2401.00001")
+    with pytest.raises(ApiRequestError, match="Unsafe XML"):
+        search_arxiv_candidates("Any Title")
+
+    # 2. <arxiv:comment> withdrawal detection
+    withdrawn_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+      <entry>
+        <id>http://arxiv.org/abs/2401.00002v2</id>
+        <published>2024-01-01T00:00:00Z</published>
+        <updated>2024-02-01T00:00:00Z</updated>
+        <title>Flawed Scaling Proof</title>
+        <arxiv:comment>This paper has been withdrawn by the authors due to a proof error.</arxiv:comment>
+        <author><name>Jane Doe</name></author>
+      </entry>
+    </feed>"""
+    monkeypatch.setattr(arxiv_mod, "fetch_text_with_url", lambda url, **kw: (withdrawn_xml, url))
+    rec = fetch_arxiv_metadata("2401.00002")
+    assert rec is not None
+    assert rec["withdrawn"] is True
+    assert "withdrawn by the authors" in rec["withdrawal_notice"]
+
+    # 3. HTML abstract scraping from <blockquote class="abstract">
+    abs_html = """<!doctype html><html><head>
+      <meta name="citation_title" content="HTML Abstract Paper" />
+      <meta name="citation_author" content="Doe, Jane" />
+      <meta name="citation_date" content="2024/03/01" />
+      <meta name="citation_arxiv_id" content="2403.00001" />
+    </head><body>
+      <blockquote class="abstract mathjax">
+        <span class="descriptor">Abstract:</span>
+        We present a concise abstract scraped from arXiv HTML.
+      </blockquote>
+    </body></html>"""
+    monkeypatch.setattr(
+        arxiv_mod,
+        "fetch_text_with_url",
+        lambda url, **kw: (abs_html, url) if "arxiv.org/abs/" in url else (_ for _ in ()).throw(SourceNotFound("404")),
+    )
+    html_rec = fetch_arxiv_metadata("2403.00001")
+    assert html_rec is not None
+    assert html_rec["abstract"] == "We present a concise abstract scraped from arXiv HTML."
+
+    # 4. search_arxiv_candidates: skips error entries, retries without au: on 0 hits, and caches results
+    search_urls: list[str] = []
+    mixed_feed = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+      <entry>
+        <id>http://arxiv.org/api/errors#bad</id>
+        <title>Error</title>
+      </entry>
+      <entry>
+        <id>http://arxiv.org/abs/2404.11111v1</id>
+        <published>2024-04-10T00:00:00Z</published>
+        <updated>2024-04-10T00:00:00Z</updated>
+        <title>Resilient Search Target</title>
+        <summary>Valid abstract.</summary>
+        <author><name>Ada Lovelace</name></author>
+      </entry>
+    </feed>"""
+    empty_feed = '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+
+    def fake_search_fetch(url: str, **kw: Any) -> tuple[str, str]:
+        search_urls.append(url)
+        if "au%3A" in url or "au:" in urllib.parse.unquote(url):
+            return empty_feed, url
+        return mixed_feed, url
+
+    monkeypatch.setattr(arxiv_mod, "fetch_text_with_url", fake_search_fetch)
+    rt = Runtime(cache_dir=tmp_path)
+    with use_runtime(rt):
+        hits = search_arxiv_candidates("Resilient Search Target", author="Misspelled Author")
+        assert len(hits) == 1
+        assert hits[0]["arxiv_id"] == "2404.11111v1"
+        assert len(search_urls) == 2  # First with au:, second relaxed without au:
+
+        # Second call hits disk cache (0 additional network calls!)
+        hits2 = search_arxiv_candidates("Resilient Search Target", author="Misspelled Author")
+        assert len(hits2) == 1
+        assert len(search_urls) == 2

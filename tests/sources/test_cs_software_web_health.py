@@ -769,3 +769,246 @@ def test_source_failure_summary_treats_read_deadline_as_retryable() -> None:
     [failure] = summary["items"]
     assert failure["potentially_retryable"]
     assert summary["unresolved_entries"] == 1
+
+
+# ── OpenReview Status/Gating, DBLP ee List, ACL URI Encoding, S2 Abstract, Caching, & GROBID SSRF ──
+
+
+def test_openreview_withdrawn_rejected_status_and_v1_gating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    withdrawn_note = {
+        "id": "w1",
+        "forum": "w1",
+        "content": {
+            "title": {"value": "Withdrawn Paper"},
+            "authors": {"value": ["Alice Smith"]},
+            "venue": {"value": "ICLR 2024 Conference Withdrawn Submission"},
+            "venueid": {"value": "ICLR.cc/2024/Conference/Withdrawn_Submission"},
+        },
+    }
+    rejected_note = {
+        "id": "r1",
+        "forum": "r1",
+        "content": {
+            "title": {"value": "Desk Rejected Paper"},
+            "authors": {"value": ["Bob Lee"]},
+            "venue": {"value": "NeurIPS 2024 Desk Rejected"},
+            "venueid": {"value": "NeurIPS.cc/2024/Conference/Rejected_Submission"},
+        },
+    }
+    rec_w = cs_mod._openreview_record(withdrawn_note, api_version="v2")
+    assert rec_w["withdrawn"] is True
+    assert rec_w["submission_only"] is True
+    assert rec_w["entry_type"] == "misc"
+
+    rec_r = cs_mod._openreview_record(rejected_note, api_version="v2")
+    assert rec_r["withdrawn"] is True
+    assert rec_r["submission_only"] is True
+    assert rec_r["entry_type"] == "misc"
+
+    # Skip v1 fallback when query has year >= 2024
+    called: list[str] = []
+
+    def fake_or_get(url: str, **kwargs: Any) -> Any:
+        called.append(url)
+        return {"notes": []}
+
+    monkeypatch.setattr(cs_mod, "http_get", fake_or_get)
+    assert search_openreview("Benchmarking LLMs in 2025") == []
+    assert len(called) == 1
+    assert "api2.openreview.net" in called[0]
+
+    called.clear()
+    assert search_openreview("Some Recent Paper", year=2024) == []
+    assert len(called) == 1
+
+    # Skip v1 fallback when v2 raises ApiRequestError (rate limit / error)
+    called.clear()
+
+    def fake_or_rate_limited(url: str, **kwargs: Any) -> Any:
+        called.append(url)
+        raise ApiRequestError("HTTP 429 rate limited")
+
+    monkeypatch.setattr(cs_mod, "http_get", fake_or_rate_limited)
+    with pytest.raises(ApiRequestError, match="HTTP 429"):
+        search_openreview("Old Paper Title")
+    assert len(called) == 1
+
+
+def test_dblp_ee_list_and_acl_special_chars_path_and_s2_abstract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # DBLP ee as list when url is absent
+    rec = cs_mod._dblp_record(
+        {
+            "title": "Multi-Link Paper.",
+            "authors": {"author": [{"text": "Ada Lovelace"}]},
+            "year": "2024",
+            "ee": ["https://doi.org/10.1000/dblp-list", "https://arxiv.org/abs/2401.00001"],
+        }
+    )
+    assert rec["url"] == "https://doi.org/10.1000/dblp-list"
+
+    # ACL SQLite index inside directory containing '#' and '?' characters
+    weird_dir = tmp_path / "cache#1?v=2"
+    rt = Runtime(cache_dir=weird_dir)
+    with use_runtime(rt):
+        update_acl_index(
+            bib_text='@inproceedings{k1, title={Encoded URI ACL Paper}, author={Ada Lovelace}, year={2024}}'
+        )
+        info = cs_mod.inspect_acl_index()
+        assert info["ready"] is True
+        assert info["count"] == 1
+        hits = search_acl_anthology("Encoded URI ACL Paper")
+        assert len(hits) == 1
+        assert hits[0]["title"] == "Encoded URI ACL Paper"
+
+    # Semantic Scholar requests & preserves abstract field + fetch_semantic_scholar_paper
+    seen_fields: list[str] = []
+
+    def fake_s2_get(url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        seen_fields.append(str((params or {}).get("fields") or ""))
+        paper = {
+            "paperId": "p1",
+            "title": "S2 Abstract Paper",
+            "authors": [{"name": "Ada Lovelace"}],
+            "year": 2024,
+            "venue": "ICML",
+            "abstract": "Detailed Semantic Scholar abstract text.",
+            "externalIds": {"DOI": "10.1000/s2-abs"},
+        }
+        if "/paper/search" in url:
+            return {"data": [paper]}
+        return paper
+
+    monkeypatch.setattr(cs_mod, "http_get", fake_s2_get)
+    s2_hits = search_semantic_scholar("S2 Abstract Paper")
+    assert "abstract" in seen_fields[0]
+    assert s2_hits[0]["abstract"] == "Detailed Semantic Scholar abstract text."
+
+    s2_one = cs_mod.fetch_semantic_scholar_paper("DOI:10.1000/s2-abs")
+    assert s2_one is not None
+    assert s2_one["source"] == "semantic_scholar"
+    assert s2_one["abstract"] == "Detailed Semantic Scholar abstract text."
+
+
+def test_webpage_metadata_and_github_404_caching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_calls = 0
+
+    def fake_web_fetch(url: str, **kw: Any) -> tuple[str, str]:
+        nonlocal web_calls
+        web_calls += 1
+        if "missing" in url:
+            raise SourceNotFound("HTTP 404")
+        return "<html><head><title>Cached Page Title</title></head></html>", url
+
+    monkeypatch.setattr(web_mod, "fetch_text_with_url", fake_web_fetch)
+    rt = Runtime(cache_dir=tmp_path)
+    with use_runtime(rt):
+        r1 = webpage_metadata("https://example.org/cached-page")
+        r2 = webpage_metadata("https://example.org/cached-page")
+        assert r1 == r2
+        assert r1 is not None and r1["title"] == "Cached Page Title"
+        assert web_calls == 1
+
+        # 404 negative cache for webpage_metadata
+        assert webpage_metadata("https://example.org/missing-page") is None
+        assert webpage_metadata("https://example.org/missing-page") is None
+        assert web_calls == 2
+
+    # GitHub _github_json negative 404 cache
+    gh_calls = 0
+
+    def fake_gh_fetch(url: str, **kw: Any) -> tuple[str, str]:
+        nonlocal gh_calls
+        gh_calls += 1
+        raise SourceNotFound("HTTP 404")
+
+    monkeypatch.setattr(software_mod, "fetch_text_with_url", fake_gh_fetch)
+    with use_runtime(rt):
+        assert software_mod._github_json("org/repo", "contents/CITATION.cff") is None
+        assert software_mod._github_json("org/repo", "contents/CITATION.cff") is None
+        assert gh_calls == 1
+
+
+def test_grobid_redirect_handler_blocks_metadata_and_health_passes_openalex_auth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    # 1. _validate_grobid_url blocks metadata.google.internal, link-local, and fails closed on DNS errors
+    for bad in (
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[fe80::1]/",
+        "http://0.0.0.0:8070/",
+        "http://224.0.0.1:8070/",
+    ):
+        with pytest.raises(ApiRequestError, match="Blocked"):
+            health_mod._validate_grobid_url(bad)
+
+    monkeypatch.setattr(
+        health_mod.socket,
+        "getaddrinfo",
+        lambda *a, **kw: (_ for _ in ()).throw(socket.gaierror("DNS fail")),
+    )
+    with pytest.raises(ApiRequestError, match="unresolvable"):
+        health_mod._validate_grobid_url("http://nonexistent.grobid.invalid:8070/api/isalive")
+
+    # RFC1918 and loopback remain allowed
+    assert health_mod._validate_grobid_url("http://127.0.0.1:8070/api/isalive") == "127.0.0.1"
+    assert health_mod._validate_grobid_url("http://10.0.0.5:8070/api/isalive") == "10.0.0.5"
+
+    # 2. _GrobidRedirectHandler blocks 302 -> 169.254.169.254 BEFORE following the hop!
+    followed_urls: list[str] = []
+
+    class _RedirectingGrobidHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            followed_urls.append(req.full_url)
+            if "127.0.0.1" in req.full_url:
+                headers = email.message.Message()
+                headers["Location"] = "http://169.254.169.254/latest/meta-data/"
+                return self.parent.error("http", req, io.BytesIO(b""), 302, "Found", headers)
+            raise AssertionError(f"SSRF hop should NEVER be followed: {req.full_url}")
+
+    opener = urllib.request.build_opener(
+        _RedirectingGrobidHTTPHandler(),
+        health_mod._GrobidRedirectHandler(),
+    )
+    monkeypatch.setattr(health_mod, "build_opener", lambda **kwargs: opener)
+    probe = health_mod._probe_grobid("http://127.0.0.1:8070", timeout=2.0)
+    assert probe["reachable"] is False
+    assert "Blocked" in probe["error"]
+    assert followed_urls == ["http://127.0.0.1:8070/api/isalive"]
+
+    # 3. _probe_url_once passes OpenAlex api_key + mailto AND scrubs key from exception strings
+    seen_oa_urls: list[str] = []
+
+    class _FailingOAOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 5.0) -> Any:
+            seen_oa_urls.append(req.full_url)
+            raise urllib.error.URLError(f"failed reaching {req.full_url}")
+
+    monkeypatch.setattr(health_mod, "build_opener", lambda **kwargs: _FailingOAOpener())
+    monkeypatch.setattr(
+        http_mod.socket,
+        "getaddrinfo",
+        lambda host, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 0))],
+    )
+    rt = Runtime(openalex_key="OA_SECRET_PROBE_KEY", email="researcher@univ.edu")
+    oa_res = health_mod._probe_url_once(
+        "openalex",
+        host="api.openalex.org",
+        url="https://api.openalex.org/works?per-page=1",
+        method="HEAD",
+        timeout=2.0,
+        runtime=rt,
+    )
+    assert len(seen_oa_urls) == 1
+    assert "api_key=OA_SECRET_PROBE_KEY" in seen_oa_urls[0]
+    assert "mailto=researcher%40univ.edu" in seen_oa_urls[0]
+    assert "OA_SECRET_PROBE_KEY" not in oa_res["error"]
+    assert "[REDACTED]" in oa_res["error"]

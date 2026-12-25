@@ -35,6 +35,8 @@ OPENREVIEW_V2_SEARCH = "https://api2.openreview.net/notes/search"
 OPENREVIEW_V1_SEARCH = "https://api.openreview.net/notes/search"
 DBLP_SEARCH = "https://dblp.org/search/publ/api"
 S2_SEARCH = "https://api.semanticscholar.org/graph/v1/paper/search"
+S2_PAPER = "https://api.semanticscholar.org/graph/v1/paper/"
+S2_FIELDS = "title,authors,year,venue,externalIds,url,publicationTypes,abstract"
 ACL_BIB_GZ = "https://aclanthology.org/anthology.bib.gz"
 ACL_MAX_DOWNLOAD = 64 * 1024 * 1024
 
@@ -167,7 +169,17 @@ def _openreview_record(note: dict[str, Any], *, api_version: str = "v2") -> dict
     url = f"https://openreview.net/forum?id={forum_id}" if forum_id else ""
 
     cleaned_venue = re.sub(r"^Submitted to\s+", "", raw_venue, flags=re.I).strip()
-    submission_only = raw_venue.casefold().startswith("submitted to")
+    venue_cf = raw_venue.casefold()
+    venueid_cf = venueid.casefold()
+    is_withdrawn_or_rejected = (
+        "withdrawn" in venue_cf
+        or "desk rejected" in venue_cf
+        or "rejected" in venue_cf
+        or "withdrawn" in venueid_cf
+        or "rejected" in venueid_cf
+        or "desk_rejected" in venueid_cf
+    )
+    submission_only = venue_cf.startswith("submitted to") or is_withdrawn_or_rejected
     route = (
         "dblp_via_openreview"
         if venueid.startswith("dblp.org")
@@ -182,6 +194,8 @@ def _openreview_record(note: dict[str, Any], *, api_version: str = "v2") -> dict
         "submission_only": submission_only,
         "openreview_api": api_version,
     }
+    if is_withdrawn_or_rejected:
+        extra["withdrawn"] = True
     if abstract:
         extra["abstract"] = abstract
 
@@ -227,8 +241,23 @@ def _query_openreview_endpoint(
     ]
 
 
-def search_openreview(title: str, *, limit: int = 5) -> list[dict[str, Any]]:
-    """Search OpenReview API v2 and fall back/merge API v1 for pre-2023 venues (ICLR/NeurIPS)."""
+def _query_is_recent_v2_only(title: str, year: str | int | None = None) -> bool:
+    """Return True if the query clearly targets a >= 2024 paper (OpenReview v2 only)."""
+    if year is not None:
+        m = _YEAR_RE.search(str(year))
+        if m and int(m.group(1)) >= 2024:
+            return True
+    years = [int(y) for y in _YEAR_RE.findall(title)]
+    return bool(years) and min(years) >= 2024
+
+
+def search_openreview(
+    title: str,
+    *,
+    limit: int = 5,
+    year: str | int | None = None,
+) -> list[dict[str, Any]]:
+    """Search OpenReview API v2 and selectively fall back to API v1 for pre-2024 venues."""
     cleaned = clean_text(title)
     if not cleaned:
         return []
@@ -236,33 +265,23 @@ def search_openreview(title: str, *, limit: int = 5) -> list[dict[str, Any]]:
     fetch_limit = max(8, cap * 2)
     norm_q = normalize_title(cleaned)
 
-    v2_records: list[dict[str, Any]] = []
+    v2_records = _query_openreview_endpoint(
+        OPENREVIEW_V2_SEARCH, cleaned, fetch_limit=fetch_limit, api_version="v2"
+    )
     v1_records: list[dict[str, Any]] = []
-    v2_error: ApiRequestError | None = None
-    v1_error: ApiRequestError | None = None
-
-    try:
-        v2_records = _query_openreview_endpoint(
-            OPENREVIEW_V2_SEARCH, cleaned, fetch_limit=fetch_limit, api_version="v2"
-        )
-    except ApiRequestError as exc:
-        v2_error = exc
 
     best_v2_score = max(
         (fuzz.token_sort_ratio(norm_q, normalize_title(rec["title"])) for rec in v2_records),
         default=0.0,
     )
-    need_v1 = v2_error is not None or best_v2_score < 92.0
+    need_v1 = best_v2_score < 92.0 and not _query_is_recent_v2_only(cleaned, year=year)
     if need_v1:
         try:
             v1_records = _query_openreview_endpoint(
                 OPENREVIEW_V1_SEARCH, cleaned, fetch_limit=fetch_limit, api_version="v1"
             )
-        except ApiRequestError as exc:
-            v1_error = exc
-
-    if v2_error is not None and v1_error is not None:
-        raise v2_error
+        except ApiRequestError:
+            v1_records = []
 
     merged: dict[str, dict[str, Any]] = {}
     for rec in [*v2_records, *v1_records]:
@@ -470,13 +489,17 @@ def update_acl_index(
     }
 
 
+def _acl_ro_uri(target: Path) -> str:
+    return f"{target.resolve().as_uri()}?mode=ro"
+
+
 def inspect_acl_index(index_path: Path | None = None) -> dict[str, Any]:
     """Return readiness and record count for the local ACL Anthology index without network I/O."""
     target = acl_index_path(index_path)
     if not target.is_file():
         return {"ready": False, "path": str(target), "count": 0, "built_at": None}
     try:
-        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+        conn = sqlite3.connect(_acl_ro_uri(target), uri=True)
         try:
             meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
             count = int(meta.get("count", 0))
@@ -510,7 +533,7 @@ def search_acl_anthology(title: str, *, limit: int = 5) -> list[dict[str, Any]]:
     fetch_cap = max(30, cap * 6)
 
     try:
-        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+        conn = sqlite3.connect(_acl_ro_uri(target), uri=True)
         try:
             rows = conn.execute(
                 """
@@ -591,7 +614,21 @@ def _dblp_record(info: dict[str, Any]) -> dict[str, Any]:
     dblp_type = clean_text(str(info.get("type") or ""))
     entry_type = _DBLP_TYPE_MAP.get(dblp_type.casefold(), "")
     doi = normalize_doi(str(info.get("doi") or ""))
-    url = clean_text(str(info.get("url") or info.get("ee") or ""))
+    raw_ee = info.get("ee")
+    ee_url = ""
+    if isinstance(raw_ee, list):
+        for item in raw_ee:
+            if isinstance(item, str) and clean_text(item):
+                ee_url = clean_text(item)
+                break
+            if isinstance(item, dict) and clean_text(item.get("text")):
+                ee_url = clean_text(item.get("text"))
+                break
+    elif isinstance(raw_ee, dict):
+        ee_url = clean_text(raw_ee.get("text"))
+    elif isinstance(raw_ee, str):
+        ee_url = clean_text(raw_ee)
+    url = clean_text(str(info.get("url") or "")) or ee_url
 
     return SourceRecord(
         source="dblp_title",
@@ -673,6 +710,10 @@ def _semantic_scholar_record(paper: dict[str, Any]) -> dict[str, Any]:
             entry_type = "article"
 
     url = f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else clean_text(str(paper.get("url") or ""))
+    abstract = clean_text(paper.get("abstract"))
+    extra: dict[str, Any] = {}
+    if abstract:
+        extra["abstract"] = abstract
     return SourceRecord(
         source="semantic_scholar_title",
         title=clean_text(str(paper.get("title") or "")),
@@ -684,7 +725,39 @@ def _semantic_scholar_record(paper: dict[str, Any]) -> dict[str, Any]:
         url=url,
         entry_type=entry_type,
         raw_id=clean_text(str(paper.get("paperId") or "")),
+        extra=extra,
     ).to_dict()
+
+
+def _semantic_scholar_headers() -> dict[str, str] | None:
+    rt = current_runtime()
+    api_key = (
+        rt.credential_for("api.semanticscholar.org")
+        if rt is not None
+        else os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "").strip()
+    )
+    return {"x-api-key": api_key} if api_key else None
+
+
+def fetch_semantic_scholar_paper(paper_id: str) -> dict[str, Any] | None:
+    """Fetch a single Semantic Scholar paper by ID (e.g. ``DOI:...``, ``ARXIV:...``, ``PMID:...``)."""
+    cleaned = clean_text(paper_id)
+    if not cleaned:
+        return None
+    endpoint = f"{S2_PAPER}{urllib.parse.quote(cleaned, safe=':/')}"
+    data = http_get(
+        endpoint,
+        params={"fields": S2_FIELDS},
+        timeout=12.0,
+        headers=_semantic_scholar_headers(),
+    )
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ApiRequestError("Semantic Scholar returned malformed paper metadata")
+    record = _semantic_scholar_record(data)
+    record["source"] = "semantic_scholar"
+    return record
 
 
 def search_semantic_scholar(title: str, *, limit: int = 5) -> list[dict[str, Any]]:
@@ -693,22 +766,15 @@ def search_semantic_scholar(title: str, *, limit: int = 5) -> list[dict[str, Any
     if not cleaned:
         return []
     cap = max(1, min(int(limit), 20))
-    rt = current_runtime()
-    api_key = (
-        rt.credential_for("api.semanticscholar.org")
-        if rt is not None
-        else os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "").strip()
-    )
-    headers = {"x-api-key": api_key} if api_key else None
     data = http_get(
         S2_SEARCH,
         params={
             "query": cleaned,
             "limit": cap,
-            "fields": "title,authors,year,venue,externalIds,url,publicationTypes",
+            "fields": S2_FIELDS,
         },
         timeout=15.0,
-        headers=headers,
+        headers=_semantic_scholar_headers(),
     )
     if not isinstance(data, dict) or not isinstance(data.get("data", []), list):
         raise ApiRequestError("Semantic Scholar returned no usable search response")

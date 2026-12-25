@@ -29,7 +29,12 @@ from citesieve.sources._text import (
     split_authors,
 )
 from citesieve.sources.http import ApiRequestError, SourceNotFound, fetch_text_with_url
-from citesieve.sources.runtime import cache_get, cache_set, current_runtime
+from citesieve.sources.runtime import (
+    cache_get_entry,
+    cache_set,
+    cache_set_not_found,
+    current_runtime,
+)
 
 MAX_FILE_BYTES = 200_000
 MAX_RECORDS = 20
@@ -380,12 +385,15 @@ def _github_json(repository: str, route: str, params: dict[str, Any] | None = No
     if params:
         endpoint = f"{endpoint}?{urlencode(params)}"
     cache_id = f"software-github-json-v1:{endpoint}"
-    cached, cached_value = cache_get(cache_id)
-    if cached:
+    cache_status, cached_value = cache_get_entry(cache_id)
+    if cache_status == "ok":
         return cached_value
+    if cache_status == "not_found":
+        return None
     try:
         text, final_url = fetch_text_with_url(endpoint, headers=_github_headers())
     except SourceNotFound:
+        cache_set_not_found(cache_id)
         return None
     parsed = urlsplit(final_url)
     requested = urlsplit(endpoint)

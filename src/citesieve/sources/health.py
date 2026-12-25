@@ -15,14 +15,22 @@ from datetime import datetime, timezone
 from typing import Any
 
 from citesieve.i18n import normalize_lang
+from citesieve.sources._text import sanitize_secrets
 from citesieve.sources.cs import inspect_acl_index
 from citesieve.sources.http import (
     DEFAULT_USER_AGENT,
     ApiRequestError,
     build_opener,
+    resolve_validated_ips,
     validate_http_url,
 )
 from citesieve.sources.runtime import Runtime, current_runtime, submit_in_context, use_runtime
+
+_GROBID_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog"})
+_GROBID_MAX_REDIRECTS = 5
+_GROBID_STRIP_HEADERS = frozenset(
+    {"authorization", "x-api-key", "cookie", "proxy-authorization"}
+)
 
 _HEALTH_PROBES: dict[str, dict[str, str]] = {
     "crossref": {
@@ -80,8 +88,14 @@ _HEALTH_PROBES: dict[str, dict[str, str]] = {
 }
 
 
+def _scrub_health_error(exc: Exception, runtime: Runtime | None = None) -> str:
+    rt = runtime if runtime is not None else current_runtime()
+    secrets = rt.active_secrets() if rt is not None else ()
+    return sanitize_secrets(f"{type(exc).__name__}: {exc}", extra_secrets=secrets)[:200]
+
+
 def _validate_grobid_url(url: str) -> str:
-    """Validate a configured GROBID base URL, blocking link-local/cloud metadata endpoints."""
+    """Validate a GROBID URL: allow RFC1918/loopback while blocking cloud metadata/link-local/DNS errors."""
     try:
         parsed = urllib.parse.urlsplit(url)
     except ValueError as exc:
@@ -92,6 +106,9 @@ def _validate_grobid_url(url: str) -> str:
         raise ApiRequestError("GROBID URL must not include embedded credentials")
 
     host = parsed.hostname.strip("[]").rstrip(".").casefold()
+    if host in _GROBID_METADATA_HOSTS:
+        raise ApiRequestError(f"Blocked GROBID probe to cloud metadata host: {host}")
+
     zone_stripped = host.split("%", 1)[0]
     addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     try:
@@ -100,24 +117,115 @@ def _validate_grobid_url(url: str) -> str:
         try:
             for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP):
                 addresses.append(ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]))
-        except (OSError, UnicodeError, ValueError):
-            addresses = []
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ApiRequestError(
+                f"Blocked GROBID probe to unresolvable host {host} (DNS resolution failed)"
+            ) from exc
+
+    if not addresses:
+        raise ApiRequestError(
+            f"Blocked GROBID probe to unresolvable host {host} (no DNS records)"
+        )
 
     for addr in addresses:
-        candidate = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped else addr
+        candidate = (
+            addr.ipv4_mapped
+            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped
+            else addr
+        )
         if candidate.is_link_local or candidate.is_multicast or candidate.is_unspecified:
-            raise ApiRequestError(f"Blocked GROBID probe to link-local/non-routable address {host} ({candidate})")
+            raise ApiRequestError(
+                f"Blocked GROBID probe to link-local/non-routable address {host} ({candidate})"
+            )
     return host
+
+
+class _GrobidRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every GROBID redirect hop before following (allows RFC1918/loopback, blocks link-local/metadata)."""
+
+    def __init__(
+        self,
+        *,
+        max_redirects: int = _GROBID_MAX_REDIRECTS,
+        deadline: float | None = None,
+    ) -> None:
+        super().__init__()
+        self._max_redirects = max_redirects
+        self._deadline = deadline
+        self._redirect_count = 0
+        self._last_validated: tuple[str, str, list[str]] | None = None
+
+    def _validate_target(self, req: Any, newurl: str) -> tuple[str, str, list[str]]:
+        if self._deadline is not None and time.monotonic() >= self._deadline:
+            raise ApiRequestError("GROBID probe deadline exceeded")
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        if self._last_validated is not None and self._last_validated[0] == resolved:
+            return self._last_validated
+        new_host = _validate_grobid_url(resolved)
+        ips = resolve_validated_ips(
+            new_host,
+            allow_private=True,
+            allow_link_local=False,
+            context_label="GROBID redirect target",
+        )
+        self._last_validated = (resolved, new_host, ips)
+        return resolved, new_host, ips
+
+    def http_error_302(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        location = headers.get("location") or headers.get("uri") if headers is not None else None
+        if location:
+            self._validate_target(req, str(location))
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> Any:
+        self._redirect_count += 1
+        if self._redirect_count > self._max_redirects:
+            raise ApiRequestError(
+                f"Exceeded maximum GROBID redirect limit ({self._max_redirects})"
+            )
+        resolved, new_host, ips = self._validate_target(req, newurl)
+        self._last_validated = None
+        effective_code = 307 if code == 308 else code
+        redirected = super().redirect_request(req, fp, effective_code, msg, headers, resolved)
+        if redirected is not None:
+            if req.get_method() == "HEAD":
+                redirected.method = "HEAD"
+            if self._deadline is not None:
+                remaining = self._deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ApiRequestError("GROBID probe deadline exceeded")
+                redirected.timeout = remaining  # type: ignore[attr-defined]
+            if ips:
+                redirected._citesieve_pinned_ips = ips  # type: ignore[attr-defined]
+                redirected._citesieve_pinned_host = new_host.casefold()  # type: ignore[attr-defined]
+            old_host = (urllib.parse.urlsplit(req.full_url).hostname or "").casefold()
+            if new_host.casefold() != old_host:
+                for header_map in (redirected.headers, redirected.unredirected_hdrs):
+                    for name in list(header_map.keys()):
+                        if name.casefold() in _GROBID_STRIP_HEADERS:
+                            header_map.pop(name, None)
+        return redirected
 
 
 def _probe_grobid(grobid_url: str, *, timeout: float) -> dict[str, Any]:
     base = grobid_url.strip().rstrip("/")
     alive_url = f"{base}/api/isalive"
     started = time.monotonic()
+    deadline = started + float(timeout)
     try:
         host = _validate_grobid_url(alive_url)
         req = urllib.request.Request(alive_url, headers={"User-Agent": DEFAULT_USER_AGENT}, method="GET")
-        opener = build_opener(allow_private=True, host=host)
+        opener = build_opener(
+            allow_private=True,
+            allow_link_local=False,
+            host=host,
+            deadline=deadline,
+            redirect_handler=_GrobidRedirectHandler(deadline=deadline),
+        )
         with opener.open(req, timeout=timeout) as resp:
             final_url = getattr(resp, "geturl", lambda: alive_url)() or alive_url
             _validate_grobid_url(final_url)
@@ -163,7 +271,7 @@ def _probe_grobid(grobid_url: str, *, timeout: float) -> dict[str, Any]:
             "http_status": None,
             "latency_ms": elapsed_ms,
             "status": "unreachable",
-            "error": f"{type(exc).__name__}: {exc}"[:200],
+            "error": _scrub_health_error(exc),
         }
 
 
@@ -180,6 +288,7 @@ def _probe_url_once(
         "User-Agent": DEFAULT_USER_AGENT,
         "Accept": "application/json",
     }
+    probe_url = url
     cred = runtime.credential_for(host)
     if name == "semantic_scholar" and cred:
         headers["x-api-key"] = cred
@@ -187,12 +296,23 @@ def _probe_url_once(
         headers["Accept"] = "application/vnd.github+json"
         if cred:
             headers["Authorization"] = f"Bearer {cred}"
+    elif name == "openalex":
+        extra_params: dict[str, str] = {}
+        if cred:
+            extra_params["api_key"] = cred
+        email = runtime.effective_email()
+        if email:
+            extra_params["mailto"] = email
+        if extra_params:
+            sep = "&" if "?" in probe_url else "?"
+            probe_url = f"{probe_url}{sep}{urllib.parse.urlencode(extra_params)}"
 
     started = time.monotonic()
+    deadline = started + float(timeout)
     try:
-        validate_http_url(url, allow_private=False, context_label=f"health probe ({name})")
-        req = urllib.request.Request(url, headers=headers, method=method)
-        opener = build_opener(allow_private=False, host=host)
+        validate_http_url(probe_url, allow_private=False, context_label=f"health probe ({name})")
+        req = urllib.request.Request(probe_url, headers=headers, method=method)
+        opener = build_opener(allow_private=False, host=host, deadline=deadline)
         with opener.open(req, timeout=timeout) as resp:
             status_code = getattr(resp, "status", 200) or 200
             resp.read(1024)
@@ -230,7 +350,7 @@ def _probe_url_once(
             "http_status": None,
             "latency_ms": elapsed_ms,
             "status": "unreachable",
-            "error": f"{type(exc).__name__}: {exc}"[:200],
+            "error": _scrub_health_error(exc, runtime),
         }
 
 
@@ -332,7 +452,7 @@ def check_sources_health(
                             "http_status": None,
                             "latency_ms": None,
                             "status": "unreachable",
-                            "error": f"{type(exc).__name__}: {exc}"[:200],
+                            "error": _scrub_health_error(exc, rt),
                         }
                 if grobid_future is not None:
                     try:
@@ -348,7 +468,7 @@ def check_sources_health(
                             "http_status": None,
                             "latency_ms": None,
                             "status": "unreachable",
-                            "error": f"{type(exc).__name__}: {exc}"[:200],
+                            "error": _scrub_health_error(exc, rt),
                         }
 
     sources_status: dict[str, dict[str, Any]] = {}

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from citesieve.sources import registries as registries_mod
 from citesieve.sources import search_crossref_locator
 from citesieve.sources.http import ApiRequestError
 
@@ -44,7 +45,11 @@ def test_locator_fallback_uses_modern_prc_issn_and_splits_author(
         (
             "https://api.crossref.org/works",
             {
-                "params": {"query.bibliographic": "Physical Review C 94 034326 2016 Zhang", "rows": 5},
+                "params": {
+                    "query.bibliographic": "Physical Review C 94 034326 2016 Zhang",
+                    "rows": 5,
+                    "select": registries_mod._CROSSREF_SELECT,
+                },
                 "timeout": 15.0,
             },
         ),

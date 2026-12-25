@@ -11,7 +11,13 @@ from typing import Any
 from citesieve.models import SourceRecord
 from citesieve.sources._text import clean_text, normalize_doi, normalize_title
 from citesieve.sources.http import ApiRequestError, http_get
-from citesieve.sources.runtime import current_runtime
+from citesieve.sources.runtime import (
+    Runtime,
+    cache_get_entry,
+    cache_set,
+    current_runtime,
+    use_runtime,
+)
 
 CR_URL = "https://api.crossref.org/works/"
 DC_URL = "https://api.datacite.org/dois/"
@@ -67,6 +73,11 @@ _OPENALEX_TYPE_MAP: dict[str, str] = {
 
 _JATS_TITLE_RE = re.compile(r"<\s*(?:jats:)?title\b[^>]*>\s*abstract\s*</\s*(?:jats:)?title\s*>", re.I)
 _XML_TAG_RE = re.compile(r"<[^>]+>")
+_CROSSREF_SELECT = (
+    "DOI,title,author,editor,issued,published-print,published-online,published,"
+    "container-title,short-container-title,URL,type,volume,issue,page,publisher,"
+    "resource,article-number,abstract,update-to,updated-by,relation"
+)
 _OPENALEX_SELECT = (
     "id,title,authorships,publication_year,primary_location,doi,type,biblio,"
     "is_retracted,abstract_inverted_index"
@@ -143,48 +154,83 @@ def _extract_crossref_people(raw_people: Any) -> tuple[list[str], list[dict[str,
     return names, structured
 
 
-def _extract_crossref_retraction(msg: dict[str, Any]) -> tuple[bool, str]:
-    """Detect Crossref retraction signals from update-to, updated-by, or relation."""
-    notices: list[str] = []
+def _extract_crossref_notices(msg: dict[str, Any]) -> dict[str, Any]:
+    """Extract Crossref retraction, retraction-notice, EoC, and erratum metadata.
 
-    for field_name in ("update-to", "updated-by"):
-        updates = msg.get(field_name)
-        if not isinstance(updates, list):
-            continue
-        for item in updates:
+    In Crossref's schema:
+    - ``updated-by`` and ``relation["is-retracted-by"]`` appear on the **retracted paper**.
+    - ``update-to`` and ``relation["retracts"]`` appear on the **retraction notice itself**.
+    """
+    retraction_notices: list[str] = []
+    expression_of_concern: list[str] = []
+    erratum_notices: list[str] = []
+    is_retraction_notice = False
+
+    def _format_update(item: dict[str, Any], default_label: str) -> str:
+        label = clean_text(item.get("label")) or clean_text(item.get("type")) or default_label
+        target_doi = normalize_doi(str(item.get("DOI") or ""))
+        return f"{label} (DOI: {target_doi})" if target_doi else label
+
+    updated_by = msg.get("updated-by")
+    if isinstance(updated_by, list):
+        for item in updated_by:
             if not isinstance(item, dict):
                 continue
             update_type = clean_text(item.get("type")).casefold()
-            label = clean_text(item.get("label"))
-            if "retract" in update_type or "retract" in label.casefold():
-                target_doi = normalize_doi(str(item.get("DOI") or ""))
-                detail = label or clean_text(item.get("type")) or "Retraction"
-                if target_doi:
-                    notices.append(f"{detail} (DOI: {target_doi})")
-                else:
-                    notices.append(detail)
+            label_cf = clean_text(item.get("label")).casefold()
+            combined = f"{update_type} {label_cf}"
+            if "retract" in combined:
+                retraction_notices.append(_format_update(item, "Retraction"))
+            elif "concern" in combined:
+                expression_of_concern.append(_format_update(item, "Expression of concern"))
+            elif any(tok in combined for tok in ("errat", "corrig", "correct", "addend")):
+                erratum_notices.append(_format_update(item, "Erratum"))
+
+    update_to = msg.get("update-to")
+    if isinstance(update_to, list):
+        for item in update_to:
+            if not isinstance(item, dict):
+                continue
+            update_type = clean_text(item.get("type")).casefold()
+            label_cf = clean_text(item.get("label")).casefold()
+            if "retract" in update_type or "retract" in label_cf:
+                is_retraction_notice = True
 
     relation = msg.get("relation")
     if isinstance(relation, dict):
         for rel_key, rel_items in relation.items():
-            if "retract" not in str(rel_key).casefold():
-                continue
             if not isinstance(rel_items, list) or not rel_items:
                 continue
+            rel_cf = str(rel_key).casefold()
             ids = [
                 clean_text(entry.get("id"))
                 for entry in rel_items
                 if isinstance(entry, dict) and clean_text(entry.get("id"))
             ]
-            if ids:
-                notices.append(f"{rel_key}: {', '.join(ids)}")
-            else:
-                notices.append(str(rel_key))
+            desc = f"{rel_key}: {', '.join(ids)}" if ids else str(rel_key)
+            if rel_cf == "is-retracted-by":
+                retraction_notices.append(desc)
+            elif rel_cf == "retracts":
+                is_retraction_notice = True
+            elif rel_cf in {"has-expression-of-concern", "expression-of-concern"}:
+                expression_of_concern.append(desc)
+            elif rel_cf in {"is-corrected-by", "has-erratum", "has-corrigendum"}:
+                erratum_notices.append(desc)
 
-    if not notices:
-        return False, ""
-    deduped = list(dict.fromkeys(notices))
-    return True, "; ".join(deduped)
+    deduped_retractions = list(dict.fromkeys(retraction_notices))
+    return {
+        "retracted": bool(deduped_retractions),
+        "retraction_notice": "; ".join(deduped_retractions),
+        "is_retraction_notice": is_retraction_notice,
+        "expression_of_concern": list(dict.fromkeys(expression_of_concern)),
+        "erratum_notices": list(dict.fromkeys(erratum_notices)),
+    }
+
+
+def _extract_crossref_retraction(msg: dict[str, Any]) -> tuple[bool, str]:
+    """Detect whether a Crossref work itself is retracted (from updated-by / is-retracted-by)."""
+    info = _extract_crossref_notices(msg)
+    return bool(info["retracted"]), str(info["retraction_notice"])
 
 
 def _extract_crossref_record(
@@ -236,7 +282,9 @@ def _extract_crossref_record(
 
     doi = normalize_doi(str(msg.get("DOI") or fallback_doi or ""))
     url = clean_text(msg.get("URL")) or (f"https://doi.org/{doi}" if doi else "")
-    retracted, retraction_notice = _extract_crossref_retraction(msg)
+    notice_info = _extract_crossref_notices(msg)
+    retracted = bool(notice_info["retracted"])
+    retraction_notice = str(notice_info["retraction_notice"])
 
     raw_type = clean_text(msg.get("type")).casefold()
     entry_type = _CROSSREF_TYPE_MAP.get(raw_type, "")
@@ -262,6 +310,12 @@ def _extract_crossref_record(
     abstract = strip_jats_xml(msg.get("abstract"))
     if abstract:
         extra["abstract"] = abstract
+    if notice_info["is_retraction_notice"]:
+        extra["is_retraction_notice"] = True
+    if notice_info["expression_of_concern"]:
+        extra["expression_of_concern"] = notice_info["expression_of_concern"]
+    if notice_info["erratum_notices"]:
+        extra["erratum_notices"] = notice_info["erratum_notices"]
 
     record = SourceRecord(
         source=source,
@@ -301,14 +355,18 @@ def fetch_crossref_doi(doi: str) -> dict[str, Any] | None:
 
 
 def search_crossref_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
-    """Search Crossref bibliographic works by title."""
+    """Search Crossref bibliographic works by title with compact field selection."""
     cleaned = clean_text(title)
     if not cleaned:
         return []
     count = max(1, min(int(rows), 25))
     data = http_get(
         CR_URL.rstrip("/"),
-        params={"query.bibliographic": cleaned, "rows": count},
+        params={
+            "query.bibliographic": cleaned,
+            "rows": count,
+            "select": _CROSSREF_SELECT,
+        },
         timeout=15.0,
     )
     return _crossref_search_results(data)
@@ -416,6 +474,17 @@ def _extract_datacite_record(
     extra: dict[str, Any] = {}
     if author_names:
         extra["author_names"] = author_names
+    raw_descriptions = attrs.get("descriptions")
+    if isinstance(raw_descriptions, list):
+        for desc in raw_descriptions:
+            if not isinstance(desc, dict):
+                continue
+            desc_type = clean_text(desc.get("descriptionType")).casefold()
+            if desc_type == "abstract":
+                abstract = strip_jats_xml(desc.get("description"))
+                if abstract:
+                    extra["abstract"] = abstract
+                    break
 
     record = SourceRecord(
         source=source,
@@ -447,23 +516,7 @@ def fetch_datacite_doi(doi: str) -> dict[str, Any] | None:
     return _extract_datacite_record(attrs, source="datacite", fallback_doi=normalized)
 
 
-def search_datacite_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
-    """Search DataCite registered works (including arXiv DOIs) by title terms."""
-    words = list(
-        dict.fromkeys(
-            word
-            for word in normalize_title(title).split()
-            if len(word) > 1 and word not in _STOP_WORDS
-        )
-    )
-    if not words:
-        return []
-    count = max(1, min(int(rows), 25))
-    query = " OR ".join(words)
-    data = http_get(
-        DC_URL.rstrip("/"),
-        params={"query": f"titles.title:({query})", "page[size]": count, "sort": "relevance"},
-    )
+def _parse_datacite_search_items(data: Any) -> list[dict[str, Any]]:
     if not isinstance(data, dict) or not isinstance(data.get("data"), list):
         raise ApiRequestError("DataCite returned no usable search response")
     results: list[dict[str, Any]] = []
@@ -478,6 +531,35 @@ def search_datacite_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
             _extract_datacite_record(attrs, source="datacite_title", fallback_doi=fallback_doi)
         )
     return results
+
+
+def search_datacite_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
+    """Search DataCite registered works by title terms using AND precision with OR fallback."""
+    words = list(
+        dict.fromkeys(
+            word
+            for word in normalize_title(title).split()
+            if len(word) > 1 and word not in _STOP_WORDS
+        )
+    )
+    if not words:
+        return []
+    count = max(1, min(int(rows), 25))
+    and_words = words[:6]
+    and_query = " AND ".join(and_words)
+    data = http_get(
+        DC_URL.rstrip("/"),
+        params={"query": f"titles.title:({and_query})", "page[size]": count, "sort": "relevance"},
+    )
+    results = _parse_datacite_search_items(data)
+    if results or len(words) <= 1:
+        return results
+    or_query = " OR ".join(words)
+    fallback_data = http_get(
+        DC_URL.rstrip("/"),
+        params={"query": f"titles.title:({or_query})", "page[size]": count, "sort": "relevance"},
+    )
+    return _parse_datacite_search_items(fallback_data)
 
 
 def _extract_openalex_record(paper: dict[str, Any]) -> dict[str, Any]:
@@ -575,15 +657,20 @@ def _openalex_auth_params() -> dict[str, str]:
     return params
 
 
+def _openalex_doi_cache_url(normalized_doi: str) -> tuple[str, dict[str, Any], str]:
+    doi_url = f"https://doi.org/{normalized_doi}"
+    endpoint = f"{OA_SEARCH_URL}/{urllib.parse.quote(doi_url, safe=':/')}"
+    base_params: dict[str, Any] = {"select": _OPENALEX_SELECT}
+    cache_url = f"{endpoint}?{urllib.parse.urlencode(base_params)}"
+    return endpoint, base_params, cache_url
+
+
 def fetch_openalex_doi(doi: str) -> dict[str, Any] | None:
     """Fetch a single OpenAlex work by DOI (with abstract reconstruction), or ``None`` if 404."""
     normalized = normalize_doi(doi)
     if not normalized:
         return None
-    doi_url = f"https://doi.org/{normalized}"
-    endpoint = f"{OA_SEARCH_URL}/{urllib.parse.quote(doi_url, safe=':/')}"
-    base_params: dict[str, Any] = {"select": _OPENALEX_SELECT}
-    cache_url = f"{endpoint}?{urllib.parse.urlencode(base_params)}"
+    endpoint, base_params, cache_url = _openalex_doi_cache_url(normalized)
     request_params = {**base_params, **_openalex_auth_params()}
     data = http_get(endpoint, params=request_params, cache_url=cache_url)
     if data is None:
@@ -593,21 +680,84 @@ def fetch_openalex_doi(doi: str) -> dict[str, Any] | None:
     return _extract_openalex_record(data)
 
 
-def search_openalex_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
-    """Search OpenAlex works by title, keeping ``api_key`` strictly out of disk cache keys."""
-    query = normalize_title(title)
-    if not query:
-        return []
-    count = max(1, min(int(rows), 25))
-    base_params: dict[str, Any] = {
-        "search": query,
-        "per-page": count,
-        "select": _OPENALEX_SELECT,
-    }
-    cache_url = f"{OA_SEARCH_URL}?{urllib.parse.urlencode(base_params)}"
-    request_params = {**base_params, **_openalex_auth_params()}
+def fetch_openalex_doi_batch(
+    dois: list[str],
+    runtime: Runtime | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Batch-fetch OpenAlex works for up to 50 DOIs per request, sharing per-DOI disk cache."""
+    if not dois:
+        return {}
 
-    data = http_get(OA_SEARCH_URL, params=request_params, cache_url=cache_url)
+    def _run() -> dict[str, dict[str, Any]]:
+        normalized_order: list[str] = []
+        seen_lower: dict[str, str] = {}
+        for raw in dois:
+            norm = normalize_doi(raw)
+            if not norm:
+                continue
+            key_cf = norm.casefold()
+            if key_cf in seen_lower:
+                continue
+            seen_lower[key_cf] = norm
+            normalized_order.append(norm)
+
+        if not normalized_order:
+            return {}
+
+        results: dict[str, dict[str, Any]] = {}
+        uncached: list[str] = []
+        for norm in normalized_order:
+            _endpoint, _base_params, cache_url = _openalex_doi_cache_url(norm)
+            status, cached_val = cache_get_entry(cache_url)
+            if status == "ok" and isinstance(cached_val, dict):
+                results[norm] = _extract_openalex_record(cached_val)
+            elif status == "not_found":
+                continue
+            else:
+                uncached.append(norm)
+
+        if not uncached:
+            return results
+
+        chunk_size = 50
+        for idx in range(0, len(uncached), chunk_size):
+            chunk = uncached[idx : idx + chunk_size]
+            filter_expr = "doi:" + "|".join(f"https://doi.org/{d}" for d in chunk)
+            base_params: dict[str, Any] = {
+                "filter": filter_expr,
+                "per-page": len(chunk),
+                "select": _OPENALEX_SELECT,
+            }
+            cache_url = f"{OA_SEARCH_URL}?{urllib.parse.urlencode(base_params)}"
+            request_params = {**base_params, **_openalex_auth_params()}
+            data = http_get(
+                OA_SEARCH_URL,
+                params=request_params,
+                cache_url=cache_url,
+                timeout=15.0,
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+                continue
+            for paper in data["results"]:
+                if not isinstance(paper, dict):
+                    continue
+                rec = _extract_openalex_record(paper)
+                rec_doi = normalize_doi(str(rec.get("doi") or ""))
+                if not rec_doi:
+                    continue
+                matched_key = seen_lower.get(rec_doi.casefold(), rec_doi)
+                results[matched_key] = rec
+                _ep, _bp, single_cache_url = _openalex_doi_cache_url(matched_key)
+                cache_set(single_cache_url, paper)
+        return results
+
+    if runtime is not None:
+        with use_runtime(runtime):
+            return _run()
+    return _run()
+
+
+def _parse_openalex_search_results(data: Any) -> list[dict[str, Any]]:
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
         raise ApiRequestError("OpenAlex returned no usable search response")
     return [
@@ -615,3 +765,40 @@ def search_openalex_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
         for paper in data["results"]
         if isinstance(paper, dict)
     ]
+
+
+def search_openalex_title(title: str, *, rows: int = 5) -> list[dict[str, Any]]:
+    """Search OpenAlex works by title using ``filter=title.search:`` with ``search=`` fallback."""
+    query = normalize_title(title)
+    if not query:
+        return []
+    count = max(1, min(int(rows), 25))
+    auth_params = _openalex_auth_params()
+
+    filter_params: dict[str, Any] = {
+        "filter": f"title.search:{query}",
+        "per-page": count,
+        "select": _OPENALEX_SELECT,
+    }
+    filter_cache_url = f"{OA_SEARCH_URL}?{urllib.parse.urlencode(filter_params)}"
+    data = http_get(
+        OA_SEARCH_URL,
+        params={**filter_params, **auth_params},
+        cache_url=filter_cache_url,
+    )
+    results = _parse_openalex_search_results(data)
+    if results:
+        return results
+
+    fallback_params: dict[str, Any] = {
+        "search": query,
+        "per-page": count,
+        "select": _OPENALEX_SELECT,
+    }
+    fallback_cache_url = f"{OA_SEARCH_URL}?{urllib.parse.urlencode(fallback_params)}"
+    fallback_data = http_get(
+        OA_SEARCH_URL,
+        params={**fallback_params, **auth_params},
+        cache_url=fallback_cache_url,
+    )
+    return _parse_openalex_search_results(fallback_data)

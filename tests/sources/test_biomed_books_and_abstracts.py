@@ -368,9 +368,12 @@ def test_fetch_abstract_for_result_cascade(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(abstracts_mod, "fetch_arxiv_metadata", forbid)
     monkeypatch.setattr(abstracts_mod, "fetch_europe_pmc_doi", forbid)
     monkeypatch.setattr(abstracts_mod, "fetch_openalex_doi", forbid)
+    monkeypatch.setattr(abstracts_mod, "fetch_semantic_scholar_paper", forbid)
     monkeypatch.setattr(abstracts_mod, "fetch_crossref_doi", forbid)
     monkeypatch.setattr(abstracts_mod, "search_europe_pmc", forbid)
     monkeypatch.setattr(abstracts_mod, "search_openalex_title", forbid)
+    monkeypatch.setattr(abstracts_mod, "search_semantic_scholar", forbid)
+    monkeypatch.setattr(abstracts_mod, "search_openreview", forbid)
     monkeypatch.setattr(abstracts_mod, "search_arxiv_candidates", forbid)
 
     direct = fetch_abstract_for_result(
@@ -434,6 +437,8 @@ def test_fetch_abstract_for_result_cascade(monkeypatch: pytest.MonkeyPatch) -> N
             "abstract": "OpenAlex reconstructed abstract via DOI.",
         },
     )
+    monkeypatch.setattr(abstracts_mod, "fetch_semantic_scholar_paper", lambda pid: None)
+    monkeypatch.setattr(abstracts_mod, "fetch_crossref_doi", lambda doi: None)
     from_doi = fetch_abstract_for_result(
         {"bib_doi": "10.1000/xyz", "api_data": {"doi": "10.1000/xyz"}}
     )
@@ -444,6 +449,8 @@ def test_fetch_abstract_for_result_cascade(monkeypatch: pytest.MonkeyPatch) -> N
     # 4. Title fallback rejects low-similarity hits and returns available=False
     monkeypatch.setattr(abstracts_mod, "fetch_openalex_doi", lambda doi: None)
     monkeypatch.setattr(abstracts_mod, "fetch_crossref_doi", lambda doi: None)
+    monkeypatch.setattr(abstracts_mod, "search_semantic_scholar", lambda title, limit=3: [])
+    monkeypatch.setattr(abstracts_mod, "search_openreview", lambda title, limit=3: [])
     monkeypatch.setattr(
         abstracts_mod,
         "search_europe_pmc",
@@ -643,3 +650,183 @@ def test_europe_pmc_doi_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     assert rec is not None
     assert rec["title"] == "Highly accurate protein structure prediction with AlphaFold"
     assert rec["abstract"] == "Proteins are essential to life."
+
+
+# ── Europe PMC commentCorrectionList & AND Fallback, OpenLibrary ISBN->Title, & Concurrent Abstracts ──
+
+
+def test_europe_pmc_comment_corrections_and_unquoted_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries_seen: list[str] = []
+
+    def fake_epmc_get(url: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        q = str((params or {}).get("query") or "")
+        queries_seen.append(q)
+        if q.startswith('TITLE:"'):
+            return {"resultList": {"result": []}}
+        return {
+            "resultList": {
+                "result": [
+                    {
+                        "pmid": "40000001",
+                        "title": "Alpha Receptor Study With Corrections.",
+                        "authorString": "Smith J",
+                        "pubYear": "2022",
+                        "journalTitle": "Lancet",
+                        "isRetracted": "N",
+                        "commentCorrectionList": {
+                            "commentCorrection": [
+                                {
+                                    "id": "40000002",
+                                    "type": "Retraction in",
+                                    "reference": "Lancet. 2023;401:10",
+                                },
+                                {
+                                    "id": "40000003",
+                                    "type": "Expression of concern in",
+                                    "reference": "Lancet. 2022;400:99",
+                                },
+                                {
+                                    "id": "40000004",
+                                    "type": "Erratum in",
+                                    "reference": "Lancet. 2022;400:50",
+                                },
+                            ]
+                        },
+                    },
+                    {
+                        "pmid": "40000002",
+                        "title": "Retraction of Alpha Receptor Study.",
+                        "authorString": "Editors",
+                        "pubYear": "2023",
+                        "journalTitle": "Lancet",
+                        "isRetracted": "N",
+                        "commentCorrectionList": {
+                            "commentCorrection": [
+                                {
+                                    "id": "40000001",
+                                    "type": "Retraction of",
+                                    "reference": "Lancet. 2022;400:1",
+                                }
+                            ]
+                        },
+                    },
+                ]
+            }
+        }
+
+    monkeypatch.setattr(biomed_mod, "http_get", fake_epmc_get)
+    hits = search_europe_pmc("Alpha Receptor Study With Typo", limit=5)
+    assert len(queries_seen) == 2
+    assert queries_seen[0].startswith('TITLE:"')
+    assert queries_seen[1] == "TITLE:(Alpha AND Receptor AND Study AND Typo)"
+    assert len(hits) == 2
+
+    retracted_paper, retraction_notice = hits
+    assert retracted_paper["retracted"] is True
+    assert "Retraction in" in retracted_paper["retraction_notice"]
+    assert retracted_paper["expression_of_concern"] == ["Expression of concern in: Lancet. 2022;400:99"]
+    assert retracted_paper["erratum_notices"] == ["Erratum in: Lancet. 2022;400:50"]
+
+    assert retraction_notice["retracted"] is False
+    assert retraction_notice["is_retraction_notice"] is True
+
+
+def test_openlibrary_isbn_falls_back_to_title_when_isbn_misses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def fake_ol_get(url: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        p = dict(params or {})
+        seen.append(p)
+        if "isbn" in p:
+            return {"docs": []}
+        return {
+            "docs": [
+                {
+                    "key": "/works/OL99W",
+                    "title": "Deep Learning Foundations",
+                    "author_name": ["Ian Goodfellow"],
+                    "first_publish_year": 2016,
+                    "publisher": ["MIT Press"],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(books_mod, "http_get", fake_ol_get)
+    hits = search_openlibrary_books(
+        "Deep Learning Foundations",
+        author="Ian Goodfellow",
+        isbn="978-0-000-00000-0",
+    )
+    assert len(seen) == 2
+    assert seen[0]["isbn"] == "9780000000000"
+    assert seen[1]["title"] == "Deep Learning Foundations"
+    assert seen[1]["author"] == "Ian Goodfellow"
+    assert len(hits) == 1
+    assert hits[0]["title"] == "Deep Learning Foundations"
+
+
+def test_abstracts_skips_checked_source_and_uses_s2_and_openreview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called_sources: list[str] = []
+
+    def forbid_crossref(doi: str) -> Any:
+        called_sources.append("crossref")
+        raise AssertionError("Should skip already-checked Crossref source!")
+
+    monkeypatch.setattr(abstracts_mod, "fetch_crossref_doi", forbid_crossref)
+    monkeypatch.setattr(abstracts_mod, "fetch_europe_pmc_doi", lambda doi: (called_sources.append("epmc"), None)[1])
+    monkeypatch.setattr(abstracts_mod, "fetch_openalex_doi", lambda doi: (called_sources.append("oa"), None)[1])
+    monkeypatch.setattr(
+        abstracts_mod,
+        "fetch_semantic_scholar_paper",
+        lambda pid: (
+            called_sources.append("s2"),
+            {
+                "source": "semantic_scholar",
+                "url": "https://www.semanticscholar.org/paper/p1",
+                "abstract": "Abstract retrieved via Semantic Scholar DOI.",
+            },
+        )[1],
+    )
+
+    hit = fetch_abstract_for_result(
+        {
+            "source": "crossref",
+            "bib_doi": "10.1000/no-crossref-abs",
+            "api_data": {"source": "crossref", "doi": "10.1000/no-crossref-abs"},
+        }
+    )
+    assert hit["available"] is True
+    assert hit["source"] == "semantic_scholar"
+    assert hit["abstract"] == "Abstract retrieved via Semantic Scholar DOI."
+    assert "crossref" not in called_sources
+
+    # OpenReview title fallback when other title sources miss
+    monkeypatch.setattr(abstracts_mod, "search_europe_pmc", lambda q, limit=3: [])
+    monkeypatch.setattr(abstracts_mod, "search_openalex_title", lambda q, rows=3: [])
+    monkeypatch.setattr(abstracts_mod, "search_semantic_scholar", lambda q, limit=3: [])
+    monkeypatch.setattr(
+        abstracts_mod,
+        "search_openreview",
+        lambda q, limit=3: [
+            {
+                "source": "openreview_title",
+                "title": "Direct Preference Optimization",
+                "url": "https://openreview.net/forum?id=dpo",
+                "abstract": "Abstract from OpenReview fallback.",
+            }
+        ],
+    )
+    monkeypatch.setattr(abstracts_mod, "search_arxiv_candidates", lambda q, max_results=3: [])
+    or_hit = fetch_abstract_for_result({"bib_title": "Direct Preference Optimization"})
+    assert or_hit == {
+        "abstract": "Abstract from OpenReview fallback.",
+        "source": "openreview_title",
+        "url": "https://openreview.net/forum?id=dpo",
+        "available": True,
+    }

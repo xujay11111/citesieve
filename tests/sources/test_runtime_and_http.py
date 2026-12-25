@@ -7,6 +7,7 @@ import email.message
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -22,6 +23,7 @@ import pytest
 
 import citesieve.sources as sources_pkg
 from citesieve.sources import http as http_mod
+from citesieve.sources import runtime as runtime_mod
 from citesieve.sources.http import (
     ApiRequestError,
     SourceNotFound,
@@ -42,6 +44,19 @@ from citesieve.sources.runtime import (
     submit_in_context,
     use_runtime,
 )
+
+
+def _mock_example_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve synthetic *.example.org test hostnames to public IP 93.184.216.34."""
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        host_str = str(host or "").casefold()
+        if host_str.endswith(".example.org") or host_str in {"example.org", "modelcontextprotocol.io"}:
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 0))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(http_mod.socket, "getaddrinfo", fake_getaddrinfo)
 
 
 class _FakeResponse:
@@ -156,10 +171,9 @@ def test_cache_key_strips_api_key_and_never_persists_secret(tmp_path: Path) -> N
         assert value == {"results": [{"title": "Attention Is All You Need"}]}
         assert rt.cache_hits == 1
 
-    cache_files = list(tmp_path.glob("*.json"))
-    assert len(cache_files) == 1
-    assert "TOP_SECRET" not in cache_files[0].name
-    assert "TOP_SECRET" not in cache_files[0].read_text(encoding="utf-8")
+    db_file = tmp_path / "cache.sqlite3"
+    assert db_file.is_file()
+    assert b"TOP_SECRET" not in db_file.read_bytes()
 
 
 def test_run_in_context_and_threadpool_propagation() -> None:
@@ -324,7 +338,7 @@ def test_core_registry_circuit_breaker_threshold_and_recovery_pause() -> None:
         for _ in range(5):
             rt.source_failed(core_host, "TimeoutError")
             assert rt.paused_source(core_host) is None
-        before = time.time()
+        before = time.monotonic()
         rt.source_failed(core_host, "TimeoutError")
         paused = rt.paused_source(core_host)
         assert paused is not None
@@ -337,7 +351,7 @@ def test_core_registry_circuit_breaker_threshold_and_recovery_pause() -> None:
     for _ in range(2):
         rt.source_failed("api.example.org", "HTTP 503")
         assert rt.paused_source("api.example.org") is None
-    before = time.time()
+    before = time.monotonic()
     rt.source_failed("api.example.org", "HTTP 503")
     paused_other = rt.paused_source("api.example.org")
     assert paused_other is not None
@@ -412,6 +426,7 @@ def test_redirect_handler_blocks_unsafe_targets(
 ) -> None:
     monkeypatch.delenv("CITESIEVE_ALLOW_PRIVATE_SOURCES", raising=False)
     monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
+    _mock_example_dns(monkeypatch)
 
     class _FakeHTTPSHandler(urllib.request.HTTPSHandler):
         def https_open(self, req: urllib.request.Request) -> Any:
@@ -427,11 +442,18 @@ def test_redirect_handler_blocks_unsafe_targets(
         http_get("https://public.example.org/start", retries=1)
 
 
-def test_redirect_strips_auth_headers_across_hosts() -> None:
+def test_redirect_strips_auth_headers_across_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_example_dns(monkeypatch)
     handler = http_mod._SafeRedirectHandler(allow_private=False)
     req = urllib.request.Request(
         "https://api.github.com/repos/foo/bar",
-        headers={"Authorization": "Bearer secret", "x-api-key": "k1", "User-Agent": "CiteSieve"},
+        headers={
+            "Authorization": "Bearer secret",
+            "x-api-key": "k1",
+            "Cookie": "session=abc",
+            "Proxy-Authorization": "Basic xyz",
+            "User-Agent": "CiteSieve",
+        },
     )
     redirected = handler.redirect_request(
         req, io.BytesIO(b""), 302, "Found", {}, "https://other.example.org/file"
@@ -440,11 +462,14 @@ def test_redirect_strips_auth_headers_across_hosts() -> None:
     header_keys = {k.casefold() for k in redirected.headers}
     assert "authorization" not in header_keys
     assert "x-api-key" not in header_keys
+    assert "cookie" not in header_keys
+    assert "proxy-authorization" not in header_keys
 
 
 def test_http_308_permanent_redirect_follows_safe_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _mock_example_dns(monkeypatch)
     visited_urls: list[str] = []
 
     class _Fake308HTTPSHandler(urllib.request.HTTPSHandler):
@@ -493,6 +518,7 @@ def test_http_308_permanent_redirect_blocks_unsafe_targets(
 ) -> None:
     monkeypatch.delenv("CITESIEVE_ALLOW_PRIVATE_SOURCES", raising=False)
     monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
+    _mock_example_dns(monkeypatch)
 
     class _FakeUnsafe308Handler(urllib.request.HTTPSHandler):
         def https_open(self, req: urllib.request.Request) -> Any:
@@ -511,6 +537,7 @@ def test_http_308_permanent_redirect_blocks_unsafe_targets(
 
 
 def test_max_bytes_enforced_in_http_get_and_fetch_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_example_dns(monkeypatch)
     large_json = json.dumps({"payload": "x" * 4096}).encode("utf-8")
 
     class _FakeOpener:
@@ -609,6 +636,7 @@ def test_fetch_bytes_returns_payload_and_content_type_with_ssrf_and_308(
 
 
 def test_http_get_404_and_429_quota_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_example_dns(monkeypatch)
     calls = 0
 
     class _FakeOpener:
@@ -678,14 +706,15 @@ def test_authenticated_429_caps_retries_and_respects_short_retry_after(
     sleep_calls: list[float] = []
     now = 1000.0
     coordinator = SourceCoordinator()
-    monkeypatch.setattr(http_mod.time, "time", lambda: now)
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now)
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: now)
 
     def sleep(secs: float) -> None:
         nonlocal now
         sleep_calls.append(secs)
-        assert coordinator.paused("api.semanticscholar.org", "s2-valid") == (
-            now + 1.0, "HTTP 429 rate limited on api.semanticscholar.org"
-        )
+        # During a retryable 429, the host is NOT paused (so concurrent workers wait on pacing
+        # instead of failing immediately).
+        assert coordinator.paused("api.semanticscholar.org", "s2-valid") is None
         now += secs
 
     monkeypatch.setattr(http_mod.time, "sleep", sleep)
@@ -726,6 +755,7 @@ def test_authenticated_429_caps_retries_and_respects_short_retry_after(
 def test_http_get_retry_short_circuits_when_peer_pauses_host_between_attempts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _mock_example_dns(monkeypatch)
     calls = 0
     rt = Runtime()
 
@@ -753,6 +783,7 @@ def test_http_get_retry_short_circuits_when_peer_pauses_host_between_attempts(
 def test_rate_limit_shared_cooldown_expires_and_requests_recover(
     monkeypatch: pytest.MonkeyPatch, fetch: Any
 ) -> None:
+    _mock_example_dns(monkeypatch)
     now = 1000.0
     calls = 0
     host = "api.example.org"
@@ -778,7 +809,8 @@ def test_rate_limit_shared_cooldown_expires_and_requests_recover(
 
     monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: Opener())
     monkeypatch.setattr(http_mod, "source_slot", observe_slot)
-    monkeypatch.setattr(http_mod.time, "time", lambda: now)
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now)
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: now)
     with use_runtime(Runtime(source_coordinator=coordinator)):
         with pytest.raises(ApiRequestError, match="HTTP 429"):
             fetch(f"https://{host}/record")
@@ -799,6 +831,7 @@ def test_rate_limit_shared_cooldown_expires_and_requests_recover(
 def test_rate_limit_of_redirect_destination_does_not_pause_origin(
     monkeypatch: pytest.MonkeyPatch, fetch: Any
 ) -> None:
+    _mock_example_dns(monkeypatch)
     destination = "https://publisher.example.org/final"
 
     class Opener:
@@ -877,6 +910,7 @@ def test_sources_package_exports_and_no_core_dependency() -> None:
 def test_service_unavailable_retry_after_pauses_peer_requests(
     monkeypatch: pytest.MonkeyPatch, fetch: Any
 ) -> None:
+    _mock_example_dns(monkeypatch)
     now = 1000.0
     calls = 0
 
@@ -887,7 +921,8 @@ def test_service_unavailable_retry_after_pauses_peer_requests(
             raise _http_error(req.full_url, 503, headers={"Retry-After": "120"})
 
     monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: UnavailableOpener())
-    monkeypatch.setattr(http_mod.time, "time", lambda: now)
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now)
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: now)
     monkeypatch.setattr(http_mod.time, "sleep", lambda delay: pytest.fail(f"Unexpected sleep: {delay}"))
     coordinator = SourceCoordinator()
     with use_runtime(Runtime(source_coordinator=coordinator)):
@@ -903,6 +938,7 @@ def test_service_unavailable_retry_after_pauses_peer_requests(
 def test_json_null_response_does_not_cache_a_false_absence(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    _mock_example_dns(monkeypatch)
     url = "https://api.example.org/record"
     responses = iter([b"null", b'{"title": "Recovered"}'])
 
@@ -924,6 +960,7 @@ def test_json_null_response_does_not_cache_a_false_absence(
 def test_body_read_deadline_rejects_a_late_eof(
     monkeypatch: pytest.MonkeyPatch, fetch: Any
 ) -> None:
+    _mock_example_dns(monkeypatch)
     now = 0.0
 
     class SlowResponse(_FakeResponse):
@@ -939,6 +976,424 @@ def test_body_read_deadline_rejects_a_late_eof(
             return SlowResponse(b"{}", url=req.full_url)
 
     monkeypatch.setattr(http_mod.time, "monotonic", lambda: now)
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: now)
     monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: Opener())
     with pytest.raises(ApiRequestError, match="HTTP response read deadline exceeded"):
         fetch("https://api.example.org/data", timeout=2.0)
+
+
+# ── Hardened SSRF, IP Pinning, Keep-Alive Pool, SQLite WAL Cache, & _text.py Parity Tests ──
+
+
+def test_private_address_reason_fail_closed_dns_and_fake_ip_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CITESIEVE_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITATION_ALLOW_PRIVATE_SOURCES", raising=False)
+    monkeypatch.delenv("CITESIEVE_ALLOW_FAKE_IP_PROXY", raising=False)
+    monkeypatch.delenv("CITESIEVE_ALLOW_PROXY_DNS", raising=False)
+    monkeypatch.delenv("CITESIEVE_TRUSTED_PROXY", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+
+    # DNS failure fails closed by default
+    monkeypatch.setattr(
+        http_mod.socket,
+        "getaddrinfo",
+        lambda *a, **kw: (_ for _ in ()).throw(socket.gaierror("Name or service not known")),
+    )
+    reason = private_address_reason("unresolvable.invalid")
+    assert reason is not None
+    assert "unresolvable" in reason.lower()
+
+    # Even with HTTP_PROXY set, DNS failure stays fail-closed unless explicitly allow-listed
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp:8080")
+    assert private_address_reason("unresolvable.invalid") is not None
+
+    # With explicit proxy DNS allow-list, unresolvable external host passes (but local/metadata still blocked!)
+    monkeypatch.setenv("CITESIEVE_ALLOW_PROXY_DNS", "1")
+    assert private_address_reason("unresolvable.invalid") is None
+    assert private_address_reason("metadata.google.internal") is not None
+    assert private_address_reason("169.254.169.254") is not None
+
+    # 198.18.0.0/15 fake-IPs blocked by default, allowed only with explicit opt-in
+    assert private_address_reason("198.18.0.1") is not None
+    monkeypatch.setenv("CITESIEVE_ALLOW_FAKE_IP_PROXY", "1")
+    assert private_address_reason("198.18.0.1") is None
+
+
+def test_loopback_proxy_bypass_covers_full_127_8_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    for host in ("127.0.0.1", "127.0.0.2", "127.42.99.1", "127.255.255.254", "::1", "localhost", "a.localhost"):
+        assert http_mod.is_loopback_host(host) is True
+        opener = http_mod.build_opener(host=host)
+        # Passing ProxyHandler({}) removes the default proxy handler from the opener
+        assert not any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers)
+
+    for host in ("93.184.216.34", "10.0.0.1", "api.crossref.org"):
+        assert http_mod.is_loopback_host(host) is False
+        opener = http_mod.build_opener(host=host)
+        assert any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers)
+
+
+def test_ssl_context_enforces_tls12_and_honors_ca_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ssl
+
+    captured: list[dict[str, Any]] = []
+    real_create = ssl.create_default_context
+
+    def spy_create(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+        captured.append(dict(kwargs))
+        return real_create()
+
+    monkeypatch.setattr(http_mod.ssl, "create_default_context", spy_create)
+    monkeypatch.delenv("CITESIEVE_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+
+    ctx = http_mod.create_ssl_context()
+    assert ctx.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert captured[-1] == {}
+
+    ca_file = tmp_path / "corp.pem"
+    ca_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca_file))
+    ctx2 = http_mod.create_ssl_context()
+    assert ctx2.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert captured[-1] == {"cafile": str(ca_file)}
+
+    monkeypatch.setenv("CITESIEVE_CA_BUNDLE", str(tmp_path))
+    http_mod.create_ssl_context()
+    assert captured[-1] == {"capath": str(tmp_path)}
+
+
+def test_ip_pinned_connection_and_keep_alive_pool_against_local_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+    received_hosts: list[str] = []
+    connection_ids: list[int] = []
+
+    class _KeepAliveHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:
+            received_hosts.append(str(self.headers.get("Host") or ""))
+            connection_ids.append(id(self.connection))
+            payload = json.dumps({"ok": True, "path": self.path}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _KeepAliveHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    # Resolve synthetic hostname to 127.0.0.1 while counting DNS calls
+    dns_calls = 0
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host: Any, port_arg: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal dns_calls
+        if str(host).casefold() == "pinned.test.example":
+            dns_calls += 1
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 0))]
+        if str(host) == "127.0.0.1":
+            return real_getaddrinfo(host, port_arg, *args, **kwargs)
+        raise socket.gaierror("blocked")
+
+    monkeypatch.setattr(http_mod.socket, "getaddrinfo", fake_getaddrinfo)
+    rt = Runtime()
+    try:
+        with use_runtime(rt):
+            r1 = http_get(f"http://pinned.test.example:{port}/first", allow_private=True, retries=1)
+            r2 = http_get(f"http://pinned.test.example:{port}/second", allow_private=True, retries=1)
+        assert r1 == {"ok": True, "path": "/first"}
+        assert r2 == {"ok": True, "path": "/second"}
+        # Host header preserved original hostname:port even though socket connected to pinned 127.0.0.1
+        assert received_hosts == [f"pinned.test.example:{port}", f"pinned.test.example:{port}"]
+        # Second request reused the exact same keep-alive TCP socket!
+        assert len(connection_ids) == 2
+        assert connection_ids[0] == connection_ids[1]
+        assert dns_calls == 2  # Once per request, never double-resolved inside connect()
+    finally:
+        rt.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_pinned_https_connection_preserves_sni_server_hostname(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ssl
+
+    connected_to: list[tuple[str, int]] = []
+    wrapped_sni: list[str | None] = []
+
+    class _FakeRawSock:
+        def close(self) -> None:
+            pass
+
+    class _FakeSSLContext:
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
+        def wrap_socket(self, sock: Any, *, server_hostname: str | None = None) -> Any:
+            wrapped_sni.append(server_hostname)
+            return sock
+
+    monkeypatch.setattr(
+        http_mod.socket,
+        "create_connection",
+        lambda addr, *a, **kw: (connected_to.append(addr), _FakeRawSock())[1],
+    )
+    conn = http_mod._PinnedHTTPSConnection(
+        "api.example.org",
+        port=443,
+        context=_FakeSSLContext(),  # type: ignore[arg-type]
+        pinned_ip="93.184.216.34",
+        server_hostname="api.example.org",
+    )
+    conn.connect()
+    assert connected_to == [("93.184.216.34", 443)]
+    assert wrapped_sni == ["api.example.org"]
+
+
+def test_secret_sanitization_in_http_exceptions_and_text_helper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from citesieve.sources._text import sanitize_secrets
+
+    _mock_example_dns(monkeypatch)
+    scrubbed = sanitize_secrets(
+        "Failed https://api.openalex.org/works?api_key=OA_SECRET_123&token=TOK_999&access_token=ACC_777 Authorization: Bearer MY_BEARER_TOKEN",
+        extra_secrets=("EXTRA_RUNTIME_KEY",),
+    )
+    for leaked in ("OA_SECRET_123", "TOK_999", "ACC_777", "MY_BEARER_TOKEN"):
+        assert leaked not in scrubbed
+    assert "[REDACTED]" in scrubbed
+
+    class _FailingOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 8.0) -> Any:
+            raise urllib.error.URLError(
+                f"connection refused for {req.full_url} with key OA_LIVE_KEY_9999"
+            )
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _FailingOpener())
+    rt = Runtime(openalex_key="OA_LIVE_KEY_9999")
+    with use_runtime(rt):
+        with pytest.raises(ApiRequestError) as exc_info:
+            http_get(
+                "https://api.example.org/works",
+                params={"api_key": "OA_LIVE_KEY_9999", "token": "SECRET_TOK_888"},
+                retries=1,
+            )
+    err_msg = str(exc_info.value)
+    assert "OA_LIVE_KEY_9999" not in err_msg
+    assert "SECRET_TOK_888" not in err_msg
+    assert "[REDACTED]" in err_msg
+
+
+def test_redirect_deadline_and_slow_ttfb_body_read_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_example_dns(monkeypatch)
+    now = 100.0
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now)
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: now)
+
+    # 1. Redirect handler aborts when overall deadline is already exceeded
+    handler = http_mod._SafeRedirectHandler(allow_private=False, deadline=now + 5.0)
+    req = urllib.request.Request("https://api.example.org/step1")
+    now += 6.0
+    with pytest.raises(ApiRequestError, match="deadline exceeded"):
+        handler.redirect_request(
+            req, io.BytesIO(b""), 302, "Found", {}, "https://api.example.org/step2"
+        )
+
+    # 2. Slow-TTFB (7.9s on 8.0s timeout) does NOT falsely trip body read on first chunk
+    now = 200.0
+
+    class _SlowTTFBOpener:
+        def open(self, r: urllib.request.Request, timeout: float = 8.0) -> _FakeResponse:
+            nonlocal now
+            now += 7.9  # Slow TTFB just under 8s timeout
+            return _FakeResponse(b'{"ok": true}', url=r.full_url)
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _SlowTTFBOpener())
+    result = http_get("https://api.example.org/slow-ttfb", timeout=8.0, retries=1)
+    assert result == {"ok": True}
+
+
+def test_fetch_bytes_with_meta_allows_one_short_429_retry_and_advances_pacing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_example_dns(monkeypatch)
+    now = 500.0
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now)
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: now)
+
+    def fake_sleep(secs: float) -> None:
+        nonlocal now
+        sleep_calls.append(secs)
+        now += secs
+
+    monkeypatch.setattr(http_mod.time, "sleep", fake_sleep)
+
+    attempts = 0
+
+    class _One429ThenOkOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 10.0) -> _FakeResponse:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise _http_error(req.full_url, 429, headers={"Retry-After": "1"})
+            return _FakeResponse(b"recovered-body", url=req.full_url, headers={"Content-Type": "text/plain"})
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _One429ThenOkOpener())
+    rt = Runtime()
+    with use_runtime(rt):
+        raw, _final_url, _hdrs = http_mod.fetch_bytes_with_meta(
+            "https://api.example.org/file.txt", retries=2
+        )
+    assert raw == b"recovered-body"
+    assert attempts == 2
+    assert sleep_calls == [1.0]
+    assert rt.paused_source("api.example.org") is None
+
+
+def test_runtime_defaults_source_coordinator_and_min_intervals() -> None:
+    rt = Runtime()
+    assert isinstance(rt.source_coordinator, SourceCoordinator)
+    assert rt.source_coordinator.min_interval_for("export.arxiv.org") >= 1.0
+    assert rt.source_coordinator.min_interval_for("dblp.org") >= 1.0
+    assert rt.source_coordinator.min_interval_for("api.semanticscholar.org", authenticated=False) == 1.0
+    assert rt.source_coordinator.min_interval_for("api.semanticscholar.org", authenticated=True) == 0.1
+    assert rt.source_coordinator.min_interval_for("api.crossref.org", polite=True) == 0.1
+    assert rt.source_coordinator.min_interval_for("api.crossref.org", polite=False) == 0.5
+
+
+def test_sqlite_wal_cache_lru_negative_404_and_offline_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    _mock_example_dns(monkeypatch)
+    monkeypatch.setattr(runtime_mod, "CACHE_MAX_RECORDS", 3)
+    monkeypatch.setattr(runtime_mod, "CACHE_PRUNE_EVERY", 1)
+
+    rt = Runtime(cache_dir=tmp_path, cache_ttl=60)
+    with use_runtime(rt):
+        cache_set("https://api.example.org/k1", {"v": 1})
+        cache_set("https://api.example.org/k2", {"v": 2})
+        cache_set("https://api.example.org/k3", {"v": 3})
+        # Touch k1 so k2 becomes the least-recently-used key
+        time.sleep(0.01)
+        assert cache_get("https://api.example.org/k1") == (True, {"v": 1})
+        time.sleep(0.01)
+        cache_set("https://api.example.org/k4", {"v": 4})
+
+        # Verify SQLite WAL mode is enabled
+        conn = sqlite3.connect(str(tmp_path / "cache.sqlite3"))
+        try:
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            assert str(mode).lower() == "wal"
+            row_count = conn.execute("SELECT COUNT(*) FROM cache").fetchone()[0]
+            assert row_count == 3
+        finally:
+            conn.close()
+
+        # k2 (LRU) evicted, k1 (recently accessed) retained!
+        assert cache_get("https://api.example.org/k2") == (False, None)
+        assert cache_get("https://api.example.org/k1") == (True, {"v": 1})
+
+    # Test negative 404 caching (404 cached, 500 NOT cached)
+    calls: list[str] = []
+
+    class _StatusOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 8.0) -> _FakeResponse:
+            calls.append(req.full_url)
+            if "missing" in req.full_url:
+                raise _http_error(req.full_url, 404)
+            if "error500" in req.full_url:
+                raise _http_error(req.full_url, 500)
+            return _FakeResponse(b'{"cached": true}', url=req.full_url)
+
+    monkeypatch.setattr(http_mod, "build_opener", lambda **kwargs: _StatusOpener())
+    monkeypatch.setattr(runtime_mod, "CACHE_MAX_RECORDS", 50_000)
+
+    rt2 = Runtime(cache_dir=tmp_path / "neg", cache_ttl=10)
+    with use_runtime(rt2):
+        assert http_get("https://api.example.org/missing", retries=1) is None
+        assert http_get("https://api.example.org/missing", retries=1) is None
+        # Second 404 came straight from negative cache!
+        assert calls.count("https://api.example.org/missing") == 1
+
+        with pytest.raises(ApiRequestError, match="HTTP 500"):
+            http_get("https://api.example.org/error500", retries=1)
+        with pytest.raises(ApiRequestError, match="HTTP 500"):
+            http_get("https://api.example.org/error500", retries=1)
+        # 500 is NEVER cached
+        assert calls.count("https://api.example.org/error500") == 2
+
+        assert http_get("https://api.example.org/good", retries=1) == {"cached": True}
+
+    # Test offline mode: serves stale cache even past TTL and fails fast on cache miss without DNS/network
+    rt_offline = Runtime(cache_dir=tmp_path / "neg", cache_ttl=1, offline=True)
+    # Age out stored_at in DB to simulate expired cache
+    conn = sqlite3.connect(str(tmp_path / "neg" / "cache.sqlite3"))
+    try:
+        conn.execute("UPDATE cache SET stored_at = stored_at - 99999")
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(
+        http_mod,
+        "build_opener",
+        lambda **kwargs: pytest.fail("Offline mode must never open network connections"),
+    )
+    with use_runtime(rt_offline):
+        assert http_get("https://api.example.org/good") == {"cached": True}
+        assert http_get("https://api.example.org/missing") is None
+        with pytest.raises(ApiRequestError, match="Offline mode"):
+            http_get("https://api.example.org/uncached")
+
+
+def test_sources_text_parity_with_core() -> None:
+    from citesieve.sources._text import extract_arxiv_id, normalize_title, split_authors
+
+    # /html/ arXiv URL + 5 dict fields (arxiv_id, journal, note, booktitle, howpublished)
+    assert extract_arxiv_id("https://arxiv.org/html/2401.12345v2") == "2401.12345v2"
+    assert extract_arxiv_id({"arxiv_id": "2305.00001"}) == "2305.00001"
+    assert extract_arxiv_id({"journal": "arXiv:2203.01234"}) == "2203.01234"
+    assert extract_arxiv_id({"note": "Available at https://arxiv.org/html/2402.54321"}) == "2402.54321"
+    assert extract_arxiv_id({"booktitle": "Preprint arXiv:2106.09685v1"}) == "2106.09685v1"
+    assert extract_arxiv_id({"howpublished": "https://arxiv.org/abs/1706.03762"}) == "1706.03762"
+
+    # split_authors with semicolons, CJK delimiters, and ASCII-comma pure CJK lists
+    assert split_authors("Alice Smith; Bob Jones") == ["Alice Smith", "Bob Jones"]
+    assert split_authors("周志华、张三、李四") == ["周志华", "张三", "李四"]
+    assert split_authors("周志华，张三；李四") == ["周志华", "张三", "李四"]
+    assert split_authors("周志华, 张三, 李四") == ["周志华", "张三", "李四"]
+    # Western "Last, First" is NOT split on comma
+    assert split_authors("Vaswani, Ashish and Shazeer, Noam") == ["Vaswani, Ashish", "Shazeer, Noam"]
+
+    # normalize_title: CJK space collapse, deep nested unbracing (>4 levels), HTML/JATS stripping
+    assert normalize_title("深度 学习 与 注意力 机制") == "深度学习与注意力机制"
+    assert normalize_title("{{{{{{Deep}}}}}} Learning") == "deep learning"
+    assert normalize_title("<i>BERT</i>: <jats:italic>Pre-training</jats:italic> &amp; GPT") == "bert pre training gpt"

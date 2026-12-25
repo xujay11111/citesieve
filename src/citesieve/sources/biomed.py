@@ -15,6 +15,26 @@ _XML_TAG_RE = re.compile(r"<[^>]+>")
 _LUCENE_SPECIAL_RE = re.compile(r'[:"()\[\]{}^~*?\\/]')
 _LUCENE_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
 _NAME_SUFFIX_RE = re.compile(r"[\s,]+(Jr\.?|Sr\.?|II|III|IV)$", re.IGNORECASE)
+_QUERY_STOP_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "with",
+    }
+)
 
 
 def _strip_markup(text: Any) -> str:
@@ -83,6 +103,47 @@ def _is_retracted(item: dict[str, Any]) -> bool:
     return False
 
 
+def _parse_comment_corrections(item: dict[str, Any]) -> dict[str, Any]:
+    """Parse Europe PMC ``commentCorrectionList`` for retractions, EoCs, and errata."""
+    retraction_notices: list[str] = []
+    expression_of_concern: list[str] = []
+    erratum_notices: list[str] = []
+    is_retraction_notice = False
+
+    cc_list = item.get("commentCorrectionList")
+    raw_items = cc_list.get("commentCorrection") if isinstance(cc_list, dict) else None
+    if isinstance(raw_items, dict):
+        raw_items = [raw_items]
+    if not isinstance(raw_items, list):
+        raw_items = []
+
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        cc_type = clean_text(entry.get("type"))
+        cc_cf = cc_type.casefold()
+        ref = clean_text(entry.get("reference"))
+        cid = clean_text(str(entry.get("id") or ""))
+        detail = f"{cc_type}: {ref or cid}" if (ref or cid) else cc_type
+        if not cc_cf:
+            continue
+        if cc_cf.startswith("retraction of"):
+            is_retraction_notice = True
+        elif "retract" in cc_cf:
+            retraction_notices.append(detail)
+        elif "expression of concern" in cc_cf and not cc_cf.startswith("expression of concern for"):
+            expression_of_concern.append(detail)
+        elif any(tok in cc_cf for tok in ("erratum in", "corrigendum in", "correction in")):
+            erratum_notices.append(detail)
+
+    return {
+        "retraction_notices": list(dict.fromkeys(retraction_notices)),
+        "expression_of_concern": list(dict.fromkeys(expression_of_concern)),
+        "erratum_notices": list(dict.fromkeys(erratum_notices)),
+        "is_retraction_notice": is_retraction_notice,
+    }
+
+
 def _extract_europe_pmc_record(item: dict[str, Any]) -> dict[str, Any]:
     title = _strip_markup(item.get("title")).rstrip(".")
     authors = _extract_authors(item)
@@ -121,8 +182,14 @@ def _extract_europe_pmc_record(item: dict[str, Any]) -> dict[str, Any]:
     else:
         url = ""
 
-    retracted = _is_retracted(item)
-    retraction_notice = "Marked as retracted in Europe PMC" if retracted else ""
+    cc_info = _parse_comment_corrections(item)
+    retracted = _is_retracted(item) or bool(cc_info["retraction_notices"])
+    if cc_info["retraction_notices"]:
+        retraction_notice = "; ".join(cc_info["retraction_notices"])
+    elif retracted:
+        retraction_notice = "Marked as retracted in Europe PMC"
+    else:
+        retraction_notice = ""
     abstract = _strip_markup(item.get("abstractText"))
 
     entry_type = "book" if (book_details and not journal_obj and not item.get("journalTitle")) else "article"
@@ -133,6 +200,12 @@ def _extract_europe_pmc_record(item: dict[str, Any]) -> dict[str, Any]:
         extra["pmcid"] = pmcid
     if abstract:
         extra["abstract"] = abstract
+    if cc_info["is_retraction_notice"]:
+        extra["is_retraction_notice"] = True
+    if cc_info["expression_of_concern"]:
+        extra["expression_of_concern"] = cc_info["expression_of_concern"]
+    if cc_info["erratum_notices"]:
+        extra["erratum_notices"] = cc_info["erratum_notices"]
 
     return SourceRecord(
         source="europe_pmc",
@@ -181,7 +254,7 @@ def _query_europe_pmc(query: str, *, page_size: int) -> list[dict[str, Any]]:
 
 
 def search_europe_pmc(title: str, *, limit: int = 5) -> list[dict[str, Any]]:
-    """Search Europe PMC / PubMed biomedical literature by title."""
+    """Search Europe PMC / PubMed biomedical literature by title with unquoted AND fallback."""
     cleaned = clean_text(title)
     if not cleaned:
         return []
@@ -190,7 +263,17 @@ def search_europe_pmc(title: str, *, limit: int = 5) -> list[dict[str, Any]]:
     if not safe:
         return []
     cap = max(1, min(int(limit), 25))
-    return _query_europe_pmc(f'TITLE:"{safe}"', page_size=cap)
+    exact_hits = _query_europe_pmc(f'TITLE:"{safe}"', page_size=cap)
+    if exact_hits:
+        return exact_hits
+
+    raw_tokens = [tok for tok in re.findall(r"[^\s,.;]+", safe) if tok]
+    filtered = [tok for tok in raw_tokens if len(tok) > 1 and tok.casefold() not in _QUERY_STOP_WORDS]
+    tokens = list(dict.fromkeys(filtered if len(filtered) >= 2 else raw_tokens))[:8]
+    if len(tokens) < 2:
+        return exact_hits
+    and_expr = " AND ".join(tokens)
+    return _query_europe_pmc(f"TITLE:({and_expr})", page_size=cap)
 
 
 def fetch_pmid(pmid: str) -> dict[str, Any] | None:
