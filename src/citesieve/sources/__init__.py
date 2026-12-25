@@ -22,6 +22,11 @@ from citesieve.sources.cs import (
     search_semantic_scholar,
     update_acl_index,
 )
+from citesieve.sources.domain import (
+    fetch_inspire_hep_doi,
+    search_inspire_hep,
+    search_zbmath,
+)
 from citesieve.sources.health import check_sources_health, summarize_source_failures
 from citesieve.sources.http import (
     ApiRequestError,
@@ -43,6 +48,13 @@ from citesieve.sources.registries import (
     search_datacite_title,
     search_openalex_title,
     strip_jats_xml,
+)
+from citesieve.sources.retractions import (
+    build_retraction_watch_index_from_csv,
+    inspect_retraction_watch_index,
+    lookup_retraction_watch,
+    retraction_watch_index_path,
+    update_retraction_watch_index,
 )
 from citesieve.sources.runtime import (
     Runtime,
@@ -76,6 +88,7 @@ __all__ = [
     "acl_index_path",
     "arxiv_history_metadata",
     "bind_context",
+    "build_retraction_watch_index_from_csv",
     "cache_get",
     "cache_get_entry",
     "cache_key",
@@ -91,6 +104,7 @@ __all__ = [
     "fetch_crossref_doi",
     "fetch_datacite_doi",
     "fetch_europe_pmc_doi",
+    "fetch_inspire_hep_doi",
     "fetch_openalex_doi",
     "fetch_openalex_doi_batch",
     "fetch_pdf_front_matter",
@@ -99,10 +113,13 @@ __all__ = [
     "fetch_text",
     "fetch_text_with_url",
     "http_get",
+    "inspect_retraction_watch_index",
+    "lookup_retraction_watch",
     "private_address_reason",
     "reconstruct_openalex_abstract",
     "repository_records",
     "repository_records_with_trace",
+    "retraction_watch_index_path",
     "run_in_context",
     "same_document_url",
     "sanitize_secrets",
@@ -113,16 +130,19 @@ __all__ = [
     "search_datacite_title",
     "search_dblp",
     "search_europe_pmc",
+    "search_inspire_hep",
     "search_openalex_title",
     "search_openlibrary_books",
     "search_openreview",
     "search_semantic_scholar",
+    "search_zbmath",
     "source_slot",
     "strip_api_key_from_url",
     "strip_jats_xml",
     "submit_in_context",
     "summarize_source_failures",
     "update_acl_index",
+    "update_retraction_watch_index",
     "use_runtime",
     "webpage_metadata",
 ]
