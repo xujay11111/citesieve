@@ -1,0 +1,32 @@
+# Minimal lab-server deployment for CiteSieve Web Workbench with an optional GROBID sidecar.
+#
+# Usage:
+#   docker compose up --build                     # Workbench only at http://127.0.0.1:8765
+#   docker compose --profile grobid up --build    # Workbench + GROBID PDF parser sidecar
+
+services:
+  citesieve:
+    build: .
+    ports:
+      # Bound to loopback on the host; forward via SSH (-L 8765:127.0.0.1:8765) on remote servers.
+      - "127.0.0.1:8765:8765"
+    environment:
+      OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
+      SEMANTIC_SCHOLAR_API_KEY: ${SEMANTIC_SCHOLAR_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      CITESIEVE_EMAIL: ${CITESIEVE_EMAIL:-}
+      CITESIEVE_GROBID_URL: ${CITESIEVE_GROBID_URL:-}
+    volumes:
+      - citesieve-cache:/home/citesieve/.cache/citesieve
+    restart: unless-stopped
+
+  grobid:
+    image: lfoppiano/grobid:0.8.1
+    profiles: ["grobid"]
+    init: true
+    ports:
+      - "127.0.0.1:8070:8070"
+    restart: unless-stopped
+
+volumes:
+  citesieve-cache:

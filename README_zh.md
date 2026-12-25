@@ -110,6 +110,77 @@ citesieve check examples/demo_paper/demo_paper.zip --lang zh --format html -o de
 
 ---
 
+## 命令行、CI 与 Agent 集成
+
+### 1. 统一命令行 (`citesieve`)
+
+```bash
+# 核查 Overleaf .zip、LaTeX 目录、.tex、.bib、.bbl、.pdf、arXiv/OpenReview 编号或 PDF 链接
+citesieve check paper.zip --lang zh
+citesieve check arxiv:2612.13684v1
+citesieve check openreview:abc123 --grobid-url http://127.0.0.1:8070
+
+# 可选二阶段正文论断与公开摘要一致性核查（零 LLM 或自定义 HTTP LLM）
+citesieve check paper.zip --check-claims
+citesieve check paper.zip --check-claims --llm-base-url https://api.openai.com/v1 --llm-model gpt-4o-mini
+
+# 安全自动补全缺失的 DOI/页码/卷期/顶会缩写，并导出无损 .bib 与 .patch
+citesieve enrich references.bib -o references.enriched.bib --patch-out enrich.patch --venue-style short
+
+# 批量核查多篇论文并导出按风险排序的排行榜（HTML / MD / CSV / JSON）
+citesieve batch paper1.zip paper2.zip arxiv:2612.13684v1 --format html -o batch.html
+
+# 仅核查当前 git diff 中改动过的 BibTeX 引用条目
+citesieve check references.bib --changed-only
+
+# 检查 11 个数据源（及可选 GROBID）连通性与环境变量配置
+citesieve doctor
+
+# 按需构建/更新本地 ACL Anthology SQLite FTS5 索引
+citesieve index update
+```
+
+### 2. Pre-commit 钩子
+
+在 LaTeX 仓库的 `.pre-commit-config.yaml` 中添加以下配置，每次提交前自动核查改动过的 BibTeX 引用：
+
+```yaml
+repos:
+  - repo: https://github.com/xujay11111/citesieve
+    rev: 1e31db4713c6d08770de86afd9971aab506ddd39
+    hooks:
+      - id: citesieve-changed
+```
+
+### 3. GitHub Action（CI 论文引文门禁）
+
+```yaml
+name: Citation Audit
+on: [pull_request]
+
+jobs:
+  citesieve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 启用 changed-only: true 对比 GITHUB_BASE_REF 时必须设置
+      - uses: xujay11111/citesieve@1e31db4713c6d08770de86afd9971aab506ddd39
+        with:
+          path: main.tex
+          lang: zh
+          fail-on: high
+          # changed-only: "true"  # 需配合上方 fetch-depth: 0
+          openalex-api-key: ${{ secrets.OPENALEX_API_KEY }}
+          semantic-scholar-api-key: ${{ secrets.SEMANTIC_SCHOLAR_API_KEY }}
+```
+
+### 4. MCP Server 与 Coding Agent Skill
+
+CiteSieve 内置轻量级 stdio **MCP 服务**（`citesieve mcp`）以及适用于 Claude Code、Codex 与 Antigravity 的标准 **Agent Skill**（`skills/check-citations/SKILL.md`），对外提供 `audit_latex_project`、`verify_bib`、`check_citation` 与 `export_bib_patch` 四个工具。
+
+---
+
 ## 隐私安全、部署与参与贡献
 
 - **隐私与安全**：纯本地运行、零遥测，内置 `127.0.0.1` 绑定、`X-CiteSieve-Token`、严格 CSP、SSRF/308 重定向防护与流式 ZIP/tar 炸弹拦截。详见 [SECURITY.md](SECURITY.md) 与 [部署与密钥配置指南](docs/deployment.md)。

@@ -44,7 +44,7 @@ inputs:
     required: false
     default: "3.11"
   citesieve-version:
-    description: "Optional version spec for citesieve (e.g. '==0.2.0'); empty installs latest"
+    description: "Optional version spec for citesieve (e.g. '==0.3.0b1'); empty installs from action checkout or latest"
     required: false
     default: ""
   openalex-api-key:
@@ -89,10 +89,12 @@ runs:
         INPUT_CITESIEVE_VERSION: ${{ inputs.citesieve-version }}
       run: |
         python -m pip install --upgrade pip
-        if [ -f "${ACTION_PATH}/pyproject.toml" ]; then
+        if [ -n "$INPUT_CITESIEVE_VERSION" ]; then
+          python -m pip install "citesieve[pdf]${INPUT_CITESIEVE_VERSION}"
+        elif [ -f "${ACTION_PATH}/pyproject.toml" ]; then
           python -m pip install "${ACTION_PATH}[pdf]"
         else
-          python -m pip install "citesieve[pdf]${INPUT_CITESIEVE_VERSION}"
+          python -m pip install "citesieve[pdf]"
         fi
 
     - name: Run CiteSieve Audit

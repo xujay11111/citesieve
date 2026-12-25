@@ -170,11 +170,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Required when changed-only: true diffs against GITHUB_BASE_REF
       - uses: xujay11111/citesieve@1e31db4713c6d08770de86afd9971aab506ddd39
         with:
           path: main.tex
           lang: en
           fail-on: high
+          # changed-only: "true"  # Requires fetch-depth: 0 above
           openalex-api-key: ${{ secrets.OPENALEX_API_KEY }}
           semantic-scholar-api-key: ${{ secrets.SEMANTIC_SCHOLAR_API_KEY }}
 ```

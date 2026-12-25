@@ -37,17 +37,35 @@ jobs:
       - name: Install package with dev & pdf extras
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,pdf]"
-      - name: Run lint, tests, frontend tests & strict offline benchmark
+          python -m pip install -e ".[dev,pdf]" "ruff==0.16.10"
+      - name: Run lint, unit tests & strict offline benchmark
         run: |
           ruff check src tests scripts
-          pytest -q
-          node --test tests/web/*.test.cjs
+          pytest -m "not browser" -rs -q
           PYTHONPATH=src python scripts/benchmark_runner.py --mode offline --real-snapshot benchmarks/real_public_recorded.jsonl --strict --release
 
-  build:
-    name: Build distributions
-    needs: [verify]
+  frontend-tests:
+    name: Frontend & Browser Tests (Node 22 + Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Node test suite
+        run: node --test tests/web/*.test.cjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check browser workflows
+        run: |
+          python -m pip install -e ".[dev,web]" playwright
+          python -m playwright install --with-deps chromium
+          python -m pytest -q tests/web
+
+  build-smoke:
+    name: Build & Install Smoke Test
+    needs: [verify, frontend-tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,9 +73,15 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install build
-        run: python -m pip install --upgrade pip build
+        run: python -m pip install --upgrade pip "build==1.2.2.post1"
       - name: Build sdist and wheel
         run: python -m build
+      - name: Smoke-test installed wheel in fresh venv
+        run: |
+          python -m venv /tmp/smoke-venv
+          /tmp/smoke-venv/bin/pip install dist/*.whl
+          /tmp/smoke-venv/bin/citesieve --version
+          /tmp/smoke-venv/bin/python -c "import pathlib, citesieve; from citesieve.workflow import verify_reference, create_server; pkg = pathlib.Path(citesieve.__file__).parent; assert (pkg / 'web' / 'index.html').is_file(); assert not (pkg / 'web' / '.gitkeep').exists(); assert (pkg / 'py.typed').is_file(); print(citesieve.__version__)"
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -66,7 +90,7 @@ jobs:
 
   pypi-publish:
     name: Publish to PyPI via OIDC Trusted Publishing
-    needs: [build]
+    needs: [build-smoke]
     runs-on: ubuntu-latest
     environment:
       name: pypi

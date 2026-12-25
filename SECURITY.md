@@ -38,6 +38,7 @@ CiteSieve is built for unpublished academic manuscripts under peer review. Prote
 
 | Version | Supported |
 | --- | --- |
+| `0.3.x` | Yes (current beta) |
 | `0.2.x` | Yes |
 | `0.1.x` | Security fixes backported for critical issues |
 

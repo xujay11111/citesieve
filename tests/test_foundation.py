@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import sys
 from pathlib import Path
 
 import citesieve
@@ -28,9 +30,11 @@ from citesieve.models import (
     VerificationResult,
 )
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 def test_version_and_constants() -> None:
-    config = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    config = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     version = re.search(r'^version = "([^"]+)"$', config, re.MULTILINE)
     assert version and citesieve.__version__ == version[1]
     assert SCHEMA_VERSION == 2
@@ -39,6 +43,83 @@ def test_version_and_constants() -> None:
     assert [RISK_ORDER[level] for level in RISK_LEVELS] == [0, 1, 2, 3, 4]
     assert "matched" in CHECK_STATES
     assert "SUPPORTED" in FOLLOW_UP_OUTCOMES
+
+
+def test_version_consistency_across_project_files() -> None:
+    config = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    match = re.search(r'^version = "([^"]+)"$', config, re.MULTILINE)
+    assert match is not None
+    expected_version = match[1]
+    minor_match = re.match(r"^(\d+\.\d+)\.", expected_version)
+    assert minor_match is not None
+    expected_series = f"`{minor_match[1]}.x`"
+
+    assert citesieve.__version__ == expected_version
+
+    security_md = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    assert expected_series in security_md
+
+    architecture_md = (REPO_ROOT / "docs" / "architecture.md").read_text(encoding="utf-8")
+    assert f'"tool_version": "{expected_version}"' in architecture_md
+
+    demo_json = json.loads(
+        (REPO_ROOT / "src" / "citesieve" / "web" / "demo.json").read_text(encoding="utf-8")
+    )
+    assert demo_json["report"]["run"]["tool_version"] == expected_version
+
+
+def test_packaging_and_action_hygiene() -> None:
+    action_text = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
+    version_pos = action_text.find('if [ -n "$INPUT_CITESIEVE_VERSION" ]')
+    local_pos = action_text.find('elif [ -f "${ACTION_PATH}/pyproject.toml" ]')
+    assert version_pos != -1 and local_pos != -1 and version_pos < local_pos
+
+    pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "[tool.setuptools.exclude-package-data]" in pyproject_text
+    assert ".gitkeep" in pyproject_text
+    assert not (REPO_ROOT / "src" / "citesieve" / "web" / ".gitkeep").exists()
+
+    for rel in ("Dockerfile", "docker-compose.yml", ".github/dependabot.yml"):
+        assert (REPO_ROOT / rel).is_file()
+
+
+def test_benchmark_runner_review_burden_metrics() -> None:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts.benchmark_runner import compute_metrics, render_summary_markdown
+
+    rows = [
+        {"category": "real:test", "label": "negative", "status": "OK", "predicted_risk": "none"},
+        {
+            "category": "real:test",
+            "label": "negative",
+            "status": "ERROR",
+            "predicted_risk": "medium",
+        },
+        {
+            "category": "real:test",
+            "label": "negative",
+            "status": "UNVERIFIED",
+            "predicted_risk": "unknown",
+        },
+        {
+            "category": "real:test",
+            "label": "negative",
+            "status": "WARNING",
+            "predicted_risk": "low",
+        },
+    ]
+    metrics = compute_metrics(rows, total_seconds=0.1)
+    assert metrics["fpr_high"] == 0.0
+    assert metrics["fpr_medium"] == 0.25
+    assert metrics["unknown_rate"] == 0.25
+    assert metrics["review_burden"] == 0.75
+    assert metrics["real_review_rate"] == 0.75
+
+    summary_md = render_summary_markdown(metrics, mode="offline")
+    assert "FPR@medium" in summary_md
+    assert "Unknown rate" in summary_md
+    assert "Review burden" in summary_md
 
 
 def test_i18n_zh_and_en() -> None:

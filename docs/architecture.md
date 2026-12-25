@@ -262,7 +262,7 @@ Internal layout:
   "lang": "zh",
   "run": {
     "checked_at": "2026-12-09T18:00:00+00:00",
-    "tool_version": "0.2.0",
+    "tool_version": "0.3.0b1",
     "selected_input": "references.bib",
     "source_kind": "arxiv_bbl",
     "input_files": ["references.bib"],

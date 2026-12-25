@@ -44,6 +44,16 @@ docker run --rm --init -p 127.0.0.1:8070:8070 lfoppiano/grobid:0.8.1
 
 Then either pass `--grobid-url http://127.0.0.1:8070`, set `CITESIEVE_GROBID_URL`, or enter the URL in the Web Workbench **Settings** modal. If GROBID is unreachable or omitted, CiteSieve seamlessly falls back to built-in static PDF extraction with a clear diagnostic note.
 
+You can also run the Web Workbench (with an optional GROBID sidecar) via the included `Dockerfile` and `docker-compose.yml`:
+
+```bash
+# Workbench only (bound to 127.0.0.1:8765)
+docker compose up --build
+
+# Workbench + optional GROBID sidecar
+docker compose --profile grobid up --build
+```
+
 ---
 
 ## 3. Optional Local ACL Anthology Index (`citesieve index update`)
@@ -96,7 +106,9 @@ citesieve serve --allow-private-provider
 
 ---
 
-## 5. Pre-commit Hook Integration
+## 5. Pre-commit Hook & GitHub Action Integration
+
+### Pre-commit Hook
 
 To catch broken or fabricated citations before they are committed to a LaTeX repository, add `.pre-commit-config.yaml`:
 
@@ -109,6 +121,26 @@ repos:
 ```
 
 This invokes `citesieve check --changed-only --fail-on high` strictly on BibTeX entries modified in the staged commit.
+
+### GitHub Action
+
+```yaml
+jobs:
+  citesieve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Required when changed-only: true diffs against GITHUB_BASE_REF
+      - uses: xujay11111/citesieve@1e31db4713c6d08770de86afd9971aab506ddd39
+        with:
+          path: main.tex
+          lang: en
+          fail-on: high
+          changed-only: "true"
+```
+
+> **Note**: Always set `fetch-depth: 0` on `actions/checkout@v4` whenever `changed-only: true` is enabled so `git diff` can resolve the pull request base commit (`GITHUB_BASE_REF`). To pin a specific PyPI release inside the action, pass `citesieve-version: "==0.3.0b1"`; leaving it empty installs from the checked-out action repository.
 
 ---
 

@@ -43,7 +43,11 @@ from citesieve.workflow.followup import (  # noqa: E402
     review_reference,
     unverified_follow_up,
 )
-from citesieve.workflow.pipeline import entry_arxiv_id, verify_entries, verify_reference  # noqa: E402
+from citesieve.workflow.pipeline import (  # noqa: E402
+    entry_arxiv_id,
+    verify_entries,
+    verify_reference,
+)
 
 DEFAULT_ADVERSARIAL_PATH = _REPO_ROOT / "benchmarks" / "adversarial_hallucinations.jsonl"
 
@@ -440,11 +444,21 @@ def compute_metrics(rows: list[dict[str, Any]], *, total_seconds: float) -> dict
         if negatives
         else None
     )
+    fpr_medium = (
+        round(sum(1 for r in negatives if r["predicted_risk"] == "medium") / len(negatives), 4)
+        if negatives
+        else None
+    )
     fpr_hm = (
         round(
             sum(1 for r in negatives if r["predicted_risk"] in {"high", "medium"}) / len(negatives),
             4,
         )
+        if negatives
+        else None
+    )
+    unknown_rate = (
+        round(sum(1 for r in negatives if r["predicted_risk"] == "unknown") / len(negatives), 4)
         if negatives
         else None
     )
@@ -487,6 +501,7 @@ def compute_metrics(rows: list[dict[str, Any]], *, total_seconds: float) -> dict
         bool(r.get("retracted")) or r.get("status") in {"UNVERIFIED", "NOT_FOUND", "ERROR"}
         for r in negatives
     )
+    review_burden = round(review_count / len(negatives), 4) if negatives else None
     exit_checks = {
         "recall_high_medium_ge_95": 100 * pos_detected >= 95 * len(positives) if positives else None,
         "recall_retracted_eq_100": retracted_detected == len(ret_rows) if ret_rows else None,
@@ -503,7 +518,8 @@ def compute_metrics(rows: list[dict[str, Any]], *, total_seconds: float) -> dict
         "untested_criteria": missing_checks,
         "applicable_criteria_passed": passed,
         "real_review_count": review_count,
-        "real_review_rate": round(review_count / len(negatives), 4) if negatives else None,
+        "real_review_rate": review_burden,
+        "review_burden": review_burden,
         "real_interrupted": sum(bool(r.get("lookup_interrupted")) for r in negatives),
         "total_cases": len(rows),
         "evaluated_cases": len(evaluated),
@@ -524,7 +540,9 @@ def compute_metrics(rows: list[dict[str, Any]], *, total_seconds: float) -> dict
         "recall_retracted": recall_retracted,
         "recall_fake_or_hijacked_identifier": recall_fake_id,
         "fpr_high": fpr_high,
+        "fpr_medium": fpr_medium,
         "fpr_high_medium": fpr_hm,
+        "unknown_rate": unknown_rate,
         "triage_burden": triage_burden,
         "real_low": sum(r["predicted_risk"] == "low" for r in runnable_negatives),
         "real_unknown": sum(r["predicted_risk"] == "unknown" for r in runnable_negatives),
@@ -561,8 +579,10 @@ def render_summary_markdown(metrics: dict[str, Any], *, mode: str) -> str:
         f"| High priority among runnable real cases | {metrics['runnable_real_high']}/{metrics['runnable_real_cases']} ({_pct(metrics['runnable_real_high_rate'])}) |",
         f"| High or medium among runnable real cases | {metrics['runnable_real_high_medium']}/{metrics['runnable_real_cases']} ({_pct(metrics['triage_burden'])}) |",
         f"| FPR@high (complete replay) | {_pct(metrics['fpr_high'])} |",
+        f"| FPR@medium (complete replay) | {_pct(metrics['fpr_medium'])} |",
         f"| FPR@(high+medium) (complete replay) | {_pct(metrics['fpr_high_medium'])} |",
-        f"| Real cases needing review (evaluated) | {metrics['real_review_count']}/{metrics['real_negative_cases']} ({_pct(metrics['real_review_rate'])}) |",
+        f"| Unknown rate (complete replay) | {_pct(metrics['unknown_rate'])} |",
+        f"| Review burden (evaluated) | {metrics['real_review_count']}/{metrics['real_negative_cases']} ({_pct(metrics['review_burden'])}) |",
         f"| Real cases with a failed or paused lookup (evaluated) | {metrics['real_interrupted']} |",
         f"| Real cases with low risk | {metrics['real_low']} |",
         f"| Real cases with unknown risk | {metrics['real_unknown']} |",
@@ -911,6 +931,9 @@ def _print_rich_summary(metrics: dict[str, Any], mode: str) -> None:
         f"Recall@retracted={metrics['recall_retracted']} | "
         f"Recall@fake_id={metrics['recall_fake_or_hijacked_identifier']} | "
         f"FPR@high(complete)={metrics['fpr_high']} | "
+        f"FPR@medium={metrics['fpr_medium']} | "
+        f"Unknown={metrics['unknown_rate']} | "
+        f"ReviewBurden={metrics['review_burden']} | "
         f"Runnable high={metrics['runnable_real_high']}/{metrics['runnable_real_cases']} | "
         f"Latency p50={metrics['latency_ms']['median']}ms p90={metrics['latency_ms']['p90']}ms "
         f"total={metrics['latency_ms']['total_s']}s | "

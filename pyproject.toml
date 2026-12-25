@@ -58,6 +58,9 @@ include = ["citesieve*"]
 [tool.setuptools.package-data]
 citesieve = ["web/*", "py.typed"]
 
+[tool.setuptools.exclude-package-data]
+citesieve = ["web/.gitkeep", "**/.gitkeep", ".gitkeep"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

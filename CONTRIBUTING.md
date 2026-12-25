@@ -29,7 +29,7 @@ pytest -v
 ruff check src tests scripts
 
 # 3. Frontend unit & structural tests (zero npm dependencies, ~120ms)
-node --test tests/web/workbench.test.cjs
+node --test tests/web/*.test.cjs
 
 # 4. Offline 100-case adversarial hallucination benchmark (~1s)
 PYTHONPATH=src python scripts/benchmark_runner.py --mode offline --strict
@@ -108,7 +108,7 @@ Our benchmark suite lives in `benchmarks/` and is documented in [docs/benchmark-
 ## 6. Pull Request Checklist
 
 Before opening a pull request:
-- [ ] All tests pass: `pytest -v` and `node --test tests/web/workbench.test.cjs`
+- [ ] All tests pass: `pytest -v` and `node --test tests/web/*.test.cjs`
 - [ ] Linter passes with zero warnings: `ruff check src tests scripts`
 - [ ] Offline benchmark gate passes: `PYTHONPATH=src python scripts/benchmark_runner.py --mode offline --strict`
 - [ ] Regression tests added for every bug fix, parser edge case, or new feature
