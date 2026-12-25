@@ -58,8 +58,26 @@ _COLLECTIVE_KEYWORDS = re.compile(
     re.I,
 )
 
-_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-_PURE_CJK_NAME_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff·•\s]+$")
+_CJK_CHAR_RE = re.compile(
+    r"[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]"
+)
+_PURE_CJK_NAME_RE = re.compile(
+    r"^[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff·•\s]+$"
+)
+_KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
+_HANGUL_RE = re.compile(r"[\uac00-\ud7af]")
+_KANJI_KANA_SPLIT_RE = re.compile(
+    r"^([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{1,3})([\u3040-\u309f\u30a0-\u30ff]{1,4})$"
+)
+_KOREAN_COMPOUND_SURNAMES: frozenset[str] = frozenset(
+    {"남궁", "황보", "제갈", "사공", "선우", "독고", "동방"}
+)
+_INITIAL_SURNAME_RE = re.compile(
+    r"^(?:[A-Z]\.(?:\s*-\s*[A-Z]\.)*\s*)+"
+    r"(?:(?:al|ben|bin|da|das|de|del|della|den|der|des|di|do|dos|du|el|ibn|la|las|le|los|st\.?|te|ten|ter|van|von)\s+)*"
+    r"[A-ZÀ-ÖØ-Þ][^\W\d_]+(?:[-'’\s][^\W\d_]{2,})*$",
+    re.UNICODE,
+)
 _CJK_COLLECTIVE_RE = re.compile(
     r"(?:实验室|研究所|大学|学院|团队|课题组|委员会|中心|公司|集团|协会|联盟|合作组|工作组)"
 )
@@ -212,15 +230,24 @@ def _is_pure_cjk_personal(text: str) -> bool:
     return bool(compact) and len(compact) >= 2 and bool(_PURE_CJK_NAME_RE.fullmatch(compact))
 
 
+def _is_initial_surname_item(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped or normalize_name(stripped) in _NAME_SUFFIXES:
+        return False
+    return bool(_INITIAL_SURNAME_RE.fullmatch(stripped))
+
+
 def split_authors(value: str) -> list[str]:
     """Split author list on top-level 'and', ';', and CJK delimiters ('、'/'，'/'；').
 
-    Preserves brace-protected institution groups and Western 'Last, First' comma syntax.
+    Preserves brace-protected institution groups and Western 'Last, First' comma syntax,
+    while splitting unambiguous comma-separated pure CJK or 'Initial. Surname' lists.
     """
     if not isinstance(value, str) or not value.strip():
         return []
     raw_parts = _split_top_level(value, _AUTHOR_SPLIT_RE)
     # Also support ASCII comma-separated pure CJK author lists (e.g. "周志华, 张三, 李四")
+    # and unambiguous "Initial. Surname" lists (e.g. "V. Avanesov, N. Buzun")
     # without ever splitting Western "Last, First" or single-char "周, 志华".
     expanded: list[str] = []
     for part in raw_parts:
@@ -231,6 +258,12 @@ def split_authors(value: str) -> list[str]:
             ):
                 expanded.extend(comma_pieces)
                 continue
+            if len(comma_pieces) >= 2:
+                trailing_etc = normalize_name(comma_pieces[-1]) in {"others", "et al"}
+                author_pieces = comma_pieces[:-1] if trailing_etc else comma_pieces
+                if author_pieces and all(_is_initial_surname_item(p) for p in author_pieces):
+                    expanded.extend(comma_pieces)
+                    continue
         expanded.append(part)
     return expanded
 
@@ -305,8 +338,10 @@ def _extract_suffix(value: str) -> tuple[str, str]:
 
 
 def _parse_cjk_author(value: str, stripped: str) -> ParsedAuthor:
-    """Parse a pure CJK personal or institutional author name."""
+    """Parse a pure CJK (Han/Kanji, Kana, Hangul) personal or institutional author name."""
     compact = re.sub(r"\s+", "", stripped)
+    if _CJK_COLLECTIVE_RE.search(compact):
+        return ParsedAuthor(raw=value, family=compact, given=[], suffix="", is_collective=True)
     if "·" in compact or "•" in compact:
         tokens = [t for t in re.split(r"[·•]", compact) if t]
         if len(tokens) >= 2:
@@ -317,8 +352,44 @@ def _parse_cjk_author(value: str, stripped: str) -> ParsedAuthor:
                 suffix="",
                 is_collective=False,
             )
-    if _CJK_COLLECTIVE_RE.search(compact):
-        return ParsedAuthor(raw=value, family=compact, given=[], suffix="", is_collective=True)
+    ws_parts = stripped.split()
+    if len(ws_parts) >= 2:
+        return ParsedAuthor(
+            raw=value,
+            family=ws_parts[0],
+            given=ws_parts[1:],
+            suffix="",
+            is_collective=False,
+        )
+    if _HANGUL_RE.search(compact):
+        if len(compact) >= 3 and compact[:2] in _KOREAN_COMPOUND_SURNAMES:
+            return ParsedAuthor(
+                raw=value,
+                family=compact[:2],
+                given=[compact[2:]],
+                suffix="",
+                is_collective=False,
+            )
+        if 2 <= len(compact) <= 4:
+            return ParsedAuthor(
+                raw=value,
+                family=compact[0],
+                given=[compact[1:]],
+                suffix="",
+                is_collective=False,
+            )
+        return ParsedAuthor(raw=value, family=compact, given=[], suffix="", is_collective=len(compact) > 4)
+    if _KANA_RE.search(compact):
+        kanji_kana = _KANJI_KANA_SPLIT_RE.fullmatch(compact)
+        if kanji_kana:
+            return ParsedAuthor(
+                raw=value,
+                family=kanji_kana.group(1),
+                given=[kanji_kana.group(2)],
+                suffix="",
+                is_collective=False,
+            )
+        return ParsedAuthor(raw=value, family=compact, given=[], suffix="", is_collective=False)
     if len(compact) >= 3 and compact[:2] in _CJK_COMPOUND_SURNAMES:
         return ParsedAuthor(
             raw=value,
@@ -327,7 +398,7 @@ def _parse_cjk_author(value: str, stripped: str) -> ParsedAuthor:
             suffix="",
             is_collective=False,
         )
-    if 2 <= len(compact) <= 4:
+    if 2 <= len(compact) <= 3:
         return ParsedAuthor(
             raw=value,
             family=compact[0],
@@ -335,6 +406,9 @@ def _parse_cjk_author(value: str, stripped: str) -> ParsedAuthor:
             suffix="",
             is_collective=False,
         )
+    if len(compact) == 4:
+        # Avoid blind 1+3 splitting on unspaced 4-char Japanese/compound Kanji names (e.g. 山田太郎).
+        return ParsedAuthor(raw=value, family=compact, given=[], suffix="", is_collective=False)
     return ParsedAuthor(raw=value, family=compact, given=[], suffix="", is_collective=len(compact) > 4)
 
 
@@ -411,6 +485,42 @@ def _align_compound_surname(
     return left_family, left_given, right_family, right_given
 
 
+def _initials_match_compacted_given(initials: list[str], full_given: str) -> bool:
+    """Validate multi-initial forms (e.g. 'M.-W.' / 'Z. Y.') as ordered subsequence of 'Mingwei'/'Zhongyu'."""
+    if not full_given or not full_given.isascii() or len(full_given) < len(initials):
+        return False
+    if initials[0] != full_given[0]:
+        return False
+    remainder = iter(full_given[1:])
+    return all(ch in remainder for ch in initials[1:])
+
+
+def _is_ordered_initial_subset(short_given: list[str], long_given: list[str]) -> bool:
+    """Return True when `short_given` is a strict ordered subsequence of `long_given`."""
+    if not short_given or len(short_given) >= len(long_given):
+        return False
+    if not all(tok.isascii() for tok in short_given + long_given):
+        return False
+    # Never treat a single full given name against multi-initial forms ("Mingwei" vs "M.-X.")
+    # as an initial subset; that is handled strictly by _initials_match_compacted_given.
+    if all(len(tok) == 1 for tok in long_given) and any(len(tok) > 1 for tok in short_given):
+        return False
+    pos = 0
+    for token in short_given:
+        matched = False
+        while pos < len(long_given):
+            candidate = long_given[pos]
+            pos += 1
+            if token == candidate or (
+                min(len(token), len(candidate)) == 1 and token[0] == candidate[0]
+            ):
+                matched = True
+                break
+        if not matched:
+            return False
+    return True
+
+
 def same_person(left: str, right: str) -> bool:
     """Return True if two author strings plausibly name the same person or group."""
     if not isinstance(left, str) or not isinstance(right, str):
@@ -427,6 +537,14 @@ def same_person(left: str, right: str) -> bool:
         or right_parsed.is_collective
     ):
         return True
+    if (
+        "," not in left
+        and "," not in right
+        and _PURE_CJK_NAME_RE.fullmatch(left.strip())
+        and _PURE_CJK_NAME_RE.fullmatch(right.strip())
+        and left_norm.replace(" ", "") == right_norm.replace(" ", "")
+    ):
+        return True
     if left_parsed.suffix and right_parsed.suffix and left_parsed.suffix != right_parsed.suffix:
         return False
 
@@ -440,6 +558,21 @@ def same_person(left: str, right: str) -> bool:
         return False
     if left_family.replace(" ", "") != right_family.replace(" ", ""):
         return False
+    if left_given and right_given:
+        if "".join(left_given) == "".join(right_given):
+            return True
+        if len(left_given) != len(right_given):
+            short_g, long_g = (
+                (left_given, right_given)
+                if len(left_given) < len(right_given)
+                else (right_given, left_given)
+            )
+            if (
+                len(short_g) == 1
+                and len(short_g[0]) > 1
+                and all(len(tok) == 1 and tok.isascii() for tok in long_g)
+            ):
+                return _initials_match_compacted_given(long_g, short_g[0])
     for first, second in zip(left_given, right_given, strict=False):
         if first != second and not (
             first
@@ -475,7 +608,7 @@ def umlaut_name_variant(left: str, right: str) -> bool:
 
 
 def given_name_variant(left: str, right: str) -> bool:
-    """Recognize shortened full given names (e.g. Alex vs Alexander) as reviewable."""
+    """Recognize shortened full given names (Alex vs Alexander) or ordered initial subsets (T. vs W. T.)."""
     left_parsed = parse_author(left)
     right_parsed = parse_author(right)
     if left_parsed.is_collective or right_parsed.is_collective:
@@ -490,6 +623,14 @@ def given_name_variant(left: str, right: str) -> bool:
     )
     if left_family != right_family or not left_given or not right_given:
         return False
+    if len(left_given) != len(right_given):
+        short_g, long_g = (
+            (left_given, right_given)
+            if len(left_given) < len(right_given)
+            else (right_given, left_given)
+        )
+        if _is_ordered_initial_subset(short_g, long_g):
+            return True
     found_variant = False
     for first, second in zip(left_given, right_given, strict=False):
         if first == second:
@@ -740,8 +881,15 @@ def author_checks(
         if same_person(name, actual):
             if surname_spacing_variant(name, actual):
                 spacing_variants.append(f"{name} / {actual}")
-            if normalize_name(name) != normalize_name(actual) and (
-                not name_parts(name)[1] or not name_parts(actual)[1]
+            cjk_compact_same = (
+                _PURE_CJK_NAME_RE.fullmatch(name.strip())
+                and _PURE_CJK_NAME_RE.fullmatch(actual.strip())
+                and normalize_name(name).replace(" ", "") == normalize_name(actual).replace(" ", "")
+            )
+            if (
+                not cjk_compact_same
+                and normalize_name(name) != normalize_name(actual)
+                and (not name_parts(name)[1] or not name_parts(actual)[1])
             ):
                 missing_given.append(name)
         elif east_asian_order_swap(name, actual):
@@ -761,6 +909,7 @@ def author_checks(
             declared_count=len(declared),
             matched_count=len(matched),
             source_count=len(valid_source),
+            unmatched_authors=list(unmatched),
         )
     if collective_unverified:
         add(

@@ -190,13 +190,13 @@ def test_identifiers_helpers() -> None:
         ("ECCV", "European Conference on Computer Vision", True),
         ("ACL", "Proceedings of the 61st Annual Meeting of the Association for Computational Linguistics", True),
         ("EMNLP", "Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing", True),
-        ("EMNLP", "Findings of the Association for Computational Linguistics: EMNLP 2023", True),
+        ("EMNLP", "Findings of the Association for Computational Linguistics: EMNLP 2023", False),
         ("NAACL", "North American Chapter of the Association for Computational Linguistics", True),
         ("EACL", "European Chapter of the Association for Computational Linguistics", True),
         ("TACL", "Transactions of the Association for Computational Linguistics", True),
         ("AAAI", "Proceedings of the AAAI Conference on Artificial Intelligence", True),
         ("IJCAI", "International Joint Conference on Artificial Intelligence", True),
-        ("SIGGRAPH", "ACM Transactions on Graphics", True),
+        ("SIGGRAPH", "ACM Transactions on Graphics", False),
         ("RSS", "Robotics: Science and Systems", True),
         ("ICRA", "IEEE International Conference on Robotics and Automation", True),
         ("IROS", "IEEE/RSJ International Conference on Intelligent Robots and Systems", True),
@@ -515,3 +515,113 @@ def test_compare_entry_pdf_glued_suffix_emits_needs_review_not_mismatch() -> Non
     assert bad_res["status"] == "ERROR"
     assert bad_res["checks"]["title"]["state"] == "mismatch"
     assert any(i["code"] == "TITLE_MISMATCH" for i in bad_res["issue_details"])
+
+
+def test_normalize_title_strips_html_jats_and_unescapes_entities() -> None:
+    assert normalize_title("<i>p</i>-extensions of number fields") == "p extensions of number fields"
+    assert (
+        normalize_title("Catalytic Reduction of CO<sub>2</sub> &amp; H<sub>2</sub>O &ndash; A Review")
+        == normalize_title("Catalytic Reduction of CO2 & H2O - A Review")
+    )
+    assert (
+        normalize_title("<scp>DNA</scp> <jats:italic>in vivo</jats:italic> 10<sup>6</sup>&#x2013;fold")
+        == "dna in vivo 106 fold"
+    )
+    entry = {
+        "ID": "yakovlev",
+        "ENTRYTYPE": "article",
+        "title": "On p-extensions of local fields with wild ramification",
+        "author": "A. V. Yakovlev",
+        "year": "1975",
+    }
+    api_data = {
+        "title": "On <i>p</i>-extensions of local fields with wild ramification",
+        "authors": ["A. V. Yakovlev"],
+        "year": "1975",
+    }
+    res = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=100, lang="en")
+    assert res["status"] == "OK"
+    assert res["checks"]["title"]["state"] == "matched"
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "expected_kind"),
+    [
+        ("Self-Supervised Representation Learning for Medical Imaging", "Supervised Representation Learning for Medical Imaging", "critical"),
+        ("Selfsupervised Representation Learning for Medical Imaging", "Supervised Representation Learning for Medical Imaging", "critical"),
+        ("Sub-Linear Algorithms for Graph Streaming", "Linear Algorithms for Graph Streaming", "critical"),
+        ("Sublinear Algorithms for Graph Streaming", "Linear Algorithms for Graph Streaming", "critical"),
+        ("Semi-Supervised Node Classification on Citation Graphs", "Supervised Node Classification on Citation Graphs", "critical"),
+        ("Weakly-Supervised Object Localization in Natural Scenes", "Supervised Object Localization in Natural Scenes", "critical"),
+        ("Over-Parameterized Neural Networks Generalize Well", "Parameterized Neural Networks Generalize Well", "critical"),
+        ("Over-Smoothing Analysis in Graph Neural Networks", "Under-Smoothing Analysis in Graph Neural Networks", "critical"),
+        ("Multi-Modal Foundation Models for Clinical Triage", "Mono-Modal Foundation Models for Clinical Triage", "critical"),
+        ("Unidirectional Attention for Streaming Speech Models", "Bidirectional Attention for Streaming Speech Models", "critical"),
+        ("Uni-Directional Attention for Streaming Speech Models", "Bi-Directional Attention for Streaming Speech Models", "critical"),
+        # Prepositional 'over' vs 'on' must stay minor (not false-positive critical)
+        ("Multi-Hop Reasoning Over Knowledge Graphs", "Multi-Hop Reasoning on Knowledge Graphs", "minor"),
+    ],
+)
+def test_hyphen_split_modifier_and_polarity_contrasts(
+    left: str, right: str, expected_kind: str
+) -> None:
+    kind, words = title_word_difference(normalize_title(left), normalize_title(right))
+    assert kind == expected_kind
+    assert words
+
+
+def test_repeated_acronym_digit_does_not_trigger_numeric_conflict() -> None:
+    # Real holdout-round2 case (1801.01204v1:icd9)
+    entry = {
+        "ID": "icd9",
+        "ENTRYTYPE": "article",
+        "title": "International Classification of Diseases, 9th revision (icd9)",
+        "author": "World Health Organization",
+        "year": "1978",
+    }
+    api_data = {
+        "title": "International Classification of Diseases (ICD), 9th revision",
+        "authors": ["World Health Organization"],
+        "year": "1978",
+    }
+    res = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=96, lang="en")
+    assert res["checks"]["title"]["state"] != "mismatch"
+    assert not any(i["code"] == "TITLE_MISMATCH" for i in res["issue_details"])
+
+    # Genuine distinct number in acronym (icd10 vs 9th revision) MUST still mismatch!
+    bad_entry = {**entry, "title": "International Classification of Diseases, 9th revision (icd10)"}
+    bad_res = compare_entry(bad_entry, api_data=api_data, source="crossref_title", match_score=94, lang="en")
+    assert bad_res["checks"]["title"]["state"] == "mismatch"
+
+
+def test_venue_track_qualifiers_acm_tog_and_series_letters() -> None:
+    from citesieve.core.compare.venues import canonical_venue_display
+
+    # Track qualifiers must never collapse to main conferences in matching OR display
+    for main, qualified in (
+        ("ACL", "Proceedings of the Workshop on Trustworthy NLP at ACL 2024"),
+        ("EMNLP", "Findings of the Association for Computational Linguistics: EMNLP 2023"),
+        ("CVPR", "CVPR 2024 Workshop on Autonomous Driving"),
+        ("NeurIPS", "NeurIPS 2024 Tutorial on Foundation Models"),
+        ("ACL", "Proceedings of the ACL 2024 System Demonstrations"),
+        ("WWW", "Companion Proceedings of the ACM Web Conference 2024"),
+        ("ACL", "ACL 2024 Student Research Workshop"),
+        ("NAACL", "NAACL 2024 Industry Track"),
+    ):
+        assert canonical_venue_match(main, qualified) is False
+        assert canonical_venue_display(qualified, style="short") == qualified
+        assert canonical_venue_display(qualified, style="full") == qualified
+
+    # ACM TOG separated from SIGGRAPH
+    assert canonical_venue_match("SIGGRAPH", "ACM Transactions on Graphics") is False
+    assert canonical_venue_display("ACM Transactions on Graphics", style="short") == "ACM TOG"
+    assert canonical_venue_display("SIGGRAPH", style="short") == "SIGGRAPH"
+
+    # Distinct trailing series letters/numerals must NOT fuzzy-match
+    assert canonical_venue_match("Physical Review C", "Physical Review E") is False
+    assert canonical_venue_match("Phys. Rev. C", "Phys. Rev. E") is False
+    assert canonical_venue_match("Journal of Physics A", "Journal of Physics B") is False
+    assert canonical_venue_match("J. Phys. A", "J. Phys. B") is False
+    assert canonical_venue_match("Annals of Statistics Series I", "Annals of Statistics Series II") is False
+    # Same series letter still matches cleanly
+    assert canonical_venue_match("Phys. Rev. C", "Physical Review C") is True

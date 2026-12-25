@@ -169,3 +169,41 @@ def test_cjk_scientific_title_conflicts_raise_risk(
     )
     assert compared["checks"]["title"]["state"] == "mismatch"
     assert assess_risk(compared, lang="zh")["level"] == "medium"
+
+
+def test_hangul_kana_and_four_char_japanese_names() -> None:
+    # Korean Hangul
+    kor = parse_author("김철수")
+    assert kor.family == "김"
+    assert kor.given == ["철수"]
+    assert kor.is_collective is False
+    assert same_person("김철수", "김 철수")
+
+    kor_comp = parse_author("남궁민수")
+    assert kor_comp.family == "남궁"
+    assert kor_comp.given == ["민수"]
+
+    # Japanese 4-char Kanji must NOT blind-split 1+3 into ("山", ["田太郎"])
+    jp4 = parse_author("山田太郎")
+    assert jp4.family != "山"
+    assert jp4.given != ["田太郎"]
+    assert jp4.is_collective is False
+
+    # Space-separated Japanese Kanji & Kana
+    jp_spaced = parse_author("山田 太郎")
+    assert jp_spaced.family == "山田"
+    assert jp_spaced.given == ["太郎"]
+    assert same_person("山田 太郎", "山田太郎")
+    res = author_checks("山田 太郎", ["山田太郎"], lang="en")
+    assert res["state"] == "matched"
+
+    # Kanji surname + Hiragana given name
+    jp_kana = parse_author("山田はなこ")
+    assert jp_kana.family == "山田"
+    assert jp_kana.given == ["はなこ"]
+    assert jp_kana.is_collective is False
+
+    # Pure Kana with space
+    kana_spaced = parse_author("やまだ たろう")
+    assert kana_spaced.family == "やまだ"
+    assert kana_spaced.given == ["たろう"]

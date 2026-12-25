@@ -976,3 +976,252 @@ def test_primary_registry_quorum_guard_on_unverified_entries() -> None:
         ),
     }
     assert assess_risk(not_found, lang="en")["level"] == "high"
+
+
+def test_book_review_collision_stays_unknown_not_medium() -> None:
+    entry = {
+        "ID": "tsiatis2006semiparametric",
+        "ENTRYTYPE": "book",
+        "title": "Semiparametric Theory and Missing Data",
+        "author": "Anastasios A. Tsiatis",
+        "publisher": "Springer",
+        "year": "2006",
+    }
+    api_data = {
+        "source": "crossref_title",
+        "crossref_type": "journal-article",
+        "entry_type": "article",
+        "title": "Semiparametric Theory and Missing Data",
+        "authors": ["Konstantinos Fokianos"],
+        "year": "2008",
+        "venue": "Journal of the American Statistical Association",
+    }
+    compared = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=100, lang="en")
+    risk = assess_risk(compared, lang="en")
+    assert risk["level"] == "unknown"
+    assert any("book" in r.lower() or "isbn" in r.lower() for r in risk["reasons"])
+
+
+def test_short_title_100_percent_fake_authors_and_editor_mismatch_escalate_medium() -> None:
+    # Short title (3 words) + 100% fake authors + no matching alternative candidate -> medium
+    entry = {
+        "ID": "fake_gan",
+        "ENTRYTYPE": "inproceedings",
+        "title": "Generative Adversarial Nets",
+        "author": "Fake Person and Ghost Author",
+        "year": "2014",
+    }
+    api_data = {
+        "title": "Generative Adversarial Nets",
+        "authors": ["Ian Goodfellow", "Jean Pouget-Abadie"],
+        "year": "2014",
+    }
+    compared = compare_entry(entry, api_data=api_data, source="crossref_title", match_score=100, lang="en")
+    assert assess_risk(compared, lang="en")["level"] == "medium"
+
+    # If an alternative candidate shares a declared author, short title stays low (namesake collision)
+    with_alt = {
+        **compared,
+        "candidates": [
+            {"selection": "selected", "authors": ["Ian Goodfellow"]},
+            {"selection": "rejected", "authors": ["Fake Person"]},
+        ],
+    }
+    assert assess_risk(with_alt, lang="en")["level"] == "low"
+
+    # 100% fake editors on @proceedings -> medium (EDITOR_MISMATCH)
+    proc_entry = {
+        "ID": "fake_proc",
+        "ENTRYTYPE": "proceedings",
+        "title": "Proceedings of the International Conference on Reliable Citation Verification",
+        "editor": "Ghost Editor and Phantom Chair",
+        "year": "2024",
+    }
+    proc_api = {
+        "title": "Proceedings of the International Conference on Reliable Citation Verification",
+        "authors": [],
+        "editors": ["Alice Real", "Bob Genuine"],
+        "year": "2024",
+    }
+    proc_compared = compare_entry(proc_entry, api_data=proc_api, source="crossref_title", match_score=100, lang="en")
+    assert any(i["code"] == "EDITOR_MISMATCH" for i in proc_compared["issue_details"])
+    assert assess_risk(proc_compared, lang="en")["level"] == "medium"
+
+
+def test_one_of_four_coauthor_swap_nonfuzzy_vs_fuzzy_and_extreme_year() -> None:
+    # 1-of-4 non-fuzzy fake author swap -> medium
+    entry_fake = {
+        "ID": "swap1of4",
+        "ENTRYTYPE": "inproceedings",
+        "title": "Deep Residual Learning for Image Recognition",
+        "author": "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Ghost Author",
+        "year": "2016",
+    }
+    api_data = {
+        "title": "Deep Residual Learning for Image Recognition",
+        "authors": ["Kaiming He", "Xiangyu Zhang", "Shaoqing Ren", "Jian Sun"],
+        "year": "2016",
+    }
+    res_fake = compare_entry(entry_fake, api_data=api_data, source="crossref_title", match_score=100, lang="en")
+    assert assess_risk(res_fake, lang="en")["level"] == "medium"
+
+    # 1-of-4 minor surname typo (Smyth vs Smith) -> stays low
+    entry_typo = {
+        "ID": "typo1of4",
+        "ENTRYTYPE": "inproceedings",
+        "title": "Deep Residual Learning for Image Recognition",
+        "author": "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Alice Smyth",
+        "year": "2016",
+    }
+    api_typo = {**api_data, "authors": ["Kaiming He", "Xiangyu Zhang", "Shaoqing Ren", "Alice Smith"]}
+    res_typo = compare_entry(entry_typo, api_data=api_typo, source="crossref_title", match_score=100, lang="en")
+    assert assess_risk(res_typo, lang="en")["level"] == "low"
+
+    # Extreme year difference (>= 5y) -> medium (except @book and matched anthology reprints)
+    entry_yr = {
+        "ID": "yr_far",
+        "ENTRYTYPE": "article",
+        "title": "Deep Residual Learning for Image Recognition",
+        "author": "Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun",
+        "year": "2008",
+    }
+    res_yr = compare_entry(entry_yr, api_data=api_data, source="crossref_title", match_score=100, lang="en")
+    assert assess_risk(res_yr, lang="en")["level"] == "medium"
+
+    # Multi-edition @book with 10-year difference stays low
+    book_yr = {**entry_yr, "ENTRYTYPE": "book"}
+    res_book_yr = compare_entry(book_yr, api_data=api_data, source="crossref_title", match_score=100, lang="en")
+    assert assess_risk(res_book_yr, lang="en")["level"] == "low"
+
+    # Guardrails: non-distinctive short title, _extraction_review, UNVERIFIED, or missing/ambiguous authors
+    # must NOT false-escalate YEAR_EXTREME_MISMATCH to medium!
+    short_yr = compare_entry(
+        {"ID": "short_yr", "ENTRYTYPE": "article", "title": "The Viterbi Algorithm", "author": "G. David Forney", "year": "1973"},
+        api_data={"title": "The Viterbi Algorithm", "authors": ["G. David Forney"], "year": "2011"},
+        source="crossref_title",
+        match_score=100,
+        lang="en",
+    )
+    assert assess_risk(short_yr, lang="en")["level"] == "low"
+
+    extraction_yr = compare_entry(
+        {**entry_yr, "_extraction_review": True},
+        api_data=api_data,
+        source="crossref_title",
+        match_score=100,
+        lang="en",
+    )
+    assert assess_risk(extraction_yr, lang="en")["level"] == "low"
+
+    missing_src_auth = compare_entry(
+        entry_yr,
+        api_data={**api_data, "authors": []},
+        source="crossref_title",
+        match_score=100,
+        lang="en",
+    )
+    assert missing_src_auth["status"] == "UNVERIFIED"
+    assert assess_risk(missing_src_auth, lang="en")["level"] != "medium"
+
+    ambig_yr = {
+        **res_yr,
+        "issue_details": [
+            *res_yr["issue_details"],
+            {"code": "CANDIDATE_AMBIGUOUS", "severity": "warning"},
+        ],
+    }
+    assert assess_risk(ambig_yr, lang="en")["level"] == "low"
+
+    missing_in_auth = compare_entry(
+        {k: v for k, v in entry_yr.items() if k != "author"},
+        api_data=api_data,
+        source="crossref_title",
+        match_score=100,
+        lang="en",
+    )
+    assert assess_risk(missing_in_auth, lang="en")["level"] == "low"
+
+
+def test_explicit_404_not_found_distinguished_from_unsearched_for_book_and_github() -> None:
+    # @book with Open Library explicitly searched and no_match + general quorum -> medium
+    checked_book = {
+        "key": "fake_book_ol",
+        "status": "NOT_FOUND",
+        "original_fields": {
+            "ENTRYTYPE": "book",
+            "title": "Completely Fabricated Textbook of Nonexistent Methods",
+            "author": "Ghost Author",
+            "year": "2024",
+        },
+        "source_trace": _trace(
+            ("openlibrary_title", "no_match"),
+            ("crossref_title", "no_match"),
+            ("openalex_title", "no_match"),
+            ("arxiv_title", "no_match"),
+        ),
+    }
+    assert assess_risk(checked_book, lang="en")["level"] == "medium"
+
+    # GitHub URL checked directly (github + webpage both no_match or explicit 404) -> medium
+    dead_gh = {
+        "key": "dead_gh",
+        "status": "NOT_FOUND",
+        "original_fields": {
+            "ENTRYTYPE": "misc",
+            "title": "Nonexistent Repo",
+            "url": "https://github.com/nonexistent-org/nonexistent-repo-xyz",
+        },
+        "source_trace": [
+            {"source": "github", "outcome": "no_match", "http_status": 404},
+            {"source": "webpage", "outcome": "no_match", "http_status": 404},
+        ],
+    }
+    assert assess_risk(dead_gh, lang="en")["level"] == "medium"
+
+    # Failed/rate-limited GitHub check MUST remain unknown
+    failed_gh = {
+        **dead_gh,
+        "status": "UNVERIFIED",
+        "source_trace": [
+            {"source": "github", "outcome": "failed", "reason": "rate limit"},
+            {"source": "webpage", "outcome": "failed", "reason": "timeout"},
+        ],
+    }
+    assert assess_risk(failed_gh, lang="en")["level"] == "unknown"
+
+
+def test_review_plan_name_codes_includes_spelling_variant_and_forwards_lang() -> None:
+    from citesieve.core.review_plan import NAME_CODES
+
+    assert "AUTHOR_SPELLING_VARIANT" in NAME_CODES
+    report = {
+        "run": {"selected_input": "paper.bib", "completed": True},
+        "coverage": {"input_complete": True},
+        "references": [
+            {
+                "key": "umlaut1",
+                "status": "WARNING",
+                "bib_title": "Statistical Learning Theory Fundamentals",
+                "evidence_id": "ev-umlaut",
+                "original_fields": {
+                    "ID": "umlaut1",
+                    "title": "Statistical Learning Theory Fundamentals",
+                    "author": "Hans Mueller and Alice Smith",
+                    "year": "2020",
+                    "doi": "10.1000/umlaut",
+                },
+                "api_data": {
+                    "title": "Statistical Learning Theory Fundamentals",
+                    "authors": ["Hans Müller", "Alice Smith"],
+                    "year": "2020",
+                    "doi": "10.1000/umlaut",
+                    "url": "https://doi.org/10.1000/umlaut",
+                },
+                "checks": {"title": {"state": "matched"}, "authors": {"state": "needs_review"}},
+                "issue_details": [{"code": "AUTHOR_SPELLING_VARIANT", "severity": "warning"}],
+            }
+        ],
+    }
+    plan = build_review_plan(report, lang="en")
+    assert plan["items"][0]["category"] == "author_review"
+    assert review_section(report["references"][0], lang="en") == "primary"

@@ -162,3 +162,57 @@ def test_author_checks_mismatch_counts_and_collective_group() -> None:
     group = author_checks("{Qwen Team}", ["Jinze Bai", "Shuai Bai"], lang="zh")
     assert group["state"] == "needs_review"
     assert {i["code"] for i in group["issues"]} == {"AUTHOR_GROUP_UNVERIFIED"}
+
+
+def test_compacted_east_asian_given_names_and_subsequence_initials() -> None:
+    from citesieve.core.names import given_name_variant
+
+    # Hyphenated vs compacted given-name tokens
+    assert same_person("Zhi-Hua Zhou", "Zhihua Zhou")
+    assert same_person("Jie-Yu Chen", "Jieyu Chen")
+    res = author_checks("Zhi-Hua Zhou", ["Zhihua Zhou"], lang="en")
+    assert res["state"] == "matched"
+    assert res["issues"] == []
+
+    # Ordered subsequence initial validation: M.-W. matches Mingwei, M.-X. does NOT
+    assert same_person("M.-W. Chang", "Mingwei Chang")
+    assert same_person("Z. Y. Ma", "Zhongyu Ma")
+    assert not same_person("M.-X. Chang", "Mingwei Chang")
+    assert not given_name_variant("M.-X. Chang", "Mingwei Chang")
+    bad = author_checks("M.-X. Chang", ["Mingwei Chang"], lang="en")
+    assert bad["state"] == "mismatch"
+    assert any(i["code"] == "AUTHOR_MISMATCH" for i in bad["issues"])
+
+    # Ordered initial subset ("T. Gowers" vs "W. T. Gowers") -> given_name_variant (needs_review)
+    assert not same_person("T. Gowers", "W. T. Gowers")
+    assert given_name_variant("T. Gowers", "W. T. Gowers")
+    assert given_name_variant("T. Gowers", "William Timothy Gowers")
+    subset = author_checks("T. Gowers", ["W. T. Gowers"], lang="en")
+    assert subset["state"] == "needs_review"
+    assert {i["code"] for i in subset["issues"]} == {"AUTHOR_GIVEN_NAME_VARIANT"}
+
+
+def test_split_authors_initial_surname_comma_lists() -> None:
+    assert split_authors("V. Avanesov, N. Buzun and others") == [
+        "V. Avanesov",
+        "N. Buzun",
+        "others",
+    ]
+    assert split_authors("V. Avanesov, N. Buzun, et al.") == [
+        "V. Avanesov",
+        "N. Buzun",
+        "et al.",
+    ]
+    assert split_authors("W. T. Gowers, J.-F. Mathiot") == ["W. T. Gowers", "J.-F. Mathiot"]
+    # Western "Last, First" and suffixes MUST stay intact
+    assert split_authors("Smith, John") == ["Smith, John"]
+    assert split_authors("Smith, J.") == ["Smith, J."]
+    assert split_authors("A. Smith, Jr.") == ["A. Smith, Jr."]
+
+    checked = author_checks(
+        "V. Avanesov, N. Buzun and others",
+        ["Valeriy Avanesov", "Nazar Buzun", "Third Author"],
+        lang="en",
+    )
+    assert checked["state"] == "matched"
+    assert checked["issues"] == []

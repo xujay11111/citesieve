@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 import difflib
+import html
 import re
 import unicodedata
 
 from citesieve.core.names import expand_latex_commands
+
+_HTML_TAG_RE = re.compile(
+    r"</?(?:"
+    r"i|b|u|em|strong|sub|sup|inf|scp|small|span|italic|bold|underline|monospace|"
+    r"roman|sans-serif|sc|tt|code|kbd|var|math|p|br|a|title|subtitle|xref|"
+    r"[a-zA-Z]+:[a-zA-Z0-9_-]+"
+    r")(?:\s+(?:[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?\s*)*)?/?>",
+    re.I,
+)
 
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _CJK_INTER_SPACE_RE = re.compile(
@@ -59,7 +69,9 @@ _ANTONYM_GROUPS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (frozenset({"larger"}), frozenset({"smaller"})),
     (
         frozenset({"linear"}),
-        frozenset({"quadratic", "cubic", "exponential", "sublinear", "nonlinear", "logarithmic"}),
+        frozenset(
+            {"quadratic", "cubic", "exponential", "sublinear", "superlinear", "nonlinear", "logarithmic"}
+        ),
     ),
     (frozenset({"fast"}), frozenset({"slow"})),
     (frozenset({"faster"}), frozenset({"slower"})),
@@ -102,13 +114,17 @@ _ANTONYM_GROUPS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     ),
     (frozenset({"positive"}), frozenset({"negative"})),
     (frozenset({"causal"}), frozenset({"noncausal", "acausal", "bidirectional"})),
+    (frozenset({"unidirectional"}), frozenset({"bidirectional"})),
     (frozenset({"forward"}), frozenset({"backward", "reverse"})),
     (frozenset({"robust"}), frozenset({"fragile", "vulnerable", "brittle"})),
     (frozenset({"safe"}), frozenset({"unsafe", "dangerous", "harmful"})),
     (frozenset({"true"}), frozenset({"false"})),
     (frozenset({"real"}), frozenset({"synthetic", "fake"})),
     (frozenset({"implicit"}), frozenset({"explicit"})),
-    (frozenset({"supervised"}), frozenset({"unsupervised", "selfsupervised"})),
+    (
+        frozenset({"supervised"}),
+        frozenset({"unsupervised", "selfsupervised", "semisupervised", "weaklysupervised"}),
+    ),
     (frozenset({"continuous"}), frozenset({"discrete", "discontinuous"})),
     (frozenset({"deterministic"}), frozenset({"stochastic", "probabilistic", "nondeterministic"})),
     (frozenset({"encode", "encoding", "encoded"}), frozenset({"decode", "decoding", "decoded"})),
@@ -171,6 +187,48 @@ _SEQUEL_SUFFIX_PATTERN = re.compile(
 )
 
 
+_UNAMBIGUOUS_PREFIX_MODIFIERS = frozenset(
+    {"self", "semi", "weakly", "sub", "super", "multi", "mono", "bi", "uni"}
+)
+_PREPOSITIONAL_PREFIX_MODIFIERS = frozenset({"over", "under"})
+_ALL_CONTRAST_MODIFIERS = _UNAMBIGUOUS_PREFIX_MODIFIERS | _PREPOSITIONAL_PREFIX_MODIFIERS
+_COMMON_PREPOSITIONS = frozenset(
+    {
+        "in",
+        "on",
+        "of",
+        "for",
+        "with",
+        "by",
+        "from",
+        "to",
+        "at",
+        "via",
+        "through",
+        "across",
+        "about",
+        "into",
+        "upon",
+        "between",
+        "among",
+        "within",
+        "during",
+        "after",
+        "before",
+        "without",
+        "against",
+    }
+)
+_ACRONYM_DIGIT_TOKEN_RE = re.compile(r"^([a-z]{2,})(\d+)$")
+
+
+def _strip_html(text: str) -> str:
+    """Strip inline HTML/JATS tags and decode HTML character entities."""
+    if not isinstance(text, str) or not text:
+        return ""
+    return html.unescape(_HTML_TAG_RE.sub("", text))
+
+
 def strip_thousands_commas(text: str) -> str:
     """Remove thousands-separator commas inside numbers while preserving other commas."""
     if not isinstance(text, str):
@@ -189,21 +247,22 @@ def _normalize_structural_romans(text: str) -> str:
 
 
 def extract_title_numbers(title: str) -> list[str]:
-    """Extract numeric tokens after normalizing thousands separators and structural Roman numerals."""
+    """Extract numeric tokens after normalizing HTML, thousands separators, and structural Roman numerals."""
     if not isinstance(title, str):
         return []
-    cleaned = strip_thousands_commas(unicodedata.normalize("NFKC", title))
+    cleaned = strip_thousands_commas(unicodedata.normalize("NFKC", _strip_html(title)))
     cleaned = _normalize_structural_romans(cleaned)
     return _NUMBER_TOKEN.findall(cleaned)
 
 
 def normalize_title(title: str) -> str:
-    """Normalize title text: NFKC, join PDF line-wrap hyphens, expand LaTeX,
-    strip thousands commas inside numbers, drop punctuation, and lowercase.
+    """Normalize title text: strip HTML/JATS tags and unescape entities, NFKC,
+    join PDF line-wrap hyphens, expand LaTeX, strip thousands commas inside numbers,
+    drop punctuation, and lowercase.
     """
     if not isinstance(title, str) or not title:
         return ""
-    text = unicodedata.normalize("NFKC", title)
+    text = unicodedata.normalize("NFKC", _strip_html(title))
     # PDF line wraps can split a word before whitespace; keep original field intact.
     text = re.sub(r"(?<=\w)-\s+(?=\w)", "", text)
     text = expand_latex_commands(text)
@@ -360,12 +419,83 @@ def _cjk_title_difference(left_norm: str, right_norm: str) -> tuple[str, list[st
     return ("minor", diffs) if diffs else ("same", [])
 
 
+def _hyphen_modifier_contrasts(
+    given: list[str],
+    actual: list[str],
+    left_only: list[str],
+    right_only: list[str],
+) -> list[str]:
+    """Detect hyphen-split modifier contrasts (e.g. 'self supervised' vs 'supervised')."""
+    flagged: list[str] = []
+
+    def add(token: str) -> None:
+        if token and token not in flagged:
+            flagged.append(token)
+
+    def scan(
+        tokens: list[str],
+        other_tokens: list[str],
+        side_only: set[str],
+        other_only: list[str],
+    ) -> None:
+        folded = [_title_token(w) for w in tokens]
+        other_folded = [_title_token(w) for w in other_tokens]
+        for idx in range(len(tokens) - 1):
+            mod = tokens[idx]
+            if mod not in _ALL_CONTRAST_MODIFIERS or _title_token(mod) not in side_only:
+                continue
+            stem_raw = tokens[idx + 1]
+            stem = folded[idx + 1]
+            if len(stem) < 4:
+                continue
+            other_positions = [j for j, tok in enumerate(other_folded) if tok == stem]
+            if other_positions:
+                if mod in _UNAMBIGUOUS_PREFIX_MODIFIERS:
+                    add(mod)
+                else:
+                    for pos in other_positions:
+                        prev_other = other_tokens[pos - 1] if pos > 0 else ""
+                        if (
+                            prev_other in _ALL_CONTRAST_MODIFIERS
+                            or prev_other not in _COMMON_PREPOSITIONS
+                        ):
+                            add(mod)
+                            if prev_other in _ALL_CONTRAST_MODIFIERS and prev_other != mod:
+                                add(prev_other)
+                            break
+            joined = _title_token(mod + stem_raw)
+            for other_word in other_only:
+                if _is_scientific_antonym_pair(joined, other_word):
+                    add(mod)
+                    add(other_word)
+
+    scan(given, actual, set(left_only), right_only)
+    scan(actual, given, set(right_only), left_only)
+    return flagged
+
+
+def _is_redundant_acronym_digit(
+    word: str,
+    other_tokens: set[str],
+    shared_numbers: set[str],
+    same_number_set: bool,
+) -> bool:
+    """Return True when an acronym+digit token (e.g. 'icd9') merely repeats a shared number."""
+    if not same_number_set:
+        return False
+    match = _ACRONYM_DIGIT_TOKEN_RE.fullmatch(word)
+    if not match:
+        return False
+    stem, digits = match.group(1), match.group(2)
+    return stem in other_tokens and digits in shared_numbers
+
+
 def title_word_difference(left: str, right: str) -> tuple[str, list[str]]:
     """Classify word-level differences between two normalized titles.
 
     Returns ("same" | "minor" | "critical", differing_words).
     "critical" indicates a differing negation word, digit-bearing token (model/version number),
-    or cross-title scientific antonym / polarity flip.
+    hyphen-split modifier contrast, or cross-title scientific antonym / polarity flip.
     """
     left_norm = _normalize_structural_romans(unicodedata.normalize("NFKC", left))
     right_norm = _normalize_structural_romans(unicodedata.normalize("NFKC", right))
@@ -380,8 +510,33 @@ def title_word_difference(left: str, right: str) -> tuple[str, list[str]]:
     differing = left_only + right_only
     if not differing:
         return "same", []
-    critical = [w for w in differing if w in _NEGATIONS or re.search(r"\d", w)]
+
+    left_nums = set(extract_title_numbers(left_norm))
+    right_nums = set(extract_title_numbers(right_norm))
+    same_num_set = left_nums == right_nums
+    shared_nums = left_nums & right_nums
+    given_tokens = {_title_token(w) for w in given}
+    actual_tokens = {_title_token(w) for w in actual}
+
+    critical: list[str] = []
+    for w in left_only:
+        if w in _NEGATIONS:
+            critical.append(w)
+        elif re.search(r"\d", w) and not _is_redundant_acronym_digit(
+            w, actual_tokens, shared_nums, same_num_set
+        ):
+            critical.append(w)
+    for w in right_only:
+        if w in _NEGATIONS:
+            critical.append(w)
+        elif re.search(r"\d", w) and not _is_redundant_acronym_digit(
+            w, given_tokens, shared_nums, same_num_set
+        ):
+            critical.append(w)
     for word in _polarity_flip_words(left_only, right_only):
+        if word not in critical:
+            critical.append(word)
+    for word in _hyphen_modifier_contrasts(given, actual, left_only, right_only):
         if word not in critical:
             critical.append(word)
     return ("critical", critical) if critical else ("minor", differing)
@@ -419,7 +574,7 @@ def _extract_glued_tail(bib_title: str, api_title: str) -> str | None:
     if not norm_bib.startswith(api_prefix + " "):
         return None
 
-    work = unicodedata.normalize("NFKC", bib_title)
+    work = unicodedata.normalize("NFKC", _strip_html(bib_title))
     work = re.sub(r"(?<=\w)-\s+(?=\w)", "", work)
     work = expand_latex_commands(work)
     while True:

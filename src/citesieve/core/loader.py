@@ -43,6 +43,7 @@ _INHERITANCE_MESSAGES: dict[str, dict[str, str]] = {
         "MISSING_INHERITANCE_PARENT": "{key} 的 {relation} 父条目 {parent} 不存在。",
         "AMBIGUOUS_INHERITANCE_PARENT": "{key} 的 {relation} 父条目 {parent} 不唯一。",
         "INVALID_XDATA_PARENT": "{parent} 不是 @xdata 模板，不能通过 xdata 继承。",
+        "ENCODING_FALLBACK": "文件不是有效的 UTF-8 编码，已回退使用 {encoding} 解码；建议转换为 UTF-8。",
     },
     "en": {
         "INHERITANCE_CYCLE": "Field inheritance forms a cycle: {chain}",
@@ -55,8 +56,39 @@ _INHERITANCE_MESSAGES: dict[str, dict[str, str]] = {
         "INVALID_XDATA_PARENT": (
             "'{parent}' is not an @xdata template and cannot be inherited via xdata."
         ),
+        "ENCODING_FALLBACK": (
+            "File is not valid UTF-8; fell back to {encoding} decoding. Consider re-saving as UTF-8."
+        ),
     },
 }
+
+
+def _extract_date_year(value: Any) -> str:
+    """Extract a 4-digit year from a BibLaTeX date field (accepting '-' and '/' separators)."""
+    text = str(value or "").strip()
+    match = re.match(r"^([1-9]\d{3})(?:[-/]|$)", text)
+    return match.group(1) if match else ""
+
+
+def _decode_bib_bytes(raw_bytes: bytes) -> tuple[str, str | None]:
+    """Decode BibTeX bytes: UTF-8 (preserving BOM for offsets) -> UTF-8-SIG -> CP1252 -> Latin-1."""
+    if not raw_bytes:
+        return "", None
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw_bytes.decode("utf-8"), None
+        except UnicodeDecodeError:
+            pass
+    try:
+        return raw_bytes.decode("utf-8-sig"), None
+    except UnicodeDecodeError:
+        pass
+    for enc in ("cp1252", "latin-1"):
+        try:
+            return raw_bytes.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("latin-1"), "latin-1"
 
 
 def _inheritance_msg(code: str, lang: str, **kwargs: Any) -> str:
@@ -234,8 +266,10 @@ def _attach_entry_metadata(
             entry["_line_end"] = None
             entry["_source_line"] = None
 
-        if not entry.get("year") and re.match(r"^\d{4}(?:-|$)", str(entry.get("date", ""))):
-            entry["year"] = str(entry["date"])[:4]
+        if not entry.get("year"):
+            date_year = _extract_date_year(entry.get("date"))
+            if date_year:
+                entry["year"] = date_year
 
 
 def inspect_bib(
@@ -250,12 +284,24 @@ def inspect_bib(
         raise FileNotFoundError(f"BibTeX file not found: {bib_path}")
 
     resolved_lang = normalize_lang(lang)
-    raw_text = bib_path.read_text(encoding="utf-8")
+    diagnostics: list[dict[str, Any]] = []
+    raw_text, fallback_encoding = _decode_bib_bytes(bib_path.read_bytes())
+    if fallback_encoding is not None:
+        diagnostics.append(
+            {
+                "code": "ENCODING_FALLBACK",
+                "file": str(bib_path),
+                "encoding": fallback_encoding,
+                "message": _inheritance_msg(
+                    "ENCODING_FALLBACK", resolved_lang, encoding=fallback_encoding
+                ),
+                "severity": "warning",
+            }
+        )
     parsed_text = mask_bib_comments(raw_text)
 
     parser = BibTexParser(common_strings=True, ignore_nonstandard_types=False)
     parser.customization = unicode_entry
-    diagnostics: list[dict[str, Any]] = []
     try:
         db = parser.parse(parsed_text)
     except Exception as exc:
@@ -362,10 +408,11 @@ def resolve_inheritance(
     diag_out = diagnostics if diagnostics is not None else []
     index: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
-        index.setdefault(entry["ID"], []).append(dict(entry))
+        index.setdefault(entry["ID"].casefold(), []).append(dict(entry))
 
     resolved: dict[str, dict[str, Any]] = {}
     active: list[str] = []
+    active_folded: set[str] = set()
 
     def record_problem(owner: dict[str, Any], code: str, message: str) -> None:
         diag_out.append(
@@ -379,12 +426,13 @@ def resolve_inheritance(
             }
         )
 
-    def resolve(key: str) -> dict[str, Any]:
-        if key in resolved:
-            return resolved[key]
-        original = index[key][0]
-        if key in active:
-            chain = " -> ".join([*active, key])
+    def resolve(key_folded: str) -> dict[str, Any]:
+        if key_folded in resolved:
+            return resolved[key_folded]
+        original = index[key_folded][0]
+        canonical_key = original["ID"]
+        if key_folded in active_folded:
+            chain = " -> ".join([*active, canonical_key])
             record_problem(
                 original,
                 "INHERITANCE_CYCLE",
@@ -392,14 +440,16 @@ def resolve_inheritance(
             )
             return {**original, "_inheritance_failed": True}
 
-        active.append(key)
+        active.append(canonical_key)
+        active_folded.add(key_folded)
         inherited: dict[str, Any] = {}
         provenance: dict[str, dict[str, Any]] = {}
         failed = False
 
         def apply_parent(parent_key: str, relation: str) -> None:
             nonlocal failed
-            candidates = index.get(parent_key, [])
+            parent_folded = parent_key.casefold()
+            candidates = index.get(parent_folded, [])
             if len(candidates) != 1:
                 code = (
                     "MISSING_INHERITANCE_PARENT"
@@ -410,15 +460,20 @@ def resolve_inheritance(
                     original,
                     code,
                     _inheritance_msg(
-                        code, resolved_lang, key=key, relation=relation, parent=parent_key
+                        code,
+                        resolved_lang,
+                        key=canonical_key,
+                        relation=relation,
+                        parent=parent_key,
                     ),
                 )
                 failed = True
                 return
-            parent = resolve(parent_key)
+            parent = resolve(parent_folded)
             if parent.get("_inheritance_failed"):
                 failed = True
                 return
+            parent_canonical = parent["ID"]
             if relation == "xdata" and str(parent.get("ENTRYTYPE") or "").casefold() != "xdata":
                 record_problem(
                     original,
@@ -429,7 +484,7 @@ def resolve_inheritance(
                 return
             _inherit_parent_fields(
                 original=original,
-                parent_key=parent_key,
+                parent_key=parent_canonical,
                 parent=parent,
                 relation=relation,
                 inherited=inherited,
@@ -447,20 +502,24 @@ def resolve_inheritance(
         value["_inherited_fields"] = {
             field: src for field, src in provenance.items() if field not in original
         }
-        if not value.get("year") and re.match(r"^\d{4}(?:-|$)", str(value.get("date", ""))):
-            value["year"] = str(value["date"])[:4]
-            if "date" in value["_inherited_fields"]:
-                value["_inherited_fields"]["year"] = value["_inherited_fields"]["date"]
+        if not value.get("year"):
+            date_year = _extract_date_year(value.get("date"))
+            if date_year:
+                value["year"] = date_year
+                if "date" in value["_inherited_fields"]:
+                    value["_inherited_fields"]["year"] = value["_inherited_fields"]["date"]
         if failed:
             value["_inheritance_failed"] = True
 
         active.pop()
-        resolved[key] = value
+        active_folded.discard(key_folded)
+        resolved[key_folded] = value
         return value
 
     for entry in entries:
-        if len(index[entry["ID"]]) == 1:
-            updated = resolve(entry["ID"])
+        folded = entry["ID"].casefold()
+        if len(index[folded]) == 1:
+            updated = resolve(folded)
             entry.clear()
             entry.update(updated)
     return entries

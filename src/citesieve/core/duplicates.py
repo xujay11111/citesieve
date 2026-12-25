@@ -9,7 +9,15 @@ from rapidfuzz import fuzz
 
 from citesieve.core.compare.identifiers import extract_arxiv_id, normalize_doi
 from citesieve.core.compare.title import extract_title_numbers, normalize_title
-from citesieve.core.names import parse_author, same_person, split_authors
+from citesieve.core.names import (
+    east_asian_order_swap,
+    given_name_variant,
+    normalize_name,
+    parse_author,
+    same_person,
+    split_authors,
+    umlaut_name_variant,
+)
 from citesieve.i18n import normalize_lang
 
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
@@ -45,7 +53,7 @@ def _reason(basis: str, lang: str, *, canonical: str, detail: str = "") -> str:
 
 def _valid_year(value: Any) -> str:
     text = str(value or "").strip()
-    match = re.match(r"^([1-9]\d{3})(?:-|$)", text)
+    match = re.match(r"^([1-9]\d{3})(?:[-/]|$)", text)
     return match.group(1) if match else ""
 
 
@@ -111,10 +119,20 @@ def _entry_signals(
         or _valid_year(api_data.get("year"))
     )
 
-    declared_authors = split_authors(str(entry.get("author") or ""))
+    declared_authors = [
+        name
+        for name in split_authors(str(entry.get("author") or ""))
+        if name and normalize_name(name) not in {"others", "et al", "等"}
+    ]
+    if not declared_authors and isinstance(api_data.get("authors"), list):
+        declared_authors = [
+            str(name).strip()
+            for name in api_data["authors"]
+            if isinstance(name, str)
+            and name.strip()
+            and normalize_name(name) not in {"others", "et al", "等"}
+        ]
     first_author = declared_authors[0] if declared_authors else ""
-    if not first_author and isinstance(api_data.get("authors"), list) and api_data["authors"]:
-        first_author = str(api_data["authors"][0] or "")
     first_family = parse_author(first_author).family if first_author else ""
 
     return {
@@ -130,6 +148,7 @@ def _entry_signals(
         "title_versions": title_versions,
         "meaningful": _is_meaningful_title(norm_title),
         "year": year,
+        "authors": declared_authors,
         "first_author": first_author,
         "first_family": first_family,
     }
@@ -193,16 +212,21 @@ class _UnionFind:
             self.detail[root] = detail
 
 
+def _authors_match(left: str, right: str) -> bool:
+    return (
+        same_person(left, right)
+        or east_asian_order_swap(left, right)
+        or given_name_variant(left, right)
+        or umlaut_name_variant(left, right)
+    )
+
+
 def _authors_or_year_overlap(sig_a: dict[str, Any], sig_b: dict[str, Any]) -> bool:
-    if sig_a["year"] and sig_b["year"] and sig_a["year"] == sig_b["year"]:
-        return True
-    if sig_a["first_family"] and sig_b["first_family"] and sig_a["first_family"] == sig_b["first_family"]:
-        return True
-    if sig_a["first_author"] and sig_b["first_author"] and same_person(
-        sig_a["first_author"], sig_b["first_author"]
-    ):
-        return True
-    return False
+    authors_a = sig_a.get("authors") or []
+    authors_b = sig_b.get("authors") or []
+    if authors_a and authors_b:
+        return any(_authors_match(left, right) for left in authors_a for right in authors_b)
+    return bool(sig_a["year"] and sig_b["year"] and sig_a["year"] == sig_b["year"])
 
 
 def _has_number_or_version_conflict(sig_a: dict[str, Any], sig_b: dict[str, Any]) -> bool:

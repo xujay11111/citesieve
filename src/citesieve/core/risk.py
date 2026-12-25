@@ -7,6 +7,8 @@ from collections import Counter
 from typing import Any
 from urllib.parse import urlsplit
 
+from rapidfuzz import fuzz
+
 from citesieve.core.compare.identifiers import extract_arxiv_id, github_repository, normalize_doi
 from citesieve.core.compare.title import (
     is_pdf_glued_title,
@@ -14,6 +16,7 @@ from citesieve.core.compare.title import (
     normalize_title,
 )
 from citesieve.core.compare.venues import is_known_academic_venue
+from citesieve.core.names import parse_author, same_person, split_authors
 from citesieve.i18n import normalize_lang, risk_label
 from citesieve.models import RISK_LEVELS
 
@@ -79,6 +82,18 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "BOOK_UNVERIFIED_UNKNOWN": (
             "图书/专著条目在学术论文数据库中覆盖有限，暂无法仅凭论文检索确认存在性，请核对 ISBN 或出版商目录"
+        ),
+        "BOOK_CHECKED_NOT_FOUND": (
+            "已在 Open Library 及 {count} 个学术文献库检索该图书/专著，但均未找到匹配记录，请核对 ISBN 或出版商目录"
+        ),
+        "GITHUB_URL_NOT_FOUND": (
+            "已直接核查所引用的 GitHub 仓库链接，返回不存在或 404，请确认仓库地址是否拼写错误或已失效"
+        ),
+        "URL_NOT_FOUND": (
+            "已直接访问所引用链接，但页面返回 404 不存在，请确认链接是否有效"
+        ),
+        "YEAR_EXTREME_MISMATCH": (
+            "出版年份与来源相差过大（提交 {given}，来源 {actual}，相差 {diff} 年），请核对是否为不同文献或错误年份"
         ),
         "PDF_GLUED_UNKNOWN": "题名疑似包含 PDF 提取粘连伪影（长连续无空格词段），暂无法确认文献存在性，请对照原文核对",
         "NEAR_TITLE_NO_OVERLAP": "存在题名几乎相同的文献「{title}」，但未能确认两份署名一致",
@@ -147,6 +162,21 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "BOOK_UNVERIFIED_UNKNOWN": (
             "Book/monograph entries have limited coverage in academic paper registries; "
             "verify via ISBN or publisher catalog"
+        ),
+        "BOOK_CHECKED_NOT_FOUND": (
+            "Book/monograph was searched in Open Library and {count} scholarly registries with no match; "
+            "verify ISBN or publisher catalog"
+        ),
+        "GITHUB_URL_NOT_FOUND": (
+            "Cited GitHub repository URL was checked directly and returned not found / 404; "
+            "verify the repository link"
+        ),
+        "URL_NOT_FOUND": (
+            "Cited URL was checked directly and returned HTTP 404 / not found; verify the link"
+        ),
+        "YEAR_EXTREME_MISMATCH": (
+            "Publication year differs substantially from source (submitted {given}, source {actual}; "
+            "off by {diff} years); verify whether this is a different work or fabricated year"
         ),
         "PDF_GLUED_UNKNOWN": (
             "Title appears to contain glued-word PDF extraction artifacts; "
@@ -384,6 +414,68 @@ def _pending_followup_constraints(
     return remaining | conflicts | persisted
 
 
+def _openlibrary_checked_not_found(trace: list[dict[str, Any]]) -> bool:
+    """Return True when Open Library was explicitly searched and returned no_match without failing."""
+    saw_no_match = False
+    for item in trace:
+        if not isinstance(item, dict):
+            continue
+        if item.get("source") in {"openlibrary_title", "openlibrary"}:
+            outcome = str(item.get("outcome") or "")
+            if outcome == "failed":
+                return False
+            if outcome in {"no_match", "not_found"}:
+                saw_no_match = True
+    return saw_no_match
+
+
+def _resource_url_explicitly_missing(
+    result: dict[str, Any],
+    fields: dict[str, Any],
+) -> tuple[bool, bool]:
+    """Return (explicitly_missing, is_github_url) when direct URL/GitHub checks returned 404/not-found."""
+    trace = result.get("source_trace") or []
+    url = str(fields.get("url") or "").strip()
+    is_github = bool(url and github_repository(url))
+    github_outcomes: list[str] = []
+    webpage_outcomes: list[str] = []
+    explicit_404 = False
+
+    for item in trace:
+        if not isinstance(item, dict):
+            continue
+        src = str(item.get("source") or "")
+        if src not in {"github", "webpage"}:
+            continue
+        outcome = str(item.get("outcome") or "")
+        if src == "github":
+            github_outcomes.append(outcome)
+        else:
+            webpage_outcomes.append(outcome)
+        http_status = item.get("http_status") or item.get("status_code")
+        reason_text = str(item.get("reason") or item.get("error") or "")
+        if (
+            http_status == 404
+            or outcome == "not_found"
+            or bool(re.search(r"\b404\b", reason_text))
+        ):
+            explicit_404 = True
+
+    if explicit_404:
+        return True, is_github
+    if (
+        is_github
+        and github_outcomes
+        and webpage_outcomes
+        and "failed" not in github_outcomes
+        and "failed" not in webpage_outcomes
+        and all(o in {"no_match", "not_found"} for o in github_outcomes)
+        and all(o in {"no_match", "not_found"} for o in webpage_outcomes)
+    ):
+        return True, True
+    return False, is_github
+
+
 def _triage_unmatched(
     result: dict[str, Any],
     *,
@@ -402,6 +494,9 @@ def _triage_unmatched(
     if status not in {"NOT_FOUND", "UNVERIFIED"} or result.get("api_data"):
         return None, [], []
 
+    high: list[str] = []
+    medium: list[str] = []
+
     if not has_high:
         if is_pdf_glued_title(raw_title) or "PDF_GLUED_EXTRACTION" in codes:
             return (
@@ -419,7 +514,19 @@ def _triage_unmatched(
             str(fields.get("doi") or result.get("bib_doi") or "").strip()
             or extract_arxiv_id(fields)
         )
+        trace = result.get("source_trace") or []
         if kind in _BOOK_TYPES and not has_id:
+            primary_no_match = any(src in PRIMARY_GENERAL_REGISTRIES for src in no_match_sources)
+            if (
+                _openlibrary_checked_not_found(trace)
+                and len(no_match_sources) >= NOT_FOUND_QUORUM
+                and primary_no_match
+            ):
+                return (
+                    None,
+                    [],
+                    [_msg("BOOK_CHECKED_NOT_FOUND", lang, count=len(no_match_sources))],
+                )
             return (
                 {
                     "level": "unknown",
@@ -431,6 +538,10 @@ def _triage_unmatched(
             )
         signals = resource_reasons(result, lang=lang)
         if signals:
+            explicitly_missing, is_github = _resource_url_explicitly_missing(result, fields)
+            if explicitly_missing:
+                msg_key = "GITHUB_URL_NOT_FOUND" if is_github else "URL_NOT_FOUND"
+                return None, [], [_msg(msg_key, lang)]
             sep = "、" if lang == "zh" else "; "
             return (
                 {
@@ -442,8 +553,6 @@ def _triage_unmatched(
                 [],
             )
 
-    high: list[str] = []
-    medium: list[str] = []
     if near_titles and distinctive:
         medium.append(
             _msg("NEAR_TITLE_NO_OVERLAP", lang, title=near_titles[0].get("title", ""))
@@ -516,6 +625,163 @@ def _is_zenodo_single_uploader_match(
     return source_count == 1 and matched_count == 1
 
 
+def _valid_year_int(value: Any) -> int | None:
+    text = str(value or "").strip()
+    if re.fullmatch(r"[1-9]\d{3}", text):
+        return int(text)
+    return None
+
+
+def _is_book_review_collision(
+    result: dict[str, Any],
+    api_data: dict[str, Any],
+    fields: dict[str, Any],
+    codes: set[str],
+    *,
+    via_identifier: bool,
+) -> bool:
+    """Guard real @book entries matched against later journal book reviews with 0 author overlap."""
+    if via_identifier or not api_data or "AUTHOR_MISMATCH" not in codes:
+        return False
+    kind = str(fields.get("ENTRYTYPE") or "").casefold()
+    has_isbn = bool(str(fields.get("isbn") or "").strip())
+    has_publisher_only = (
+        bool(str(fields.get("publisher") or "").strip())
+        and not str(fields.get("journal") or "").strip()
+        and not str(fields.get("booktitle") or "").strip()
+    )
+    if not (kind in _BOOK_TYPES or has_isbn or has_publisher_only):
+        return False
+
+    crossref_type = str(api_data.get("crossref_type") or "").casefold()
+    api_entry_type = str(api_data.get("entry_type") or "").casefold()
+    is_journal_article = crossref_type == "journal-article" or (
+        not crossref_type and api_entry_type == "article"
+    )
+    if not is_journal_article:
+        return False
+
+    entry_year = _valid_year_int(fields.get("year") or result.get("bib_year"))
+    source_year = _valid_year_int(api_data.get("year"))
+    if entry_year is None or source_year is None or source_year <= entry_year:
+        return False
+
+    mismatch = next(
+        (
+            item
+            for item in (result.get("issue_details") or [])
+            if isinstance(item, dict) and item.get("code") == "AUTHOR_MISMATCH"
+        ),
+        None,
+    )
+    if not mismatch:
+        return False
+    matched_count = mismatch.get("matched_count")
+    if isinstance(matched_count, int) and not isinstance(matched_count, bool):
+        return matched_count == 0
+    wrong = mismatch.get("unmatched_count")
+    declared = mismatch.get("declared_count")
+    if (
+        isinstance(wrong, int)
+        and not isinstance(wrong, bool)
+        and isinstance(declared, int)
+        and not isinstance(declared, bool)
+        and declared > 0
+    ):
+        return wrong == declared
+    return False
+
+
+def _declared_names_for_mismatch(
+    comparison: dict[str, Any],
+    mismatch: dict[str, Any],
+) -> list[str]:
+    is_editor = mismatch.get("code") == "EDITOR_MISMATCH"
+    raw = mismatch.get("input_value")
+    if not isinstance(raw, str) or not raw.strip():
+        fields = _entry_fields(comparison)
+        raw = str(fields.get("editor" if is_editor else "author") or comparison.get("bib_authors") or "")
+    return [
+        name
+        for name in split_authors(raw)
+        if name and name.strip().casefold() not in {"others", "et al", "et al.", "等"}
+    ]
+
+
+def _source_names_for_mismatch(
+    comparison: dict[str, Any],
+    mismatch: dict[str, Any],
+) -> list[str]:
+    is_editor = mismatch.get("code") == "EDITOR_MISMATCH"
+    raw = mismatch.get("source_value")
+    if not isinstance(raw, list) or not raw:
+        api_data = comparison.get("api_data") or {}
+        raw = api_data.get("editors" if is_editor else "authors") or []
+    return [name for name in raw if isinstance(name, str) and name.strip()]
+
+
+def _alternative_candidate_shares_author(
+    comparison: dict[str, Any],
+    mismatch: dict[str, Any],
+) -> bool:
+    """Return True if any non-selected candidate in comparison['candidates'] shares a declared author."""
+    candidates = comparison.get("candidates") or []
+    if not isinstance(candidates, list) or not candidates:
+        return False
+    declared = _declared_names_for_mismatch(comparison, mismatch)
+    if not declared:
+        return False
+    for cand in candidates:
+        if not isinstance(cand, dict):
+            continue
+        if cand.get("selection") == "selected":
+            continue
+        cand_authors = cand.get("authors") or []
+        if not isinstance(cand_authors, list) or not cand_authors:
+            continue
+        for left in declared:
+            for right in cand_authors:
+                if isinstance(right, str) and same_person(left, right):
+                    return True
+    return False
+
+
+def _surname_has_fuzzy_match(unmatched_name: str, source_families: list[str]) -> bool:
+    u_fam = parse_author(unmatched_name).family
+    if not u_fam or not source_families:
+        return False
+    for s_fam in source_families:
+        if not s_fam:
+            continue
+        if u_fam == s_fam or u_fam.replace(" ", "") == s_fam.replace(" ", ""):
+            return True
+        if min(len(u_fam), len(s_fam)) >= 5 and fuzz.ratio(u_fam, s_fam) >= 80:
+            return True
+    return False
+
+
+def _has_unmatched_nonfuzzy_surname(
+    comparison: dict[str, Any],
+    mismatch: dict[str, Any],
+) -> bool:
+    """Return True when at least one unmatched author surname has no fuzzy match in source authors."""
+    source_names = _source_names_for_mismatch(comparison, mismatch)
+    if not source_names:
+        return True
+    source_families = [parse_author(name).family for name in source_names]
+    unmatched = mismatch.get("unmatched_authors")
+    if not isinstance(unmatched, list) or not unmatched:
+        declared = _declared_names_for_mismatch(comparison, mismatch)
+        unmatched = [
+            name
+            for name in declared
+            if not any(same_person(name, src) for src in source_names)
+        ]
+    if not unmatched:
+        return True
+    return any(not _surname_has_fuzzy_match(str(name), source_families) for name in unmatched)
+
+
 def _triage_author_mismatch(
     comparison: dict[str, Any],
     *,
@@ -527,70 +793,100 @@ def _triage_author_mismatch(
     medium: list[str],
     low: list[str],
 ) -> None:
-    """Evaluate AUTHOR_MISMATCH when title is matched or needs_review."""
-    mismatch = next(
-        (
-            item
-            for item in (comparison.get("issue_details") or [])
-            if isinstance(item, dict) and item.get("code") == "AUTHOR_MISMATCH"
-        ),
-        None,
-    )
-    if not mismatch:
+    """Evaluate AUTHOR_MISMATCH and EDITOR_MISMATCH when title is matched or needs_review."""
+    mismatches = [
+        item
+        for item in (comparison.get("issue_details") or [])
+        if isinstance(item, dict) and item.get("code") in {"AUTHOR_MISMATCH", "EDITOR_MISMATCH"}
+    ]
+    if not mismatches:
         return
     title_state = (comparison.get("checks") or {}).get("title", {}).get("state")
     if title_state not in {"matched", "needs_review"}:
         return
 
-    wrong = mismatch.get("unmatched_count")
-    declared = mismatch.get("declared_count")
-    if _is_zenodo_single_uploader_match(comparison, mismatch, wrong, declared):
-        low.append(_msg("ZENODO_SINGLE_UPLOADER_LOW", lang))
-        return
-    has_valid_counts = (
-        isinstance(wrong, int)
-        and not isinstance(wrong, bool)
-        and isinstance(declared, int)
-        and not isinstance(declared, bool)
-        and declared > 0
-    )
+    for mismatch in mismatches:
+        wrong = mismatch.get("unmatched_count")
+        declared = mismatch.get("declared_count")
+        if (
+            mismatch.get("code") == "AUTHOR_MISMATCH"
+            and _is_zenodo_single_uploader_match(comparison, mismatch, wrong, declared)
+        ):
+            low.append(_msg("ZENODO_SINGLE_UPLOADER_LOW", lang))
+            continue
+        has_valid_counts = (
+            isinstance(wrong, int)
+            and not isinstance(wrong, bool)
+            and isinstance(declared, int)
+            and not isinstance(declared, bool)
+            and declared > 0
+        )
 
-    if not distinctive and not via_identifier:
-        low.append(_msg("GENERIC_SHORT_TITLE", lang, words=title_words))
-    elif has_valid_counts:
-        ratio = wrong / declared
-        if ratio >= 0.5:
-            medium.append(
-                _msg(
-                    "AUTHOR_MAJORITY_MISMATCH",
-                    lang,
-                    prefix=prefix,
-                    wrong=wrong,
-                    declared=declared,
+        if not distinctive and not via_identifier:
+            if (
+                has_valid_counts
+                and wrong == declared
+                and not _alternative_candidate_shares_author(comparison, mismatch)
+            ):
+                medium.append(
+                    _msg(
+                        "AUTHOR_MAJORITY_MISMATCH",
+                        lang,
+                        prefix=prefix,
+                        wrong=wrong,
+                        declared=declared,
+                    )
                 )
-            )
-        elif declared >= 2 and ratio >= 0.30:
-            medium.append(
-                _msg(
-                    "AUTHOR_SIGNIFICANT_MISMATCH",
-                    lang,
-                    prefix=prefix,
-                    wrong=wrong,
-                    declared=declared,
+            else:
+                low.append(_msg("GENERIC_SHORT_TITLE", lang, words=title_words))
+        elif has_valid_counts:
+            ratio = wrong / declared
+            if ratio >= 0.5:
+                medium.append(
+                    _msg(
+                        "AUTHOR_MAJORITY_MISMATCH",
+                        lang,
+                        prefix=prefix,
+                        wrong=wrong,
+                        declared=declared,
+                    )
                 )
-            )
+            elif declared >= 2 and ratio >= 0.30:
+                medium.append(
+                    _msg(
+                        "AUTHOR_SIGNIFICANT_MISMATCH",
+                        lang,
+                        prefix=prefix,
+                        wrong=wrong,
+                        declared=declared,
+                    )
+                )
+            elif (
+                declared <= 4
+                and wrong >= 1
+                and _has_unmatched_nonfuzzy_surname(comparison, mismatch)
+            ):
+                medium.append(
+                    _msg(
+                        "AUTHOR_SIGNIFICANT_MISMATCH",
+                        lang,
+                        prefix=prefix,
+                        wrong=wrong,
+                        declared=declared,
+                    )
+                )
+            else:
+                low.append(
+                    _msg(
+                        "AUTHOR_PARTIAL_MISMATCH",
+                        lang,
+                        prefix=prefix,
+                        wrong=wrong,
+                        declared=declared,
+                    )
+                )
         else:
-            low.append(
-                _msg(
-                    "AUTHOR_PARTIAL_MISMATCH",
-                    lang,
-                    prefix=prefix,
-                    wrong=wrong,
-                    declared=declared,
-                )
-            )
-    else:
-        medium.append(_msg("AUTHOR_CONFLICT_NEUTRAL", lang, prefix=prefix))
+            medium.append(_msg("AUTHOR_CONFLICT_NEUTRAL", lang, prefix=prefix))
 
 
 def _finalize_risk(
@@ -722,6 +1018,67 @@ def _triage_matched_conflicts(
             low.append(_msg("PREPRINT_ARXIV_DOI_LOW", lang))
         else:
             medium.append(_msg("DOI_MISMATCH_MED", lang))
+    entry_kind = str(fields.get("ENTRYTYPE") or "").casefold()
+    api_crossref_type = str(api_data.get("crossref_type") or "").casefold()
+    api_entry_type = str(api_data.get("entry_type") or "").casefold()
+    is_book_reprint_source = api_crossref_type in {
+        "book",
+        "book-chapter",
+        "monograph",
+        "edited-book",
+        "reference-book",
+    } or api_entry_type in {"book", "inbook", "incollection", "booklet"}
+    is_extraction_review = bool(fields.get("_extraction_review") or result.get("_extraction_review"))
+    if (
+        "YEAR_DIFFERENCE" in codes
+        and entry_kind not in _BOOK_TYPES
+        and (distinctive or via_identifier)
+        and not is_extraction_review
+        and status != "UNVERIFIED"
+        and not (codes & {"INPUT_AUTHORS_MISSING", "SOURCE_AUTHORS_MISSING", "CANDIDATE_AMBIGUOUS"})
+        and not is_github_citation
+        and not is_reachable_standalone_webpage
+        and not is_hf_doi_resource
+    ):
+        year_issue = next(
+            (
+                item
+                for item in (result.get("issue_details") or [])
+                if isinstance(item, dict) and item.get("code") == "YEAR_DIFFERENCE"
+            ),
+            None,
+        )
+        year_check = (result.get("checks") or {}).get("year") or {}
+        given_y = _valid_year_int(
+            (year_issue or {}).get("input_value") or year_check.get("input_value")
+        )
+        actual_y = _valid_year_int(
+            (year_issue or {}).get("source_value") or year_check.get("source_value")
+        )
+        checks_map = result.get("checks") or {}
+        matched_anthology_reprint = (
+            is_book_reprint_source
+            and given_y is not None
+            and actual_y is not None
+            and actual_y > given_y
+            and (checks_map.get("title") or {}).get("state") == "matched"
+            and (checks_map.get("authors") or {}).get("state") == "matched"
+        )
+        if (
+            given_y is not None
+            and actual_y is not None
+            and abs(given_y - actual_y) >= 5
+            and not matched_anthology_reprint
+        ):
+            medium.append(
+                _msg(
+                    "YEAR_EXTREME_MISMATCH",
+                    lang,
+                    given=given_y,
+                    actual=actual_y,
+                    diff=abs(given_y - actual_y),
+                )
+            )
     if status in {"WARNING", "ERROR"} and not high and not medium and not low:
         sep = "、" if lang == "zh" else ", "
         low.append(
@@ -837,6 +1194,19 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         return early_unknown
     high.extend(unmatched_high)
     medium.extend(unmatched_medium)
+
+    if (
+        not high
+        and not is_retracted
+        and _is_book_review_collision(
+            result, api_data, fields, codes, via_identifier=via_identifier
+        )
+    ):
+        return {
+            "level": "unknown",
+            "label": risk_label("unknown", resolved_lang),
+            "reasons": [_msg("BOOK_UNVERIFIED_UNKNOWN", resolved_lang)],
+        }
 
     low = _triage_matched_conflicts(
         result,

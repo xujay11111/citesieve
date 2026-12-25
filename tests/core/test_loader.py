@@ -211,3 +211,60 @@ def test_crossref_periodical_maps_title_to_journal(tmp_path: Path) -> None:
     assert art["journal"] == "Journal of Testing"
     assert art["year"] == "2024"
     assert art["_inherited_fields"]["journal"]["key"] == "per2024"
+
+
+def test_case_insensitive_crossref_and_xdata_resolution(tmp_path: Path) -> None:
+    bib = tmp_path / "case.bib"
+    bib.write_text(
+        "@proceedings{Proc2024, title={Example Conference}, year={2024}}\n"
+        "@xdata{TmplA, publisher={ACM}}\n"
+        "@inproceedings{paper2024, title={My Paper}, author={Alice Smith}, crossref={proc2024}, xdata={tmpla}}\n",
+        encoding="utf-8",
+    )
+    parsed = inspect_bib(bib, lang="en")
+    assert not parsed.diagnostics
+    child = next(e for e in parsed.entries if e["ID"] == "paper2024")
+    assert child["booktitle"] == "Example Conference"
+    assert child["year"] == "2024"
+    assert child["publisher"] == "ACM"
+    assert child["_inherited_fields"]["booktitle"]["key"] == "Proc2024"
+    assert child["_inherited_fields"]["publisher"]["key"] == "TmplA"
+
+
+def test_loader_encoding_fallback_cp1252_and_latin1_with_warning(tmp_path: Path) -> None:
+    # CP1252 with curly quotes (\x93/\x94) and u-umlaut (\xfc)
+    cp1252_bib = tmp_path / "cp1252.bib"
+    cp1252_bib.write_bytes(
+        b'@article{muller2024, title={\x93Deep Learning\x94}, author={Hans M\xfcller}, year={2024}}\n'
+    )
+    parsed_cp = inspect_bib(cp1252_bib, lang="en")
+    assert len(parsed_cp.entries) == 1
+    assert "Müller" in parsed_cp.entries[0]["author"]
+    enc_diags = [d for d in parsed_cp.diagnostics if d["code"] == "ENCODING_FALLBACK"]
+    assert len(enc_diags) == 1
+    assert enc_diags[0]["severity"] == "warning"
+    assert enc_diags[0]["encoding"] == "cp1252"
+
+    # Raw Latin-1 byte (\x81 is undefined in CP1252) falls back to latin-1
+    latin1_bib = tmp_path / "latin1.bib"
+    latin1_bib.write_bytes(b"@article{lat2024, title={Note \x81 Entry}, year={2024}}\n")
+    parsed_lat = inspect_bib(latin1_bib, lang="zh")
+    assert len(parsed_lat.entries) == 1
+    lat_diags = [d for d in parsed_lat.diagnostics if d["code"] == "ENCODING_FALLBACK"]
+    assert len(lat_diags) == 1
+    assert lat_diags[0]["encoding"] == "latin-1"
+
+
+def test_loader_biblatex_date_slash_separators(tmp_path: Path) -> None:
+    bib = tmp_path / "dates.bib"
+    bib.write_text(
+        "@article{range1, title={Range One}, date={2024/2025}}\n"
+        "@article{range2, title={Range Two}, date={2023-05/2023-06}}\n"
+        "@article{slash3, title={Slash Date}, date={2022/07/15}}\n",
+        encoding="utf-8",
+    )
+    parsed = inspect_bib(bib, lang="en")
+    by_id = {e["ID"]: e for e in parsed.entries}
+    assert by_id["range1"]["year"] == "2024"
+    assert by_id["range2"]["year"] == "2023"
+    assert by_id["slash3"]["year"] == "2022"

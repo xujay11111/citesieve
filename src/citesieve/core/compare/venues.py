@@ -59,8 +59,8 @@ _VENUE_PHRASES: dict[str, str] = {
     "transactions on image processing": "tip",
     "special interest group on computer graphics and interactive techniques": "siggraph",
     "computer graphics and interactive techniques": "siggraph",
-    "acm transactions on graphics": "siggraph",
-    "transactions on graphics": "siggraph",
+    "acm transactions on graphics": "acm_tog",
+    "transactions on graphics": "acm_tog",
     "acm international conference on multimedia": "acmmm",
     # NLP / Speech
     "transactions of the association for computational linguistics": "tacl",
@@ -226,6 +226,8 @@ _VENUE_ACRONYMS: dict[str, str] = {
     "pami": "tpami",
     "ijcv": "ijcv",
     "siggraph": "siggraph",
+    "acm tog": "acm_tog",
+    "trans graph": "acm_tog",
     "acmmm": "acmmm",
     "acm mm": "acmmm",
     "naacl": "naacl",
@@ -324,16 +326,30 @@ _ABBREV_EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bj\b"), "journal"),
     (re.compile(r"\bannu\b"), "annual"),
     (re.compile(r"\bcomput\b"), "computational"),
+    (re.compile(r"\bphys\b"), "physical"),
+    (re.compile(r"\brev\b"), "review"),
 )
 
+_TRACK_QUALIFIER_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bworkshops?\b", re.I), "workshop"),
+    (re.compile(r"\bfindings\b", re.I), "findings"),
+    (re.compile(r"\b(?:demos?|demonstrations?)\b", re.I), "demo"),
+    (re.compile(r"\btutorials?\b", re.I), "tutorial"),
+    (re.compile(r"\bcompanion\b", re.I), "companion"),
+    (re.compile(r"\bstudent\s+research\b", re.I), "student_research"),
+    (re.compile(r"\bindustry(?:\s+track)?\b", re.I), "industry"),
+)
+
+_NON_SERIES_PRECEDING = frozenset({"of", "in", "on", "for", "as", "at", "by", "to", "with", "from"})
+
 _WRAPPER_NOISE = re.compile(
-    r"\b(?:proceedings|proc|of|the|in|annual|international|conference|symposium|workshop|"
+    r"\b(?:proceedings|proc|of|the|in|annual|international|conference|symposium|"
     r"ieee|acm|cvf|usenix|rsj|\d+(?:st|nd|rd|th)|(?:19|20)\d{2})\b"
 )
 
 _ACADEMIC_VENUE_KEYWORD_RE = re.compile(
     r"\b(?:proceedings|proc\.?|conference|conf\.?|journal|transactions|trans\.?|symposium|"
-    r"workshop|letters|review|reviews|annals|bulletin|quarterly|magazine|advances|archive|"
+    r"workshop|findings|letters|review|reviews|annals|bulletin|quarterly|magazine|advances|archive|"
     r"archives|studies|monograph|series|communications|reports|science|medicine|biology|"
     r"physics|mathematics|computing|linguistics|vision|robotics|security|ieee|acm|usenix|"
     r"springer|elsevier|wiley|oxford|cambridge|mit\s+press|pmlr|lncs|ceur|arxiv|biorxiv|medrxiv)\b",
@@ -363,11 +379,44 @@ def _strip_year_and_ordinals(norm: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _track_qualifiers(norm: str) -> frozenset[str]:
+    """Return canonical track qualifier tags (workshop, findings, demo, tutorial, etc.)."""
+    if not norm:
+        return frozenset()
+    return frozenset(tag for pattern, tag in _TRACK_QUALIFIER_PATTERNS if pattern.search(norm))
+
+
+def _trailing_series_from_norm(norm: str) -> str | None:
+    tokens = norm.split()
+    if len(tokens) < 2:
+        return None
+    if tokens[-2:] in (["u", "s"], ["u", "k"]):
+        return None
+    last = tokens[-1]
+    if re.fullmatch(r"[a-z]|ii|iii|iv|v", last):
+        if last == "a" and tokens[-2] in _NON_SERIES_PRECEDING:
+            return None
+        return last
+    return None
+
+
+def _extract_trailing_series(raw: str, expanded_norm: str) -> str | None:
+    """Extract a trailing journal series letter (A-Z) or Roman numeral (I-V)."""
+    if isinstance(raw, str) and ":" in raw:
+        prefix = _expand_common_abbrevs(_strip_year_and_ordinals(normalize_venue(raw.split(":", 1)[0])))
+        series = _trailing_series_from_norm(prefix)
+        if series is not None:
+            return series
+    return _trailing_series_from_norm(expanded_norm)
+
+
 def _resolve_canonical_venue(venue: str) -> str | None:
     norm = normalize_venue(venue)
     if not norm:
         return None
     cleaned = _strip_year_and_ordinals(norm)
+    if _track_qualifiers(cleaned):
+        return None
     if cleaned in _EXACT_VENUES:
         return _EXACT_VENUES[cleaned]
     if re.fullmatch(r"micro\s+\d{1,3}", cleaned):
@@ -396,6 +445,8 @@ def canonical_venue_match(left: str, right: str) -> bool:
         return False
     if left_norm == right_norm:
         return True
+    if _track_qualifiers(left_norm) != _track_qualifiers(right_norm):
+        return False
 
     left_canon = _resolve_canonical_venue(left)
     right_canon = _resolve_canonical_venue(right)
@@ -406,6 +457,8 @@ def canonical_venue_match(left: str, right: str) -> bool:
     right_exp = _expand_common_abbrevs(_strip_year_and_ordinals(right_norm))
     if left_exp == right_exp and left_exp:
         return True
+    if _extract_trailing_series(left, left_exp) != _extract_trailing_series(right, right_exp):
+        return False
     if left_canon or right_canon:
         # One side is a known venue and the other did not resolve to any known alias;
         # require high similarity after removing boilerplate wrappers.
@@ -441,7 +494,8 @@ _CANONICAL_DISPLAY: dict[str, tuple[str, str]] = {
     "tpami": ("TPAMI", "IEEE Transactions on Pattern Analysis and Machine Intelligence"),
     "ijcv": ("IJCV", "International Journal of Computer Vision"),
     "tip": ("TIP", "IEEE Transactions on Image Processing"),
-    "siggraph": ("SIGGRAPH", "ACM Transactions on Graphics"),
+    "siggraph": ("SIGGRAPH", "ACM SIGGRAPH Conference on Computer Graphics and Interactive Techniques"),
+    "acm_tog": ("ACM TOG", "ACM Transactions on Graphics"),
     "acmmm": ("ACM MM", "ACM International Conference on Multimedia"),
     # NLP / Speech
     "acl": ("ACL", "Annual Meeting of the Association for Computational Linguistics"),
@@ -552,6 +606,8 @@ def canonical_venue_display(venue: str, *, style: str = "preserve") -> str:
         return ""
     resolved_style = (style or "preserve").strip().lower()
     if resolved_style == "preserve":
+        return venue
+    if _track_qualifiers(normalize_venue(venue)):
         return venue
     canon = _resolve_canonical_venue(venue)
     if canon is None or canon not in _CANONICAL_DISPLAY:

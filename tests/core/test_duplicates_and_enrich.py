@@ -560,3 +560,114 @@ def test_core_reexports_new_sprint_symbols() -> None:
     assert hasattr(core, "find_duplicate_entries")
     assert hasattr(core, "plan_enrichment_changes")
     assert hasattr(core, "canonical_venue_display")
+
+
+def test_enrich_disqualifies_ambiguous_mismatched_and_unverified_id_writes() -> None:
+    entries = [
+        {"ID": "ambig", "ENTRYTYPE": "inproceedings", "title": "Shared Title Paper on Verification", "author": "Alice Smith", "year": "2024"},
+        {"ID": "order_var", "ENTRYTYPE": "article", "title": "Order Variant Study on Graphs", "author": "Wei Li", "year": "2024"},
+        {"ID": "title_minor", "ENTRYTYPE": "article", "title": "Deep Learning for Visual Analysis", "author": "Alice Smith", "year": "2024"},
+        {"ID": "no_auth_title", "ENTRYTYPE": "article", "title": "Title Search With Missing Source Authors", "author": "Alice Smith", "year": "2024"},
+    ]
+    results = [
+        {
+            "key": "ambig",
+            "status": "WARNING",
+            "source": "crossref_title",
+            "hallucination_risk": {"level": "low", "label": "Low", "reasons": []},
+            "checks": {"title": {"state": "matched"}, "authors": {"state": "matched"}},
+            "issue_details": [{"code": "CANDIDATE_AMBIGUOUS", "severity": "warning"}],
+            "api_data": {"doi": "10.1000/ambig", "venue": "NeurIPS", "pages": "1--10"},
+        },
+        {
+            "key": "order_var",
+            "status": "WARNING",
+            "source": "crossref_title",
+            "hallucination_risk": {"level": "low", "label": "Low", "reasons": []},
+            "checks": {"title": {"state": "matched"}, "authors": {"state": "needs_review"}},
+            "issue_details": [{"code": "AUTHOR_ORDER_VARIANT", "severity": "warning"}],
+            "api_data": {"doi": "10.1000/order", "pages": "1--5"},
+        },
+        {
+            "key": "title_minor",
+            "status": "WARNING",
+            "source": "crossref_title",
+            "hallucination_risk": {"level": "low", "label": "Low", "reasons": []},
+            "checks": {"title": {"state": "matched"}, "authors": {"state": "matched"}},
+            "issue_details": [{"code": "TITLE_MINOR_DIFFERENCE", "severity": "warning"}],
+            "api_data": {"doi": "10.1000/minor", "pages": "1--5"},
+        },
+        {
+            "key": "no_auth_title",
+            "status": "WARNING",
+            "source": "crossref_title",
+            "hallucination_risk": {"level": "low", "label": "Low", "reasons": []},
+            "checks": {"title": {"state": "matched"}, "authors": {"state": "source_missing"}},
+            "issue_details": [{"code": "SOURCE_AUTHORS_MISSING", "severity": "warning"}],
+            "api_data": {"doi": "10.1000/unverified", "arxiv_id": "2401.12345", "pages": "1--5"},
+        },
+    ]
+    changes = plan_enrichment_changes(entries, results, lang="en")
+    keys = {c["key"] for c in changes}
+    assert "ambig" not in keys
+    assert "order_var" not in keys
+    assert "title_minor" not in keys
+    # For no_auth_title, doi and eprint MUST NOT be added without verified author or ID match
+    no_auth_fields = {c["field"] for c in changes if c["key"] == "no_auth_title"}
+    assert "doi" not in no_auth_fields
+    assert "eprint" not in no_auth_fields
+
+
+def test_duplicates_require_author_overlap_and_support_east_asian_swap() -> None:
+    entries = [
+        # Disjoint authors with same year & nearly identical title MUST NOT merge
+        {
+            "ID": "survey_a",
+            "ENTRYTYPE": "article",
+            "title": "A Comprehensive Survey on Large Language Models for Healthcare",
+            "author": "Alice Smith",
+            "year": "2024",
+        },
+        {
+            "ID": "survey_b",
+            "ENTRYTYPE": "article",
+            "title": "A Comprehensive Survey on Large Language Models in Healthcare",
+            "author": "Carlos Gomez",
+            "year": "2024",
+        },
+        # East Asian order swap + preprint/published year drift MUST merge
+        {
+            "ID": "ea_preprint",
+            "ENTRYTYPE": "misc",
+            "title": "Efficient Sparse Attention Mechanisms for Long Sequence Modeling",
+            "author": "Wei Li",
+            "year": "2023",
+        },
+        {
+            "ID": "ea_published",
+            "ENTRYTYPE": "inproceedings",
+            "title": "Efficient Sparse Attention Mechanisms for Long Sequence Modeling",
+            "author": "Li Wei",
+            "booktitle": "ICML",
+            "year": "2024",
+        },
+        # Missing authors falls back to year equality
+        {
+            "ID": "noauth_1",
+            "ENTRYTYPE": "misc",
+            "title": "Benchmarking Foundation Models on Structured Scientific Reasoning",
+            "year": "2025",
+        },
+        {
+            "ID": "noauth_2",
+            "ENTRYTYPE": "misc",
+            "title": "Benchmarking Foundation Models on Structured Scientific Reasoning",
+            "year": "2025",
+            "url": "https://example.org/bench",
+        },
+    ]
+    groups = find_duplicate_entries(entries, lang="en")
+    clusters = {frozenset(g["keys"]) for g in groups}
+    assert frozenset({"survey_a", "survey_b"}) not in clusters
+    assert frozenset({"ea_preprint", "ea_published"}) in clusters
+    assert frozenset({"noauth_1", "noauth_2"}) in clusters

@@ -54,6 +54,7 @@ NAME_CODES: frozenset[str] = frozenset(
         "AUTHOR_MISMATCH",
         "AUTHOR_GIVEN_NAME_VARIANT",
         "AUTHOR_ORDER_VARIANT",
+        "AUTHOR_SPELLING_VARIANT",
         "AUTHOR_GROUP_UNVERIFIED",
         "AUTHORS_INCOMPLETE",
         "AUTHOR_GIVEN_NAME_MISSING",
@@ -124,7 +125,7 @@ def _act(key: str, lang: str) -> str:
     return _ACTIONS.get(resolved, _ACTIONS["zh"]).get(key, key)
 
 
-def review_section(row: dict[str, Any]) -> str | None:
+def review_section(row: dict[str, Any], *, lang: str = "zh") -> str | None:
     """Classify a verification result into 'primary', 'partial', or None (excluded)."""
     codes = {
         str(item.get("code"))
@@ -141,7 +142,7 @@ def review_section(row: dict[str, Any]) -> str | None:
             return "primary"
         if outcome == "PARTIALLY_SUPPORTED":
             return "partial"
-        risk = row.get("hallucination_risk") or assess_risk(row)
+        risk = row.get("hallucination_risk") or assess_risk(row, lang=lang)
         return "primary" if risk.get("level") in {"high", "medium"} else None
 
     status = str(row.get("status") or "")
@@ -725,7 +726,7 @@ def build_review_plan(report: dict[str, Any], *, lang: str = "zh") -> dict[str, 
     references = report.get("references") or []
 
     for row in references:
-        section = review_section(row)
+        section = review_section(row, lang=resolved_lang)
         if section == "primary":
             primary.append(_make_plan_item(row, paper, section, resolved_lang))
         elif section == "partial":

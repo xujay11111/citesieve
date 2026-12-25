@@ -89,11 +89,8 @@ def test_formal_proceedings_names_map_to_main_conference(conference: str, procee
         {"venue": "ICML 2024 Poster", "openreview_venue": "ICML 2024 Poster"},
         {"entry_type": "misc"},
         {"title": "Dynamic pi-Calculus: Beyond Trees"},
-        {"title": "Dynamic π Calculus: Beyond Trees"},
-        {"title": "Dynamic π-Calculus: Beyond Trees!"},
         {"authors": ["Ana García"]},
         {"authors": ["François Martin", "Ana García"]},
-        {"authors": ["Ana García", "François M. Martin"]},
         {"authors": ["Ana García", "François Martin", "others"]},
         {"authors_complete": False},
         {"authors_incomplete": True},
@@ -160,3 +157,97 @@ def test_every_record_must_corroborate_and_exactly_one_crossref_is_allowed() -> 
     assert not corroborating_conference_records(items[:1])
     assert not corroborating_conference_records(items[1:])
     assert not corroborating_conference_records([])
+
+
+def test_generalized_corroboration_across_sources_venues_single_author_and_initials() -> None:
+    # 1. Crossref + OpenAlex (same DOI) + OpenReview + arXiv (±1y preprint drift)
+    base = records()
+    openalex = {
+        "source": "openalex",
+        "title": "Dynamic π-Calculus: Beyond Trees",
+        "authors": ["A. García", "François M. Martin"],
+        "year": "2024",
+        "venue": "Neural Information Processing Systems",
+        "doi": "10.1234/formal-conference.123",
+        "retracted": False,
+    }
+    arxiv = {
+        "source": "arxiv_title",
+        "entry_type": "misc",
+        "title": "Dynamic π-Calculus: Beyond Trees",
+        "authors": ["Ana García", "François Martin"],
+        "year": "2023",
+        "venue": "arXiv",
+        "arxiv_id": "2310.12345v2",
+        "retracted": False,
+    }
+    assert corroborating_conference_records([*base, openalex, arxiv])
+
+    # arXiv with 2-year drift MUST be rejected
+    arxiv_old = {**arxiv, "year": "2022"}
+    assert not corroborating_conference_records([*base, arxiv_old])
+
+    # arXiv-only pair (no formal published record) MUST be rejected
+    arxiv2 = {**arxiv, "arxiv_id": "2310.99999"}
+    assert not corroborating_conference_records([arxiv, arxiv2])
+
+    # 2. Expanded venues (ICLR, ICML, ACL, NAACL, EACL, AAAI, ECCV, KDD, COLM, SIGGRAPH)
+    for conf, venue_name in (
+        ("ICLR", "International Conference on Learning Representations"),
+        ("ICML", "International Conference on Machine Learning"),
+        ("ACL", "Annual Meeting of the Association for Computational Linguistics"),
+        ("NAACL", "North American Chapter of the Association for Computational Linguistics"),
+        ("EACL", "European Chapter of the Association for Computational Linguistics"),
+        ("AAAI", "AAAI Conference on Artificial Intelligence"),
+        ("ECCV", "European Conference on Computer Vision"),
+        ("KDD", "ACM SIGKDD International Conference on Knowledge Discovery and Data Mining"),
+        ("COLM", "Conference on Language Modeling"),
+        ("SIGGRAPH", "Proceedings of the SIGGRAPH Asia 2024 Conference Papers"),
+    ):
+        dblp_rec = {
+            "source": "dblp_title",
+            "entry_type": "inproceedings",
+            "title": "Single Author Representation Theory",
+            "authors": ["Ana García"],
+            "year": "2024",
+            "venue": venue_name,
+            "dblp_id": f"conf/{conf.lower()}/Garcia24",
+            "retracted": False,
+        }
+        arxiv_rec = {
+            "source": "arxiv_title",
+            "entry_type": "misc",
+            "title": "Single Author Representation Theory",
+            "authors": ["A. García"],
+            "year": "2024",
+            "venue": "arXiv",
+            "arxiv_id": "2401.00001",
+            "retracted": False,
+        }
+        assert corroborating_conference_records([dblp_rec, arxiv_rec]), conf
+
+    # 3. ACL Anthology + OpenAlex corroboration
+    acl_rec = {
+        "source": "acl_anthology_title",
+        "entry_type": "inproceedings",
+        "title": "Structured Decoding for Long-Context Models",
+        "authors": ["Jane Doe"],
+        "year": "2024",
+        "venue": "Annual Meeting of the Association for Computational Linguistics",
+        "url": "https://aclanthology.org/2024.acl-long.1",
+        "retracted": False,
+    }
+    oa_rec = {
+        "source": "openalex_title",
+        "title": "Structured Decoding for Long-Context Models",
+        "authors": ["J. Doe"],
+        "year": "2024",
+        "venue": "Annual Meeting of the Association for Computational Linguistics",
+        "doi": "10.18653/v1/2024.acl-long.1",
+        "retracted": False,
+    }
+    assert corroborating_conference_records([acl_rec, oa_rec])
+
+    # Workshop / Findings must still be rejected
+    acl_findings = {**acl_rec, "venue": "Findings of the Association for Computational Linguistics: ACL 2024"}
+    assert not corroborating_conference_records([acl_findings, oa_rec])

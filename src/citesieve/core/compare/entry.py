@@ -228,6 +228,27 @@ def _is_benign_preprint_drift(
     )
 
 
+_ACRONYM_WITH_DIGIT_RE = re.compile(
+    r"\([A-Za-z][A-Za-z0-9\-/]*\d+[A-Za-z0-9\-/]*\)|\b[A-Za-z]{2,}\d+\b"
+)
+
+
+def _dedup_acronym_repeated_numbers(title: str, numbers: list[str]) -> list[str]:
+    """Drop duplicate digits that only repeat an already-present number inside an acronym (e.g. '(icd9)')."""
+    if len(numbers) <= len(set(numbers)):
+        return list(numbers)
+    acronym_nums: list[str] = []
+    for match in _ACRONYM_WITH_DIGIT_RE.finditer(title):
+        acronym_nums.extend(extract_title_numbers(match.group(0)))
+    if not acronym_nums:
+        return list(numbers)
+    reduced = list(numbers)
+    for num in acronym_nums:
+        if reduced.count(num) > 1:
+            reduced.remove(num)
+    return reduced
+
+
 def _compare_title(
     entry: dict[str, Any],
     data: dict[str, Any],
@@ -294,11 +315,15 @@ def _compare_title(
         str(data.get("doi") or "")
     ).casefold()
     spacing_identity_allowed = not (doi or given_arxiv) or exact_doi or exact_arxiv
-    numeric_conflict = (
-        source != "webpage"
-        and bool(given_numbers and source_numbers)
-        and sorted(given_numbers) != sorted(source_numbers)
-    )
+    numeric_conflict = False
+    if source != "webpage" and given_numbers and source_numbers:
+        if sorted(given_numbers) != sorted(source_numbers):
+            if set(given_numbers) != set(source_numbers):
+                numeric_conflict = True
+            else:
+                reduced_given = _dedup_acronym_repeated_numbers(title, given_numbers)
+                reduced_source = _dedup_acronym_repeated_numbers(str(source_title), source_numbers)
+                numeric_conflict = sorted(reduced_given) != sorted(reduced_source)
 
     if (
         spacing_only

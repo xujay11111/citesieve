@@ -7,8 +7,23 @@ from typing import Any
 
 from citesieve.core.compare.identifiers import extract_arxiv_id, normalize_doi
 from citesieve.core.compare.venues import canonical_venue_display
-from citesieve.core.risk import assess_risk
+from citesieve.core.risk import IDENTIFIER_ROUTES, assess_risk
 from citesieve.i18n import normalize_lang
+
+_DISQUALIFYING_CODES = frozenset(
+    {
+        "RETRACTED",
+        "CANDIDATE_AMBIGUOUS",
+        "AUTHOR_MISMATCH",
+        "EDITOR_MISMATCH",
+        "AUTHOR_ORDER_VARIANT",
+        "TITLE_MINOR_DIFFERENCE",
+        "TITLE_MISMATCH",
+        "DOI_MISMATCH",
+        "ARXIV_MISMATCH",
+        "ARXIV_NOT_FOUND",
+    }
+)
 
 _CONFERENCE_ENTRY_TYPES = frozenset({"inproceedings", "conference", "incollection", "proceedings"})
 _NON_JOURNAL_ENTRY_TYPES = frozenset(
@@ -71,12 +86,16 @@ def _is_eligible(entry: dict[str, Any], result: dict[str, Any] | None, lang: str
         return False
     if bool(result.get("retracted")):
         return False
-    codes = {
-        str(item.get("code"))
-        for item in (result.get("issue_details") or [])
-        if isinstance(item, dict) and item.get("code")
-    }
-    if "RETRACTED" in codes:
+    issue_details = [
+        item for item in (result.get("issue_details") or []) if isinstance(item, dict)
+    ]
+    codes = {str(item.get("code")) for item in issue_details if item.get("code")}
+    if codes & _DISQUALIFYING_CODES:
+        return False
+    if any(
+        item.get("code") == "YEAR_DIFFERENCE" and not item.get("benign_preprint_year_drift")
+        for item in issue_details
+    ):
         return False
     risk = result.get("hallucination_risk") or assess_risk(result, lang=lang)
     if str(risk.get("level") or "") not in {"none", "low"}:
@@ -85,6 +104,31 @@ def _is_eligible(entry: dict[str, Any], result: dict[str, Any] | None, lang: str
         return False
     api_data = result.get("api_data")
     return isinstance(api_data, dict) and bool(api_data)
+
+
+def _has_verified_author_or_id_match(result: dict[str, Any]) -> bool:
+    """Require verified author/editor match or verified identifier match before adding doi/eprint."""
+    checks = result.get("checks") or {}
+    authors_state = str((checks.get("authors") or {}).get("state") or "")
+    editors_state = str((checks.get("editors") or {}).get("state") or "")
+    id_state = str((checks.get("identifier") or {}).get("state") or "")
+    if authors_state == "matched" or editors_state == "matched":
+        return True
+    if id_state == "matched" and authors_state != "mismatch":
+        return True
+    trace = result.get("source_trace") or []
+    via_id_trace = any(
+        isinstance(item, dict)
+        and item.get("source") in IDENTIFIER_ROUTES
+        and item.get("outcome") == "found"
+        for item in trace
+    )
+    via_id_source = not trace and str(result.get("source") or "") in IDENTIFIER_ROUTES
+    return (via_id_trace or via_id_source) and authors_state not in {
+        "mismatch",
+        "source_missing",
+        "needs_review",
+    }
 
 
 def _source_urls(api_data: dict[str, Any], api_doi: str) -> list[str]:
@@ -185,8 +229,10 @@ def _plan_entry_changes(
             )
         )
 
+    can_add_identifier = _has_verified_author_or_id_match(result)
+
     # 1. Missing DOI
-    if not str(entry.get("doi") or "").strip() and api_doi:
+    if can_add_identifier and not str(entry.get("doi") or "").strip() and api_doi:
         add_missing("doi", api_doi)
 
     # 2. Missing arXiv eprint (+ archiveprefix), normalized without version suffix
@@ -195,11 +241,11 @@ def _plan_entry_changes(
     existing_archive_prefix = str(
         entry.get("archiveprefix") or entry.get("archivePrefix") or ""
     ).strip()
-    if not existing_eprint and api_arxiv:
+    if can_add_identifier and not existing_eprint and api_arxiv:
         add_missing("eprint", api_arxiv)
         if not existing_archive_prefix:
             add_missing("archiveprefix", "arXiv")
-    elif existing_eprint and not existing_archive_prefix and api_arxiv:
+    elif can_add_identifier and existing_eprint and not existing_archive_prefix and api_arxiv:
         if _clean_arxiv_eprint(extract_arxiv_id(existing_eprint)) == api_arxiv:
             add_missing("archiveprefix", "arXiv")
 
