@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -187,3 +188,75 @@ def test_model_roundtrips() -> None:
         source_urls=["https://doi.org/10.48550/arXiv.1706.03762"],
     )
     assert PatchHunk.from_dict(hunk.to_dict()) == hunk
+
+
+def _module_imports(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    return imported
+
+
+def test_layer0_text_purity_and_boundaries() -> None:
+    src_root = REPO_ROOT / "src" / "citesieve"
+
+    # Layer-0 text.py must import ONLY Python stdlib modules (zero internal or 3rd-party deps).
+    text_imports = _module_imports(src_root / "text.py")
+    stdlib_names = sys.stdlib_module_names
+    for mod in text_imports:
+        top_level = mod.split(".", 1)[0]
+        assert top_level in stdlib_names, f"citesieve/text.py imports non-stdlib module: {mod}"
+        assert not mod.startswith("citesieve"), f"citesieve/text.py imports internal module: {mod}"
+
+    # core/ may import Layer-0 (citesieve.text, models, i18n) but never sources/project/workflow/web.
+    core_forbidden = ("citesieve.sources", "citesieve.project", "citesieve.workflow", "citesieve.web")
+    for path in (src_root / "core").rglob("*.py"):
+        for mod in _module_imports(path):
+            assert not mod.startswith(core_forbidden), f"{path} violates layer boundary: {mod}"
+
+    # sources/ may import Layer-0 (citesieve.text, models, i18n) but never core/project/workflow/web.
+    sources_forbidden = ("citesieve.core", "citesieve.project", "citesieve.workflow", "citesieve.web")
+    for path in (src_root / "sources").rglob("*.py"):
+        for mod in _module_imports(path):
+            assert not mod.startswith(sources_forbidden), f"{path} violates layer boundary: {mod}"
+
+    # Single-source-of-truth identity: sources._text and core modules re-export citesieve.text directly.
+    import citesieve.core.compare.identifiers as core_ids
+    import citesieve.core.compare.title as core_title
+    import citesieve.core.names as core_names
+    import citesieve.sources._text as sources_text
+    import citesieve.text as layer0_text
+
+    shared_with_sources = (
+        "clean_text",
+        "expand_latex_commands",
+        "strip_html_tags",
+        "normalize_title",
+        "normalize_doi",
+        "extract_arxiv_id",
+        "split_authors",
+        "first_author_surname",
+        "github_repository",
+    )
+    for fn_name in shared_with_sources:
+        assert getattr(sources_text, fn_name) is getattr(layer0_text, fn_name), (
+            f"sources._text.{fn_name} must be identical to citesieve.text.{fn_name}"
+        )
+
+    assert core_names.expand_latex_commands is layer0_text.expand_latex_commands
+    assert core_names.split_authors is layer0_text.split_authors
+    assert core_title.normalize_title is layer0_text.normalize_title
+    assert core_title.strip_thousands_commas is layer0_text.strip_thousands_commas
+    assert core_ids.normalize_doi is layer0_text.normalize_doi
+    assert core_ids.extract_arxiv_id is layer0_text.extract_arxiv_id
+    assert core_ids.github_repository is layer0_text.github_repository
+
+    # Secret scrubbing helpers remain intact in sources._text.
+    assert callable(sources_text.strip_api_key_from_url)
+    assert callable(sources_text.sanitize_secrets)
+

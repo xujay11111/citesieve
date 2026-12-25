@@ -95,10 +95,121 @@ class SourceTraceDict(TypedDict, total=False):
     cached: bool
 
 
-class RiskDict(TypedDict):
+class RiskDict(TypedDict, total=False):
     level: str
+    code: str
     label: str
+    summary: str
     reasons: list[str]
+    reason_codes: list[str]
+    recommendation: str
+
+
+class BibEntryDict(TypedDict, total=False):
+    ID: str
+    ENTRYTYPE: str
+    title: str
+    author: str
+    editor: str
+    year: str
+    doi: str
+    url: str
+    journal: str
+    booktitle: str
+    publisher: str
+    volume: str
+    number: str
+    pages: str
+    eprint: str
+    archiveprefix: str
+    archivePrefix: str
+    arxiv_id: str
+    isbn: str
+    issn: str
+    pmid: str
+    pmcid: str
+    note: str
+    howpublished: str
+    raw_reference: str
+    _extraction_review: bool
+
+
+class CheckResultDict(TypedDict, total=False):
+    state: str
+    input_value: Any
+    source_value: Any
+
+
+class SourceRecordDict(TypedDict, total=False):
+    source: str
+    title: str
+    authors: list[str]
+    editors: list[str]
+    year: str
+    doi: str
+    arxiv_id: str
+    venue: str
+    url: str
+    entry_type: str
+    volume: str
+    number: str
+    pages: str
+    publisher: str
+    software_version: str
+    metadata_route: str
+    publication_dates: dict[str, str]
+    linked_registry_doi: str
+    retracted: bool
+    retraction_notice: str
+    raw_id: str
+    crossref_type: str
+    author_names: list[dict[str, str]]
+    citation_role: str
+    abstract: str
+
+
+class VerificationResultDict(TypedDict, total=False):
+    key: str
+    status: str
+    bib_title: str
+    bib_authors: str
+    bib_year: str
+    bib_doi: str
+    source: str | None
+    match_score: int
+    api_data: SourceRecordDict | dict[str, Any] | None
+    checks: dict[str, CheckResultDict | dict[str, Any]]
+    issues: list[str]
+    issue_details: list[IssueDetailDict]
+    source_trace: list[SourceTraceDict]
+    candidates: list[dict[str, Any]]
+    original_fields: BibEntryDict | dict[str, Any]
+    hallucination_risk: RiskDict | None
+    follow_up: dict[str, Any] | None
+    follow_up_constraints: dict[str, Any] | None
+    evidence_id: str
+    arxiv_comparison: dict[str, Any] | None
+    arxiv_version_evidence: list[dict[str, Any]]
+    corroborating_records: list[SourceRecordDict]
+    retracted: bool
+    acknowledged: bool
+    manual_only: bool
+    raw_reference: str
+    locator_lookup: dict[str, Any]
+
+
+class ReportDict(TypedDict, total=False):
+    schema_version: int
+    lang: str
+    run: dict[str, Any]
+    coverage: dict[str, Any]
+    summary: dict[str, Any]
+    diagnostics: list[DiagnosticDict]
+    source_failures: list[dict[str, Any]]
+    duplicates: list[dict[str, Any]]
+    references: list[VerificationResultDict]
+    follow_up: dict[str, Any]
+    claim_checks: dict[str, Any]
 
 
 @dataclass
@@ -418,8 +529,10 @@ class PatchHunk:
 
 
 __all__ = [
+    "BibEntryDict",
     "CHECK_STATES",
     "CheckResult",
+    "CheckResultDict",
     "CheckState",
     "DiagnosticDict",
     "ENTRY_STATUSES",
@@ -430,11 +543,14 @@ __all__ = [
     "PatchHunk",
     "RISK_LEVELS",
     "RISK_ORDER",
+    "ReportDict",
     "RiskDict",
     "RiskLevel",
     "SCHEMA_VERSION",
     "STATUS_ORDER",
     "SourceRecord",
+    "SourceRecordDict",
     "SourceTraceDict",
     "VerificationResult",
+    "VerificationResultDict",
 ]

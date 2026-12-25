@@ -354,6 +354,21 @@ def _collect_title_outcomes(trace: list[dict[str, Any]]) -> dict[str, str]:
     return outcomes
 
 
+def _make_risk(
+    level: str,
+    reasons: list[str],
+    reason_codes: list[str],
+    lang: str,
+) -> dict[str, Any]:
+    dedup_codes = list(dict.fromkeys(code for code in reason_codes if code))
+    return {
+        "level": level,
+        "label": risk_label(level, lang),
+        "reasons": reasons,
+        "reason_codes": dedup_codes,
+    }
+
+
 def _identifier_and_retraction_reasons(
     *,
     codes: set[str],
@@ -364,23 +379,23 @@ def _identifier_and_retraction_reasons(
     is_retracted: bool,
     exempt_glued_title_mismatch: bool,
     lang: str,
-) -> tuple[list[str], list[str]]:
-    high: list[str] = []
-    medium: list[str] = []
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    high: list[tuple[str, str]] = []
+    medium: list[tuple[str, str]] = []
     if is_retracted:
-        high.append(_msg("RETRACTED", lang))
+        high.append(("RETRACTED", _msg("RETRACTED", lang)))
     if "ARXIV_NOT_FOUND" in codes:
-        high.append(_msg("ARXIV_NOT_FOUND", lang))
+        high.append(("ARXIV_NOT_FOUND", _msg("ARXIV_NOT_FOUND", lang)))
     if "ARXIV_MISMATCH" in codes:
-        high.append(_msg("ARXIV_MISMATCH", lang))
+        high.append(("ARXIV_MISMATCH", _msg("ARXIV_MISMATCH", lang)))
     if doi and registry.get("crossref") == "no_match" and registry.get("datacite") == "no_match":
-        high.append(_msg("DOI_ABSENT", lang))
+        high.append(("DOI_ABSENT", _msg("DOI_ABSENT", lang)))
     if via_identifier and "TITLE_MISMATCH" in codes and not exempt_glued_title_mismatch:
-        high.append(_msg("ID_TITLE_MISMATCH", lang))
+        high.append(("ID_TITLE_MISMATCH", _msg("ID_TITLE_MISMATCH", lang)))
     if "TITLE_MISMATCH" in secondary_codes:
-        high.append(_msg("ARXIV_TITLE_MISMATCH", lang))
+        high.append(("ARXIV_TITLE_MISMATCH", _msg("ARXIV_TITLE_MISMATCH", lang)))
     if "DOI_MISMATCH" in secondary_codes:
-        medium.append(_msg("ARXIV_DOI_MISMATCH", lang))
+        medium.append(("ARXIV_DOI_MISMATCH", _msg("ARXIV_DOI_MISMATCH", lang)))
     return high, medium
 
 
@@ -489,22 +504,23 @@ def _triage_unmatched(
     failed: list[str],
     has_high: bool,
     lang: str,
-) -> tuple[dict[str, Any] | None, list[str], list[str]]:
+) -> tuple[dict[str, Any] | None, list[tuple[str, str]], list[tuple[str, str]]]:
     """Triage NOT_FOUND/UNVERIFIED entries without api_data."""
     if status not in {"NOT_FOUND", "UNVERIFIED"} or result.get("api_data"):
         return None, [], []
 
-    high: list[str] = []
-    medium: list[str] = []
+    high: list[tuple[str, str]] = []
+    medium: list[tuple[str, str]] = []
 
     if not has_high:
         if is_pdf_glued_title(raw_title) or "PDF_GLUED_EXTRACTION" in codes:
             return (
-                {
-                    "level": "unknown",
-                    "label": risk_label("unknown", lang),
-                    "reasons": [_msg("PDF_GLUED_UNKNOWN", lang)],
-                },
+                _make_risk(
+                    "unknown",
+                    [_msg("PDF_GLUED_UNKNOWN", lang)],
+                    ["PDF_GLUED_UNKNOWN"],
+                    lang,
+                ),
                 [],
                 [],
             )
@@ -525,14 +541,20 @@ def _triage_unmatched(
                 return (
                     None,
                     [],
-                    [_msg("BOOK_CHECKED_NOT_FOUND", lang, count=len(no_match_sources))],
+                    [
+                        (
+                            "BOOK_CHECKED_NOT_FOUND",
+                            _msg("BOOK_CHECKED_NOT_FOUND", lang, count=len(no_match_sources)),
+                        )
+                    ],
                 )
             return (
-                {
-                    "level": "unknown",
-                    "label": risk_label("unknown", lang),
-                    "reasons": [_msg("BOOK_UNVERIFIED_UNKNOWN", lang)],
-                },
+                _make_risk(
+                    "unknown",
+                    [_msg("BOOK_UNVERIFIED_UNKNOWN", lang)],
+                    ["BOOK_UNVERIFIED_UNKNOWN"],
+                    lang,
+                ),
                 [],
                 [],
             )
@@ -541,21 +563,25 @@ def _triage_unmatched(
             explicitly_missing, is_github = _resource_url_explicitly_missing(result, fields)
             if explicitly_missing:
                 msg_key = "GITHUB_URL_NOT_FOUND" if is_github else "URL_NOT_FOUND"
-                return None, [], [_msg(msg_key, lang)]
+                return None, [], [(msg_key, _msg(msg_key, lang))]
             sep = "、" if lang == "zh" else "; "
             return (
-                {
-                    "level": "unknown",
-                    "label": risk_label("unknown", lang),
-                    "reasons": [_msg("NON_PAPER_UNKNOWN", lang, signals=sep.join(signals))],
-                },
+                _make_risk(
+                    "unknown",
+                    [_msg("NON_PAPER_UNKNOWN", lang, signals=sep.join(signals))],
+                    ["NON_PAPER_UNKNOWN"],
+                    lang,
+                ),
                 [],
                 [],
             )
 
     if near_titles and distinctive:
         medium.append(
-            _msg("NEAR_TITLE_NO_OVERLAP", lang, title=near_titles[0].get("title", ""))
+            (
+                "NEAR_TITLE_NO_OVERLAP",
+                _msg("NEAR_TITLE_NO_OVERLAP", lang, title=near_titles[0].get("title", "")),
+            )
         )
     elif len(no_match_sources) >= NOT_FOUND_QUORUM:
         primary_completed_no_match = any(
@@ -569,11 +595,12 @@ def _triage_unmatched(
         if status == "UNVERIFIED" and not primary_completed_no_match:
             if not has_high:
                 return (
-                    {
-                        "level": "unknown",
-                        "label": risk_label("unknown", lang),
-                        "reasons": [_msg("PRIMARY_REGISTRY_UNAVAILABLE", lang)],
-                    },
+                    _make_risk(
+                        "unknown",
+                        [_msg("PRIMARY_REGISTRY_UNAVAILABLE", lang)],
+                        ["PRIMARY_REGISTRY_UNAVAILABLE"],
+                        lang,
+                    ),
                     [],
                     [],
                 )
@@ -581,9 +608,9 @@ def _triage_unmatched(
             reason = _msg("MULTI_SOURCE_NOT_FOUND", lang, count=len(no_match_sources))
             if failed:
                 reason += _msg("MULTI_SOURCE_NOT_FOUND_FAILED", lang, failed=len(failed))
-            high.append(reason)
+            high.append(("MULTI_SOURCE_NOT_FOUND", reason))
     elif status == "NOT_FOUND" and not title_outcomes:
-        high.append(_msg("GENERIC_NOT_FOUND", lang))
+        high.append(("GENERIC_NOT_FOUND", _msg("GENERIC_NOT_FOUND", lang)))
     return None, high, medium
 
 
@@ -790,8 +817,8 @@ def _triage_author_mismatch(
     via_identifier: bool,
     title_words: int,
     lang: str,
-    medium: list[str],
-    low: list[str],
+    medium: list[tuple[str, str]],
+    low: list[tuple[str, str]],
 ) -> None:
     """Evaluate AUTHOR_MISMATCH and EDITOR_MISMATCH when title is matched or needs_review."""
     mismatches = [
@@ -812,7 +839,7 @@ def _triage_author_mismatch(
             mismatch.get("code") == "AUTHOR_MISMATCH"
             and _is_zenodo_single_uploader_match(comparison, mismatch, wrong, declared)
         ):
-            low.append(_msg("ZENODO_SINGLE_UPLOADER_LOW", lang))
+            low.append(("ZENODO_SINGLE_UPLOADER_LOW", _msg("ZENODO_SINGLE_UPLOADER_LOW", lang)))
             continue
         has_valid_counts = (
             isinstance(wrong, int)
@@ -829,36 +856,47 @@ def _triage_author_mismatch(
                 and not _alternative_candidate_shares_author(comparison, mismatch)
             ):
                 medium.append(
-                    _msg(
+                    (
                         "AUTHOR_MAJORITY_MISMATCH",
-                        lang,
-                        prefix=prefix,
-                        wrong=wrong,
-                        declared=declared,
+                        _msg(
+                            "AUTHOR_MAJORITY_MISMATCH",
+                            lang,
+                            prefix=prefix,
+                            wrong=wrong,
+                            declared=declared,
+                        ),
                     )
                 )
             else:
-                low.append(_msg("GENERIC_SHORT_TITLE", lang, words=title_words))
+                low.append(
+                    ("GENERIC_SHORT_TITLE", _msg("GENERIC_SHORT_TITLE", lang, words=title_words))
+                )
         elif has_valid_counts:
             ratio = wrong / declared
             if ratio >= 0.5:
                 medium.append(
-                    _msg(
+                    (
                         "AUTHOR_MAJORITY_MISMATCH",
-                        lang,
-                        prefix=prefix,
-                        wrong=wrong,
-                        declared=declared,
+                        _msg(
+                            "AUTHOR_MAJORITY_MISMATCH",
+                            lang,
+                            prefix=prefix,
+                            wrong=wrong,
+                            declared=declared,
+                        ),
                     )
                 )
             elif declared >= 2 and ratio >= 0.30:
                 medium.append(
-                    _msg(
+                    (
                         "AUTHOR_SIGNIFICANT_MISMATCH",
-                        lang,
-                        prefix=prefix,
-                        wrong=wrong,
-                        declared=declared,
+                        _msg(
+                            "AUTHOR_SIGNIFICANT_MISMATCH",
+                            lang,
+                            prefix=prefix,
+                            wrong=wrong,
+                            declared=declared,
+                        ),
                     )
                 )
             elif (
@@ -867,59 +905,80 @@ def _triage_author_mismatch(
                 and _has_unmatched_nonfuzzy_surname(comparison, mismatch)
             ):
                 medium.append(
-                    _msg(
+                    (
                         "AUTHOR_SIGNIFICANT_MISMATCH",
-                        lang,
-                        prefix=prefix,
-                        wrong=wrong,
-                        declared=declared,
+                        _msg(
+                            "AUTHOR_SIGNIFICANT_MISMATCH",
+                            lang,
+                            prefix=prefix,
+                            wrong=wrong,
+                            declared=declared,
+                        ),
                     )
                 )
             else:
                 low.append(
-                    _msg(
+                    (
                         "AUTHOR_PARTIAL_MISMATCH",
-                        lang,
-                        prefix=prefix,
-                        wrong=wrong,
-                        declared=declared,
+                        _msg(
+                            "AUTHOR_PARTIAL_MISMATCH",
+                            lang,
+                            prefix=prefix,
+                            wrong=wrong,
+                            declared=declared,
+                        ),
                     )
                 )
         else:
-            medium.append(_msg("AUTHOR_CONFLICT_NEUTRAL", lang, prefix=prefix))
+            medium.append(
+                ("AUTHOR_CONFLICT_NEUTRAL", _msg("AUTHOR_CONFLICT_NEUTRAL", lang, prefix=prefix))
+            )
 
 
 def _finalize_risk(
     *,
     status: str,
-    high: list[str],
-    medium: list[str],
-    low: list[str],
+    high: list[tuple[str, str]],
+    medium: list[tuple[str, str]],
+    low: list[tuple[str, str]],
     pending_constraints: set[str],
     searched_count: int,
     failed_count: int,
     lang: str,
+    extra_low_codes: list[str] | None = None,
 ) -> dict[str, Any]:
     if high:
-        level, reasons = "high", high + medium
+        combined = high + medium
+        level = "high"
+        reasons = [msg for _, msg in combined]
+        reason_codes = [code for code, _ in combined]
     elif medium:
-        level, reasons = "medium", medium
+        level = "medium"
+        reasons = [msg for _, msg in medium]
+        reason_codes = [code for code, _ in medium]
     elif low:
-        level, reasons = "low", low
+        level = "low"
+        reasons = [msg for _, msg in low]
+        reason_codes = [code for code, _ in low]
+        if extra_low_codes:
+            reason_codes.extend(extra_low_codes)
     elif status == "OK" and not pending_constraints:
-        level, reasons = "none", []
+        level = "none"
+        reasons = []
+        reason_codes = []
     else:
         level = "unknown"
         if pending_constraints:
             sep = "、" if lang == "zh" else ", "
-            reasons = [
-                _msg("PENDING_CONSTRAINTS", lang, codes=sep.join(sorted(pending_constraints)))
-            ]
+            sorted_pending = sorted(pending_constraints)
+            reasons = [_msg("PENDING_CONSTRAINTS", lang, codes=sep.join(sorted_pending))]
+            reason_codes = ["PENDING_CONSTRAINTS", *sorted_pending]
         else:
             reasons = [
                 _msg("INCOMPLETE_SEARCH", lang, searched=searched_count, failed=failed_count)
             ]
-    return {"level": level, "label": risk_label(level, lang), "reasons": reasons}
+            reason_codes = ["INCOMPLETE_SEARCH"]
+    return _make_risk(level, reasons, reason_codes, lang)
 
 
 def _is_preprint_arxiv_doi_mismatch(
@@ -955,17 +1014,17 @@ def _triage_matched_conflicts(
     extraction_glued_suffix: bool,
     is_hf_doi_resource: bool,
     lang: str,
-    high: list[str],
-    medium: list[str],
-) -> list[str]:
+    high: list[tuple[str, str]],
+    medium: list[tuple[str, str]],
+) -> list[tuple[str, str]]:
     """Triage matched-record title/author/DOI/GitHub/PDF-suffix differences."""
-    low: list[str] = []
+    low: list[tuple[str, str]] = []
     if is_github_citation and (
         {"TITLE_MISMATCH", "AUTHOR_MISMATCH", "SOFTWARE_CITATION_TARGET_CHOICE"} & codes
     ):
-        low.append(_msg("GITHUB_CITATION_TARGET", lang))
+        low.append(("GITHUB_CITATION_TARGET", _msg("GITHUB_CITATION_TARGET", lang)))
     if "PDF_TITLE_SUFFIX_GLUED" in codes or (extraction_glued_suffix and "TITLE_MISMATCH" in codes):
-        low.append(_msg("PDF_SUFFIX_GLUED_LOW", lang))
+        low.append(("PDF_SUFFIX_GLUED_LOW", _msg("PDF_SUFFIX_GLUED_LOW", lang)))
 
     for comparison, prefix in ((result, ""), (secondary, _msg("ARXIV_PREFIX", lang))):
         if comparison and not (comparison is result and is_github_citation):
@@ -999,9 +1058,9 @@ def _triage_matched_conflicts(
         and (bool(str(fields.get("url") or "").strip()) or bool(resource_reasons(result, lang=lang)))
     )
     if is_reachable_standalone_webpage and "TITLE_MISMATCH" in codes and not is_github_repo_fallback:
-        low.append(_msg("NON_PAPER_WEBPAGE_TITLE", lang))
+        low.append(("NON_PAPER_WEBPAGE_TITLE", _msg("NON_PAPER_WEBPAGE_TITLE", lang)))
     if is_hf_doi_resource and "TITLE_MISMATCH" in codes:
-        low.append(_msg("HF_DOI_TITLE_LOW", lang))
+        low.append(("HF_DOI_TITLE_LOW", _msg("HF_DOI_TITLE_LOW", lang)))
     if (
         "TITLE_MISMATCH" in codes
         and not via_identifier
@@ -1012,12 +1071,12 @@ def _triage_matched_conflicts(
         and not is_hf_doi_resource
         and not extraction_glued_suffix
     ):
-        medium.append(_msg("TITLE_MISMATCH_MED", lang))
+        medium.append(("TITLE_MISMATCH_MED", _msg("TITLE_MISMATCH_MED", lang)))
     if "DOI_MISMATCH" in codes and not high:
         if _is_preprint_arxiv_doi_mismatch(result, api_data, codes):
-            low.append(_msg("PREPRINT_ARXIV_DOI_LOW", lang))
+            low.append(("PREPRINT_ARXIV_DOI_LOW", _msg("PREPRINT_ARXIV_DOI_LOW", lang)))
         else:
-            medium.append(_msg("DOI_MISMATCH_MED", lang))
+            medium.append(("DOI_CONFLICT", _msg("DOI_MISMATCH_MED", lang)))
     entry_kind = str(fields.get("ENTRYTYPE") or "").casefold()
     api_crossref_type = str(api_data.get("crossref_type") or "").casefold()
     api_entry_type = str(api_data.get("entry_type") or "").casefold()
@@ -1071,34 +1130,49 @@ def _triage_matched_conflicts(
             and not matched_anthology_reprint
         ):
             medium.append(
-                _msg(
+                (
                     "YEAR_EXTREME_MISMATCH",
-                    lang,
-                    given=given_y,
-                    actual=actual_y,
-                    diff=abs(given_y - actual_y),
+                    _msg(
+                        "YEAR_EXTREME_MISMATCH",
+                        lang,
+                        given=given_y,
+                        actual=actual_y,
+                        diff=abs(given_y - actual_y),
+                    ),
                 )
             )
     if status in {"WARNING", "ERROR"} and not high and not medium and not low:
         sep = "、" if lang == "zh" else ", "
         low.append(
-            _msg(
+            (
                 "BIB_SLIP",
-                lang,
-                codes=sep.join(sorted(code for code in codes if code)[:4]),
+                _msg(
+                    "BIB_SLIP",
+                    lang,
+                    codes=sep.join(sorted(code for code in codes if code)[:4]),
+                ),
             )
         )
     return low
 
 
 def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
-    """Return {'level': RiskLevel, 'label': str, 'reasons': list[str]} for one result."""
+    """Return {'level': RiskLevel, 'label': str, 'reasons': list[str], 'reason_codes': list[str]}."""
     resolved_lang = normalize_lang(lang)
     status = str(result.get("status") or "")
     codes = _issue_codes(result)
     if (result.get("locator_lookup") or result.get("manual_only")) and status == "UNVERIFIED" and "RETRACTED" not in codes:
-        return {"level": "unknown", "label": risk_label("unknown", resolved_lang),
-                "reasons": result["issues"][:1]}
+        reason_code = (
+            "LOCATOR_LOOKUP_UNVERIFIED"
+            if result.get("locator_lookup")
+            else "MANUAL_VERIFICATION_REQUIRED"
+        )
+        return _make_risk(
+            "unknown",
+            list(result.get("issues") or [])[:1],
+            [reason_code],
+            resolved_lang,
+        )
     fields = _entry_fields(result)
     trace = result.get("source_trace") or []
 
@@ -1171,11 +1245,12 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         and not pending_constraints
         and not is_retracted
     ):
-        return {
-            "level": "none",
-            "label": risk_label("none", resolved_lang),
-            "reasons": [_msg("FOLLOWUP_SUPPORTED", resolved_lang)],
-        }
+        return _make_risk(
+            "none",
+            [_msg("FOLLOWUP_SUPPORTED", resolved_lang)],
+            ["FOLLOWUP_SUPPORTED"],
+            resolved_lang,
+        )
 
     early_unknown, unmatched_high, unmatched_medium = _triage_unmatched(
         result,
@@ -1202,11 +1277,12 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
             result, api_data, fields, codes, via_identifier=via_identifier
         )
     ):
-        return {
-            "level": "unknown",
-            "label": risk_label("unknown", resolved_lang),
-            "reasons": [_msg("BOOK_UNVERIFIED_UNKNOWN", resolved_lang)],
-        }
+        return _make_risk(
+            "unknown",
+            [_msg("BOOK_UNVERIFIED_UNKNOWN", resolved_lang)],
+            ["BOOK_UNVERIFIED_UNKNOWN"],
+            resolved_lang,
+        )
 
     low = _triage_matched_conflicts(
         result,
@@ -1225,6 +1301,7 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         medium=medium,
     )
 
+    extra_low_codes = ["CANDIDATE_AMBIGUOUS"] if "CANDIDATE_AMBIGUOUS" in codes else []
     return _finalize_risk(
         status=status,
         high=high,
@@ -1234,6 +1311,7 @@ def assess_risk(result: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         searched_count=len(searched),
         failed_count=len(failed),
         lang=resolved_lang,
+        extra_low_codes=extra_low_codes,
     )
 
 

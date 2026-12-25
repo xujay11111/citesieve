@@ -11,12 +11,13 @@ from bibtexparser.customization import convert_to_unicode, splitname
 from bibtexparser.latexenc import latex_to_unicode
 
 from citesieve.i18n import normalize_lang, t
-
-# Multi-letter formatting commands wrap visible words; bibtexparser would turn
-# "\\emph{Deep}" into "\\emphDeep", which normalization would then drop.
-# Single-character accent commands ("\\'{e}") are left to latexenc.
-_FORMATTING_COMMAND = re.compile(r"\\(?:[a-zA-Z]{2,})\*?\s*\{([^{}]*)\}")
-_TEX_LOGOS = re.compile(r"\\(LaTeX|TeX|BibTeX)\b(?:\{\})?")
+from citesieve.text import (
+    expand_latex_commands,
+    split_authors,
+)
+from citesieve.text import (
+    is_outer_braced as _is_outer_braced,
+)
 
 _NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
 
@@ -72,12 +73,6 @@ _KANJI_KANA_SPLIT_RE = re.compile(
 _KOREAN_COMPOUND_SURNAMES: frozenset[str] = frozenset(
     {"남궁", "황보", "제갈", "사공", "선우", "독고", "동방"}
 )
-_INITIAL_SURNAME_RE = re.compile(
-    r"^(?:[A-Z]\.(?:\s*-\s*[A-Z]\.)*\s*)+"
-    r"(?:(?:al|ben|bin|da|das|de|del|della|den|der|des|di|do|dos|du|el|ibn|la|las|le|los|st\.?|te|ten|ter|van|von)\s+)*"
-    r"[A-ZÀ-ÖØ-Þ][^\W\d_]+(?:[-'’\s][^\W\d_]{2,})*$",
-    re.UNICODE,
-)
 _CJK_COLLECTIVE_RE = re.compile(
     r"(?:实验室|研究所|大学|学院|团队|课题组|委员会|中心|公司|集团|协会|联盟|合作组|工作组)"
 )
@@ -114,7 +109,6 @@ _CJK_COMPOUND_SURNAMES: frozenset[str] = frozenset(
         "呼延",
     }
 )
-_AUTHOR_SPLIT_RE = re.compile(r"\s+and\s+|[、；;，]", re.I)
 
 _UMLAUT_MAP = str.maketrans(
     {"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"}
@@ -184,18 +178,6 @@ class ParsedAuthor:
     is_collective: bool = False
 
 
-def expand_latex_commands(value: str) -> str:
-    """Replace '\\cmd{X}' with 'X' (including nested groups), keeping TeX logos."""
-    if not isinstance(value, str):
-        return ""
-    value = _TEX_LOGOS.sub(r"\1", value)
-    while True:
-        expanded = _FORMATTING_COMMAND.sub(r"\1", value)
-        if expanded == value:
-            return value
-        value = expanded
-
-
 def normalize_name(value: str) -> str:
     """Fold case, ß->ss, strip diacritics and punctuation, collapse whitespace."""
     if not isinstance(value, str):
@@ -203,84 +185,6 @@ def normalize_name(value: str) -> str:
     folded = unicodedata.normalize("NFKD", value.casefold().replace("ß", "ss"))
     stripped = "".join(ch for ch in folded if not unicodedata.combining(ch))
     return " ".join(re.sub(r"[^\w\s]", " ", stripped).split())
-
-
-def _split_top_level(value: str, pattern: re.Pattern[str]) -> list[str]:
-    parts: list[str] = []
-    depth = 0
-    start = 0
-    scanned = 0
-    for match in pattern.finditer(value):
-        for ch in value[scanned : match.start()]:
-            depth += (ch == "{") - (ch == "}")
-        if depth == 0:
-            segment = value[start : match.start()].strip()
-            if segment:
-                parts.append(segment)
-            start = match.end()
-        scanned = match.end()
-    tail = value[start:].strip()
-    if tail:
-        parts.append(tail)
-    return parts
-
-
-def _is_pure_cjk_personal(text: str) -> bool:
-    compact = re.sub(r"\s+", "", text)
-    return bool(compact) and len(compact) >= 2 and bool(_PURE_CJK_NAME_RE.fullmatch(compact))
-
-
-def _is_initial_surname_item(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped or normalize_name(stripped) in _NAME_SUFFIXES:
-        return False
-    return bool(_INITIAL_SURNAME_RE.fullmatch(stripped))
-
-
-def split_authors(value: str) -> list[str]:
-    """Split author list on top-level 'and', ';', and CJK delimiters ('、'/'，'/'；').
-
-    Preserves brace-protected institution groups and Western 'Last, First' comma syntax,
-    while splitting unambiguous comma-separated pure CJK or 'Initial. Surname' lists.
-    """
-    if not isinstance(value, str) or not value.strip():
-        return []
-    raw_parts = _split_top_level(value, _AUTHOR_SPLIT_RE)
-    # Also support ASCII comma-separated pure CJK author lists (e.g. "周志华, 张三, 李四")
-    # and unambiguous "Initial. Surname" lists (e.g. "V. Avanesov, N. Buzun")
-    # without ever splitting Western "Last, First" or single-char "周, 志华".
-    expanded: list[str] = []
-    for part in raw_parts:
-        if "," in part and not _is_outer_braced(part):
-            comma_pieces = _split_top_level(part, re.compile(r","))
-            if len(comma_pieces) >= 2 and all(
-                _is_pure_cjk_personal(p) or p.strip() == "等" for p in comma_pieces
-            ):
-                expanded.extend(comma_pieces)
-                continue
-            if len(comma_pieces) >= 2:
-                trailing_etc = normalize_name(comma_pieces[-1]) in {"others", "et al"}
-                author_pieces = comma_pieces[:-1] if trailing_etc else comma_pieces
-                if author_pieces and all(_is_initial_surname_item(p) for p in author_pieces):
-                    expanded.extend(comma_pieces)
-                    continue
-        expanded.append(part)
-    return expanded
-
-
-def _is_outer_braced(text: str) -> bool:
-    """Return True only when one pair of outer braces encloses the entire string."""
-    if not (text.startswith("{") and text.endswith("}")):
-        return False
-    depth = 0
-    for idx, ch in enumerate(text):
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0 and idx < len(text) - 1:
-                return False
-    return depth == 0
 
 
 def unicode_entry(record: dict[str, Any]) -> dict[str, Any]:

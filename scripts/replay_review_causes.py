@@ -37,26 +37,34 @@ def issue_codes(result: dict[str, Any]) -> set[str]:
 def review_cause(result: dict[str, Any], codes: set[str]) -> str:
     """Assign one primary actionable cause to a low/unknown first-pass result.
 
-    Specialized resource and extraction warnings take precedence, followed by
-    identity ambiguity, missing metadata, and field discrepancies. The reason
-    prefixes are emitted by assess_risk in the runner's fixed English locale.
+    Prefers structured ``hallucination_risk["reason_codes"]`` / ``["code"]``
+    emitted by ``assess_risk`` (locale-independent), falling back to English
+    reason-prefix matching for older serialized snapshots without reason codes.
     """
     triage = result["hallucination_risk"]
-    reasons = triage["reasons"]
+    reasons = triage.get("reasons") or []
+    reason_codes: set[str] = {
+        str(code) for code in (triage.get("reason_codes") or []) if code
+    }
+    if triage.get("code"):
+        reason_codes.add(str(triage["code"]))
+
+    def has_code(*targets: str) -> bool:
+        return bool(reason_codes.intersection(targets))
 
     def has_reason(prefix: str) -> bool:
         return any(reason.startswith(prefix) for reason in reasons)
 
     if triage["level"] == "unknown":
-        if has_reason("Book/monograph entries"):
+        if has_code("BOOK_UNVERIFIED_UNKNOWN") or has_reason("Book/monograph entries"):
             return "check_book_catalog_or_isbn"
-        if has_reason("Likely non-paper"):
+        if has_code("NON_PAPER_UNKNOWN") or has_reason("Likely non-paper"):
             return "check_non_paper_resource_directly"
-        if has_reason("Title appears to contain glued-word"):
+        if has_code("PDF_GLUED_UNKNOWN") or has_reason("Title appears to contain glued-word"):
             return "check_pdf_extraction"
-        if has_reason("Core general registries"):
+        if has_code("PRIMARY_REGISTRY_UNAVAILABLE") or has_reason("Core general registries"):
             return "retry_core_registries"
-        if "CANDIDATE_AMBIGUOUS" in codes:
+        if has_code("CANDIDATE_AMBIGUOUS") or "CANDIDATE_AMBIGUOUS" in codes:
             return "disambiguate_candidates"
         if "SOURCE_UNAVAILABLE" in codes:
             return "retry_unavailable_sources"
@@ -66,19 +74,33 @@ def review_cause(result: dict[str, Any], codes: set[str]) -> str:
             return "complete_missing_metadata"
         return "other_inconclusive"
 
-    if has_reason("Non-paper webpage") or "WEBPAGE_TITLE_DECORATION" in codes:
+    if (
+        has_code("NON_PAPER_WEBPAGE_TITLE")
+        or has_reason("Non-paper webpage")
+        or "WEBPAGE_TITLE_DECORATION" in codes
+    ):
         return "check_webpage_title_and_content"
-    if has_reason("Record uses a Hugging Face") or has_reason("Zenodo artifact deposit"):
+    if (
+        has_code("HF_DOI_TITLE_LOW", "ZENODO_SINGLE_UPLOADER_LOW")
+        or has_reason("Record uses a Hugging Face")
+        or has_reason("Zenodo artifact deposit")
+    ):
         return "check_artifact_or_model_metadata"
-    if has_reason("Title appears to have a trailing") or "PDF_TITLE_SUFFIX_GLUED" in codes:
+    if (
+        has_code("PDF_SUFFIX_GLUED_LOW")
+        or has_reason("Title appears to have a trailing")
+        or "PDF_TITLE_SUFFIX_GLUED" in codes
+    ):
         return "check_pdf_extraction"
-    if has_reason("GitHub repository citation metadata"):
+    if has_code("GITHUB_CITATION_TARGET") or has_reason("GitHub repository citation metadata"):
         return "check_software_citation_target"
-    if "CANDIDATE_AMBIGUOUS" in codes:
+    if has_code("CANDIDATE_AMBIGUOUS") or "CANDIDATE_AMBIGUOUS" in codes:
         return "disambiguate_candidates"
-    if has_reason("Title and authors match, but the source matched") or codes & {
-        "ARXIV_VERSION_VARIANT", "DOI_MISMATCH",
-    }:
+    if (
+        has_code("PREPRINT_ARXIV_DOI_LOW")
+        or has_reason("Title and authors match, but the source matched")
+        or codes & {"ARXIV_VERSION_VARIANT", "DOI_MISMATCH"}
+    ):
         return "check_version_or_identifier"
     if any(code.startswith(("SOURCE_", "INPUT_")) for code in codes) or codes & {
         "ARXIV_METADATA_INCOMPLETE", "ARXIV_UNVERIFIED", "IDENTIFIER_UNVERIFIED",

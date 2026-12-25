@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import difflib
-import html
 import re
 import unicodedata
 
-from citesieve.core.names import expand_latex_commands
-
-_HTML_TAG_RE = re.compile(
-    r"</?(?:"
-    r"i|b|u|em|strong|sub|sup|inf|scp|small|span|italic|bold|underline|monospace|"
-    r"roman|sans-serif|sc|tt|code|kbd|var|math|p|br|a|title|subtitle|xref|"
-    r"[a-zA-Z]+:[a-zA-Z0-9_-]+"
-    r")(?:\s+(?:[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?\s*)*)?/?>",
-    re.I,
+from citesieve.text import (
+    expand_latex_commands,
+    normalize_title,
+    strip_thousands_commas,
+)
+from citesieve.text import (
+    strip_html_tags as _strip_html,
 )
 
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
@@ -131,8 +128,6 @@ _ANTONYM_GROUPS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (frozenset({"encrypt", "encrypting", "encrypted"}), frozenset({"decrypt", "decrypting", "decrypted"})),
 )
 
-# Strip thousands-separator commas inside numbers (e.g. "1,000" -> "1000", "1,000,000" -> "1000000").
-_THOUSANDS_COMMA = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _NUMBER_TOKEN = re.compile(r"\d+(?:\.\d+)*")
 
 # Normalize Roman numerals immediately following structural title markers (e.g. "Part I" <-> "Part 1").
@@ -222,20 +217,6 @@ _COMMON_PREPOSITIONS = frozenset(
 _ACRONYM_DIGIT_TOKEN_RE = re.compile(r"^([a-z]{2,})(\d+)$")
 
 
-def _strip_html(text: str) -> str:
-    """Strip inline HTML/JATS tags and decode HTML character entities."""
-    if not isinstance(text, str) or not text:
-        return ""
-    return html.unescape(_HTML_TAG_RE.sub("", text))
-
-
-def strip_thousands_commas(text: str) -> str:
-    """Remove thousands-separator commas inside numbers while preserving other commas."""
-    if not isinstance(text, str):
-        return ""
-    return _THOUSANDS_COMMA.sub("", text)
-
-
 def _normalize_structural_romans(text: str) -> str:
     """Replace structural Roman numerals (e.g. 'Part I', 'Phase III') with Arabic digits."""
     if not isinstance(text, str) or not text:
@@ -253,31 +234,6 @@ def extract_title_numbers(title: str) -> list[str]:
     cleaned = strip_thousands_commas(unicodedata.normalize("NFKC", _strip_html(title)))
     cleaned = _normalize_structural_romans(cleaned)
     return _NUMBER_TOKEN.findall(cleaned)
-
-
-def normalize_title(title: str) -> str:
-    """Normalize title text: strip HTML/JATS tags and unescape entities, NFKC,
-    join PDF line-wrap hyphens, expand LaTeX, strip thousands commas inside numbers,
-    drop punctuation, and lowercase.
-    """
-    if not isinstance(title, str) or not title:
-        return ""
-    text = unicodedata.normalize("NFKC", _strip_html(title))
-    # PDF line wraps can split a word before whitespace; keep original field intact.
-    text = re.sub(r"(?<=\w)-\s+(?=\w)", "", text)
-    text = expand_latex_commands(text)
-    while True:
-        unbraced = re.sub(r"\{([^{}]*)\}", r"\1", text)
-        if unbraced == text:
-            break
-        text = unbraced
-    text = re.sub(r"\\[a-zA-Z]+\s*", " ", text)
-    # Strip thousands commas BEFORE punctuation replacement so "1,000" matches "1000".
-    text = strip_thousands_commas(text)
-    text = re.sub(r"[^\w\s]|_", " ", text)
-    # Collapse PDF/punctuation-induced spaces between adjacent CJK ideographs.
-    text = _CJK_INTER_SPACE_RE.sub("", text)
-    return re.sub(r"\s+", " ", text).strip().lower()
 
 
 def title_spacing_variant(left: str, right: str) -> bool:
