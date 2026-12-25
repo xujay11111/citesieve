@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -27,6 +28,11 @@ _DISCLAIMER: dict[str, str] = {
     "en": "Based on public abstract only; does not constitute a full-text judgment.",
 }
 
+_MAX_LLM_ABSTRACT_CHARS: int = 6000
+_LLM_RETRY_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
+_LLM_MAX_RETRIES: int = 2
+_LLM_MAX_WORKERS: int = 4
+
 _STOPWORDS: frozenset[str] = frozenset(
     {
         "about", "above", "after", "again", "against", "also", "although", "among",
@@ -45,14 +51,97 @@ _STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
+_SHORT_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "in", "on", "at", "to", "of", "by", "as", "is", "it", "or", "an", "be", "we",
+        "he", "if", "no", "so", "up", "do", "go", "my", "us", "me", "the", "and", "for",
+        "are", "but", "not", "you", "all", "can", "had", "her", "was", "one", "our",
+        "out", "has", "his", "how", "its", "may", "new", "now", "old", "see", "two",
+        "way", "who", "did", "get", "let", "put", "say", "she", "too", "use", "fig",
+        "eq", "tab", "sec", "ref", "et", "al", "vs", "via", "per",
+    }
+)
+
+_LOWERCASE_DOMAIN_ACRONYMS: frozenset[str] = frozenset(
+    {
+        "llm", "cnn", "gan", "rag", "nlp", "vit", "auc", "f1", "rl", "dna", "rna",
+        "iou", "gpu", "cpu", "gnn", "rnn", "vae", "mlp", "svm", "knn", "pca", "svd",
+        "ner", "ocr", "qa", "kv", "fid", "mse", "mae", "snr", "fps", "dpo", "sft",
+        "moe", "fp8", "bf16",
+    }
+)
+
 _EN_WORD_RE = re.compile(r"[a-z][a-z0-9_-]{3,}")
+_SHORT_ACRONYM_RE = re.compile(r"\b(?:[A-Z][A-Z0-9]{1,2}|[a-z][A-Z][A-Za-z0-9]|[A-Z][a-z][A-Z])\b")
+_SHORT_LOWER_WORD_RE = re.compile(r"\b[a-z][a-z0-9]{1,2}\b")
 _CJK_CHUNK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _NUMERIC_CLAIM_RE = re.compile(r"\b\d+(?:\.\d+)?(?:%|\s*x\b|\s*×|\s*(?:ms|s|gb|mb|kb|m|b|k)\b)?", re.I)
+_STRUCTURAL_NUM_PREFIX_RE = re.compile(
+    r"(?:"
+    r"\b(?:table|tables|tab\.?|fig\.?|figs\.?|figure|figures|section|sections|sec\.?|secs\.?|"
+    r"eq\.?|eqs\.?|equation|equations|alg\.?|algorithm|algorithms|chapter|ch\.?|appendix|"
+    r"step|steps|phase|phases|part|parts|item|items|listing|listings|epoch|epochs)\s*(?:\(\s*)?"
+    r"|(?:表|图|节|式|公式|算法|第)\s*"
+    r")$",
+    re.I,
+)
 _YEAR_ONLY_RE = re.compile(r"^(?:19|20)\d{2}$")
 _ABSTRACT_SENT_RE = re.compile(r"(?<=[.!?。！？])\s+")
+_ELLIPSIS_SPLIT_RE = re.compile(r"(?:\[\s*(?:\.\.\.|…)\s*\]|\.{3,}|…)")
+_REASONING_MODEL_RE = re.compile(r"^(?:o1|o3|o4|gpt-5)(?:$|[-_.:/])", re.I)
 _VALID_LLM_VERDICTS: frozenset[str] = frozenset(
     {"SUPPORTED", "PARTIALLY_SUPPORTED", "NOT_IN_ABSTRACT", "CONTRADICTED"}
 )
+
+
+def _backoff_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def is_reasoning_model(model: str) -> bool:
+    """Return True for OpenAI-family reasoning models that reject temperature=0."""
+    raw = str(model or "").strip()
+    if not raw:
+        return False
+    leaf = raw.rsplit("/", 1)[-1]
+    return bool(_REASONING_MODEL_RE.match(raw) or _REASONING_MODEL_RE.match(leaf))
+
+
+def extract_first_json_object(text: str) -> dict[str, Any]:
+    """Extract and parse the first balanced JSON object from an LLM response."""
+    cleaned = str(text or "").strip()
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned).strip()
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+
+    decoder = json.JSONDecoder()
+    idx = 0
+    while idx < len(cleaned):
+        start = cleaned.find("{", idx)
+        if start < 0:
+            break
+        try:
+            obj, _end = decoder.raw_decode(cleaned, start)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+        idx = start + 1
+    raise ValueError("LLM response did not contain a valid JSON object")
+
+
+def _truncate_abstract(abstract: str, max_chars: int = _MAX_LLM_ABSTRACT_CHARS) -> str:
+    text = str(abstract or "").strip()
+    if len(text) <= max_chars:
+        return text
+    cutoff = text.rfind(" ", 0, max_chars)
+    if cutoff < int(max_chars * 0.7):
+        cutoff = max_chars
+    return text[:cutoff].rstrip() + "..."
 
 
 def _norm_for_grounding(text: str) -> str:
@@ -62,8 +151,16 @@ def _norm_for_grounding(text: str) -> str:
 
 
 def _extract_keywords(text: str) -> set[str]:
-    norm = unicodedata.normalize("NFKC", str(text or "")).lower()
+    raw_nfkc = unicodedata.normalize("NFKC", str(text or ""))
+    norm = raw_nfkc.lower()
     words = {w for w in _EN_WORD_RE.findall(norm) if w not in _STOPWORDS}
+    for acr in _SHORT_ACRONYM_RE.findall(raw_nfkc):
+        low = acr.lower()
+        if low not in _SHORT_STOPWORDS:
+            words.add(low)
+    for tok in _SHORT_LOWER_WORD_RE.findall(norm):
+        if tok in _LOWERCASE_DOMAIN_ACRONYMS:
+            words.add(tok)
     for chunk in _CJK_CHUNK_RE.findall(norm):
         if len(chunk) <= 4:
             words.add(chunk)
@@ -74,8 +171,12 @@ def _extract_keywords(text: str) -> set[str]:
 
 
 def _extract_claim_numbers(text: str) -> set[str]:
+    norm_text = unicodedata.normalize("NFKC", str(text or ""))
     nums: set[str] = set()
-    for m in _NUMERIC_CLAIM_RE.finditer(unicodedata.normalize("NFKC", str(text or ""))):
+    for m in _NUMERIC_CLAIM_RE.finditer(norm_text):
+        prefix = norm_text[max(0, m.start() - 24) : m.start()]
+        if _STRUCTURAL_NUM_PREFIX_RE.search(prefix):
+            continue
         raw = re.sub(r"\s+", "", m.group(0)).lower()
         core_num = re.match(r"\d+(?:\.\d+)?", raw)
         if not core_num:
@@ -105,10 +206,28 @@ def _best_abstract_sentence(claim_text: str, abstract: str) -> str:
 
 
 def _verify_quote_grounding(quote: str, abstract: str) -> bool:
-    """Mandatory anti-hallucination check: quote must appear verbatim or fuzzy >= 88% in abstract."""
-    norm_quote = _norm_for_grounding(quote)
+    """Mandatory anti-hallucination check: quote must appear verbatim or fuzzy >= 88% in abstract.
+
+    Supports ellipsis-split quotes (e.g. ``segment A ... segment B``) by requiring every
+    non-empty segment to be at least 16 normalized chars and grounded in the abstract.
+    """
+    raw_quote = str(quote or "").strip()
     norm_abs = _norm_for_grounding(abstract)
-    if len(norm_quote) < 8 or not norm_abs:
+    if not raw_quote or not norm_abs:
+        return False
+    if _ELLIPSIS_SPLIT_RE.search(raw_quote):
+        segments = [_norm_for_grounding(seg) for seg in _ELLIPSIS_SPLIT_RE.split(raw_quote)]
+        segments = [seg for seg in segments if seg]
+        if not segments:
+            return False
+        for seg in segments:
+            if len(seg) < 16:
+                return False
+            if seg not in norm_abs and float(fuzz.partial_ratio(seg, norm_abs)) < 88.0:
+                return False
+        return True
+    norm_quote = _norm_for_grounding(raw_quote)
+    if len(norm_quote) < 8:
         return False
     if norm_quote in norm_abs:
         return True
@@ -204,13 +323,14 @@ def _llm_claim_check(
         'Return strict JSON: {"verdict":"SUPPORTED|PARTIALLY_SUPPORTED|NOT_IN_ABSTRACT|CONTRADICTED",'
         '"claim_quote":"exact quote from claim","abstract_quote":"exact verbatim quote from abstract",'
         '"rationale":"1-2 concise sentences"}. '
-        "Never fabricate quotes; abstract_quote MUST be copied verbatim from the provided abstract."
+        "Never fabricate quotes; abstract_quote MUST be copied verbatim from the provided abstract "
+        "(leave abstract_quote empty when verdict is NOT_IN_ABSTRACT)."
     )
     if lang == "zh":
         system_prompt += " Write the rationale in Simplified Chinese (简体中文)."
-    body = {
+    prompt_abstract = _truncate_abstract(abstract)
+    body: dict[str, Any] = {
         "model": model,
-        "temperature": 0,
         "messages": [
             {"role": "system", "content": system_prompt},
             {
@@ -219,7 +339,7 @@ def _llm_claim_check(
                     {
                         "claim_sentence": claim_sentence,
                         "claim_context": claim_context,
-                        "cited_abstract": abstract,
+                        "cited_abstract": prompt_abstract,
                         "language": lang,
                     },
                     ensure_ascii=False,
@@ -227,6 +347,9 @@ def _llm_claim_check(
             },
         ],
     }
+    if not is_reasoning_model(model):
+        body["temperature"] = 0
+
     headers = {
         "Content-Type": "application/json",
         "User-Agent": f"CiteSieve/{__version__}",
@@ -239,26 +362,49 @@ def _llm_claim_check(
             _check_provider_url(newurl, allow_private_provider=allow_private_provider)
             return super().redirect_request(req, fp, code, msg, hdrs, newurl)
 
-    req = urllib.request.Request(
-        endpoint, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
-    )
     handlers: list[Any] = []
     ep_host = (urllib.parse.urlsplit(endpoint).hostname or "").strip("[]").casefold()
     if ep_host in {"127.0.0.1", "localhost", "::1"}:
         handlers.append(urllib.request.ProxyHandler({}))
     handlers.append(_SafeRedirect())
     opener = urllib.request.build_opener(*handlers)
-    try:
+
+    def _call_once(req_body: dict[str, Any]) -> dict[str, Any]:
+        req = urllib.request.Request(
+            endpoint, data=json.dumps(req_body).encode("utf-8"), headers=headers, method="POST"
+        )
         with opener.open(req, timeout=45) as resp:
             raw_resp = resp.read(1024 * 1024 + 1)
             if len(raw_resp) > 1024 * 1024:
                 raise ValueError("LLM response exceeded 1MB limit")
-            payload = json.loads(raw_resp.decode("utf-8"))
+            return json.loads(raw_resp.decode("utf-8"))
+
+    retried_without_temp = False
+    attempt = 0
+    try:
+        while True:
+            try:
+                payload = _call_once(body)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 400 and "temperature" in body and not retried_without_temp:
+                    body = {k: v for k, v in body.items() if k != "temperature"}
+                    retried_without_temp = True
+                    continue
+                if exc.code in _LLM_RETRY_STATUSES and attempt < _LLM_MAX_RETRIES:
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    delay = 0.5 * (2 ** attempt)
+                    if retry_after:
+                        try:
+                            delay = min(5.0, max(0.1, float(retry_after)))
+                        except ValueError:
+                            pass
+                    attempt += 1
+                    _backoff_sleep(delay)
+                    continue
+                raise
         content = str(payload["choices"][0]["message"]["content"]).strip()
-        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-        parsed = json.loads(content)
-        if not isinstance(parsed, dict):
-            raise ValueError("LLM response must be a JSON object")
+        parsed = extract_first_json_object(content)
     except (urllib.error.URLError, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
         return {
             "verdict": "UNVERIFIED",
@@ -279,11 +425,18 @@ def _llm_claim_check(
     abstract_quote = str(parsed.get("abstract_quote") or "").strip()
     rationale = str(parsed.get("rationale") or "").strip()
 
-    # Mandatory anti-hallucination quote grounding verification
-    requires_quote = verdict in {"SUPPORTED", "PARTIALLY_SUPPORTED", "CONTRADICTED"} or bool(
-        abstract_quote
-    )
-    grounded = _verify_quote_grounding(abstract_quote, abstract) if abstract_quote else False
+    # Mandatory anti-hallucination quote grounding verification.
+    # For NOT_IN_ABSTRACT, ignore any placeholder quote (e.g. "N/A" / "None") rather than
+    # downgrading a valid NOT_IN_ABSTRACT verdict to GROUNDING_FAILED.
+    if verdict == "NOT_IN_ABSTRACT":
+        abstract_quote = ""
+        requires_quote = False
+        grounded = False
+    else:
+        requires_quote = verdict in {"SUPPORTED", "PARTIALLY_SUPPORTED", "CONTRADICTED"} or bool(
+            abstract_quote
+        )
+        grounded = _verify_quote_grounding(abstract_quote, abstract) if abstract_quote else False
     grounding_failed = bool(requires_quote and not grounded)
     flags: list[str] = []
     if grounding_failed:
@@ -328,6 +481,12 @@ def check_claims(
         and str(provider.get("base_url") or "").strip()
         and str(provider.get("model") or "").strip()
     )
+    if use_llm and isinstance(provider, dict):
+        base_url = str(provider.get("base_url") or "").strip().rstrip("/")
+        api_key = str(provider.get("api_key") or "").strip()
+        if "\n" in api_key or "\r" in api_key:
+            raise ValueError("Invalid API key header characters")
+        _check_provider_url(base_url, allow_private_provider=allow_private_provider)
     mode = "llm" if use_llm else "lexical"
 
     result_by_key = {str(r.get("key") or ""): r for r in results if isinstance(r, dict)}
@@ -367,7 +526,8 @@ def check_claims(
         only_key = target_keys[0]
         abstract_cache[only_key] = _resolve_abstract(result_by_key[only_key])
 
-    items: list[dict[str, Any]] = []
+    items: list[dict[str, Any] | None] = []
+    llm_tasks: list[tuple[int, dict[str, Any], str, str, str]] = []
 
     for key in target_keys:
         res = result_by_key[key]
@@ -420,6 +580,19 @@ def check_claims(
         for ctx in key_contexts[:3]:
             sentence = str(ctx.get("sentence") or "").strip()
             context_text = str(ctx.get("context") or sentence).strip()
+            base_item = {
+                "key": key,
+                "title": title,
+                "file": str(ctx.get("file") or ""),
+                "line": int(ctx.get("line") or 0),
+                "section": str(ctx.get("section") or ""),
+                "claim_sentence": sentence,
+                "claim_context": context_text,
+                "abstract": abstract,
+                "abstract_source": abs_source,
+                "abstract_url": abs_url,
+                "disclaimer": disclaimer,
+            }
             if not abstract:
                 check_res = {
                     "verdict": "UNVERIFIED",
@@ -436,45 +609,60 @@ def check_claims(
                     "grounding_verified": False,
                     "grounding_failed": False,
                 }
+                items.append({**base_item, **check_res})
             elif use_llm and isinstance(provider, dict):
-                check_res = _llm_claim_check(
-                    sentence,
-                    context_text,
-                    abstract,
-                    provider,
-                    allow_private_provider=allow_private_provider,
-                    lang=resolved_lang,
-                )
+                slot = len(items)
+                items.append(None)
+                llm_tasks.append((slot, base_item, sentence, context_text, abstract))
             else:
                 check_res = _lexical_claim_check(
                     sentence, context_text, abstract, lang=resolved_lang
                 )
+                items.append({**base_item, **check_res})
 
-            items.append(
-                {
-                    "key": key,
-                    "title": title,
-                    "file": str(ctx.get("file") or ""),
-                    "line": int(ctx.get("line") or 0),
-                    "section": str(ctx.get("section") or ""),
-                    "claim_sentence": sentence,
-                    "claim_context": context_text,
-                    "abstract": abstract,
-                    "abstract_source": abs_source,
-                    "abstract_url": abs_url,
-                    **check_res,
-                    "disclaimer": disclaimer,
-                }
+    if llm_tasks and isinstance(provider, dict):
+        if len(llm_tasks) == 1:
+            slot, base_item, sentence, context_text, abstract = llm_tasks[0]
+            check_res = _llm_claim_check(
+                sentence,
+                context_text,
+                abstract,
+                provider,
+                allow_private_provider=allow_private_provider,
+                lang=resolved_lang,
             )
+            items[slot] = {**base_item, **check_res}
+        else:
+            workers = min(_LLM_MAX_WORKERS, len(llm_tasks))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                fut_map = {
+                    slot: (
+                        base_item,
+                        sources.submit_in_context(
+                            pool,
+                            _llm_claim_check,
+                            sentence,
+                            context_text,
+                            abstract,
+                            provider,
+                            allow_private_provider=allow_private_provider,
+                            lang=resolved_lang,
+                        ),
+                    )
+                    for slot, base_item, sentence, context_text, abstract in llm_tasks
+                }
+                for slot, (base_item, fut) in fut_map.items():
+                    items[slot] = {**base_item, **fut.result()}
 
-    verdict_counts = dict(Counter(item["verdict"] for item in items))
+    final_items = [item for item in items if item is not None]
+    verdict_counts = dict(Counter(item["verdict"] for item in final_items))
     return {
         "mode": mode,
         "disclaimer": disclaimer,
-        "checked_count": len(items),
+        "checked_count": len(final_items),
         "verdict_counts": verdict_counts,
-        "items": items,
+        "items": final_items,
     }
 
 
-__all__ = ["check_claims"]
+__all__ = ["check_claims", "extract_first_json_object", "is_reasoning_model"]

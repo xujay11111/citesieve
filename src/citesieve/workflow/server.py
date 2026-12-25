@@ -24,7 +24,19 @@ from citesieve.project.intake import (
     _check_provider_url,
     preview_input,
 )
-from citesieve.workflow.jobs import AuditJobs, JobActiveError, JobNotCompletedError
+from citesieve.workflow.claims import extract_first_json_object, is_reasoning_model
+from citesieve.workflow.jobs import (
+    AuditJobs,
+    JobActiveError,
+    JobNotCompletedError,
+    RevisionConflictError,
+)
+
+MAX_CONTROL_BODY_BYTES: int = 1 * 1024 * 1024
+MAX_JOB_BODY_BYTES: int = 10 * 1024 * 1024
+REQUEST_SOCKET_TIMEOUT: float = 30.0
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_WILDCARD_BIND_HOSTS: frozenset[str] = frozenset({"", "0.0.0.0", "::"})
 
 _CSP_HEADER = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "
@@ -208,9 +220,8 @@ def investigate_reference(
         'Never claim a paper is real or fabricated without evidence. Return JSON {"summary":"...","next_steps":["..."]}. '
         f"Respond in {'Chinese' if lang == 'zh' else 'English'}."
     )
-    body = {
+    body: dict[str, Any] = {
         "model": model,
-        "temperature": 0,
         "messages": [
             {"role": "system", "content": sys_prompt},
             {
@@ -230,6 +241,8 @@ def investigate_reference(
             },
         ],
     }
+    if not is_reasoning_model(model):
+        body["temperature"] = 0
     headers = {
         "Content-Type": "application/json",
         "User-Agent": f"CiteSieve/{__version__}",
@@ -242,25 +255,33 @@ def investigate_reference(
             _check_provider_url(newurl, allow_private_provider=allow_private_provider)
             return super().redirect_request(req, fp, code, msg, hdrs, newurl)
 
-    _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
     parsed_ep = urlsplit(endpoint)
     handlers: list[Any] = []
     if (parsed_ep.hostname or "").strip("[]").casefold() in _LOOPBACK_HOSTS:
         handlers.append(urllib.request.ProxyHandler({}))
     handlers.append(_SafeRedirect())
     opener = urllib.request.build_opener(*handlers)
-    req = urllib.request.Request(
-        endpoint, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
-    )
-    try:
+
+    def _post_llm(req_body: dict[str, Any]) -> dict[str, Any]:
+        req = urllib.request.Request(
+            endpoint, data=json.dumps(req_body).encode("utf-8"), headers=headers, method="POST"
+        )
         with opener.open(req, timeout=45) as resp:
             raw = resp.read(1024 * 1024 + 1)
             if len(raw) > 1024 * 1024:
                 raise ValueError("LLM response too large")
-            data = json.loads(raw.decode("utf-8"))
+            return json.loads(raw.decode("utf-8"))
+
+    try:
+        try:
+            data = _post_llm(body)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 400 and "temperature" in body:
+                data = _post_llm({k: v for k, v in body.items() if k != "temperature"})
+            else:
+                raise
         content = str(data["choices"][0]["message"]["content"]).strip()
-        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-        parsed_llm = json.loads(content)
+        parsed_llm = extract_first_json_object(content)
         summary_txt = str(parsed_llm.get("summary") or base["summary"])
         llm_steps = parsed_llm.get("next_steps")
         steps = (
@@ -294,6 +315,18 @@ def _content_disposition_header(download_name: str) -> str:
     return f"attachment; filename=\"{ascii_safe}\"; filename*=UTF-8''{encoded}"
 
 
+def _normalize_allowed_origins(origins: list[str] | tuple[str, ...] | None) -> frozenset[str]:
+    cleaned: set[str] = set()
+    for raw in origins or ():
+        val = str(raw or "").strip().rstrip("/")
+        if not val:
+            continue
+        parsed = urlsplit(val)
+        if parsed.scheme.lower() in {"http", "https"} and parsed.hostname:
+            cleaned.add(f"{parsed.scheme.lower()}://{parsed.netloc.lower()}")
+    return frozenset(cleaned)
+
+
 class WorkbenchServer(ThreadingHTTPServer):
     """Multi-threaded local HTTP workbench server."""
 
@@ -308,11 +341,24 @@ class WorkbenchServer(ThreadingHTTPServer):
         state_dir: Path | None = None,
         allow_private_provider: bool = False,
         web_dir: Path | None = None,
+        allowed_origins: list[str] | tuple[str, ...] | None = None,
+        request_timeout: float = REQUEST_SOCKET_TIMEOUT,
     ) -> None:
         self.token: str = secrets.token_urlsafe(32)
         self.allow_private_provider: bool = bool(allow_private_provider)
         self.cache_dir: Path | None = Path(cache_dir) if cache_dir is not None else None
         self.web_dir: Path = web_dir or (Path(__file__).resolve().parent.parent / "web")
+        self.bind_host: str = str(address[0] or "127.0.0.1").strip("[]").casefold()
+        self.allowed_origins: frozenset[str] = _normalize_allowed_origins(allowed_origins)
+        hosts = set(_LOOPBACK_HOSTS)
+        if self.bind_host not in _WILDCARD_BIND_HOSTS:
+            hosts.add(self.bind_host)
+        for origin in self.allowed_origins:
+            parsed = urlsplit(origin)
+            if parsed.hostname:
+                hosts.add(parsed.hostname.strip("[]").casefold())
+        self.allowed_hosts: frozenset[str] = frozenset(hosts)
+        self.request_timeout: float = max(1.0, float(request_timeout))
         self.jobs = AuditJobs(cache_dir=self.cache_dir, state_dir=state_dir)
         super().__init__(address, _WorkbenchHandler)
 
@@ -324,6 +370,10 @@ class WorkbenchServer(ThreadingHTTPServer):
 class _WorkbenchHandler(BaseHTTPRequestHandler):
     server: WorkbenchServer  # type: ignore[assignment]
 
+    def setup(self) -> None:
+        self.timeout = getattr(self.server, "request_timeout", REQUEST_SOCKET_TIMEOUT)
+        super().setup()
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
@@ -334,6 +384,19 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         content_type: str = "application/json; charset=utf-8",
         extra_headers: dict[str, str] | None = None,
     ) -> None:
+        if status == 304:
+            try:
+                self.send_response(304)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", _CSP_HEADER)
+                for k, v in (extra_headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
+            return
+
         if isinstance(data, (dict, list)):
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         elif isinstance(data, str):
@@ -365,19 +428,37 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         self._send(status, payload)
 
     def local_request(self) -> bool:
-        """Verify Host is loopback and Origin (if present) matches http://<Host>."""
+        """Verify Host and Origin against configured bind host and allowed origins.
+
+        Preserves strict loopback-only checks when bound to 127.0.0.1 / localhost / ::1
+        without explicit ``allowed_origins``.
+        """
         host = (self.headers.get("Host") or "").strip()
         if not host:
             return False
         try:
             parsed = urlsplit("http://" + host)
             hostname = parsed.hostname
+            _ = parsed.port
         except ValueError:
             return False
-        if hostname not in {"127.0.0.1", "localhost", "::1"}:
+        if not hostname:
             return False
-        origin = self.headers.get("Origin")
-        if origin and origin != f"http://{host}":
+        norm_hostname = hostname.strip("[]").casefold()
+        bind_host = getattr(self.server, "bind_host", "127.0.0.1")
+        allowed_hosts = getattr(self.server, "allowed_hosts", _LOOPBACK_HOSTS)
+        allowed_origins = getattr(self.server, "allowed_origins", frozenset())
+
+        if bind_host not in _WILDCARD_BIND_HOSTS and norm_hostname not in allowed_hosts:
+            return False
+
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            norm_origin = origin.rstrip("/").casefold()
+            if origin == f"http://{host}" or norm_origin in allowed_origins:
+                return True
+            if bind_host not in _LOOPBACK_HOSTS and origin == f"https://{host}":
+                return True
             return False
         return True
 
@@ -385,7 +466,13 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         supplied = self.headers.get("X-CiteSieve-Token") or ""
         return bool(supplied) and secrets.compare_digest(supplied, self.server.token)
 
-    def _read_json_body(self, *, allow_empty: bool = False, preview: bool = False) -> dict[str, Any]:
+    def _read_json_body(
+        self,
+        *,
+        allow_empty: bool = False,
+        preview: bool = False,
+        max_bytes: int | None = None,
+    ) -> dict[str, Any]:
         raw_len = self.headers.get("Content-Length")
         if raw_len is None or raw_len.strip() == "" or raw_len.strip() == "0":
             if allow_empty:
@@ -396,10 +483,15 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             raise ValueError("Invalid Content-Length header") from exc
         # Uploaded PDFs and archives expand by 4/3 when encoded for JSON.
-        # Keep the decoded limit in intake and do not raise other routes' limits.
+        # Keep the decoded limit in intake and enforce tighter limits on other routes.
         envelope = 64 * 1024
         max_encoded = 4 * ((MAX_PROJECT_BYTES + 2) // 3)
-        limit = max_encoded + envelope if preview else MAX_REQUEST_BYTES
+        if preview:
+            limit = max_encoded + envelope
+        elif max_bytes is not None:
+            limit = min(int(max_bytes), MAX_REQUEST_BYTES)
+        else:
+            limit = MAX_REQUEST_BYTES
         if size < 0 or size > limit:
             raise ValueError(f"Request body exceeds maximum size ({limit} bytes)")
         if size == 0:
@@ -416,7 +508,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             raise ValueError("Request body is not valid UTF-8 JSON") from exc
         if not isinstance(parsed, dict):
             raise ValueError("Request JSON payload must be an object")
-        if size > MAX_REQUEST_BYTES:
+        if preview and size > MAX_REQUEST_BYTES:
             encoded = parsed.get("content_base64") or parsed.get("file_base64")
             if (
                 not isinstance(encoded, str)
@@ -425,6 +517,23 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             ):
                 raise ValueError("Oversized preview requires a bounded base64 upload")
         return parsed
+
+    @staticmethod
+    def _etag_matches(if_none_match: str, etag: str) -> bool:
+        if not if_none_match:
+            return False
+        target = etag.strip()
+        if target.startswith("W/"):
+            target = target[2:].strip()
+        for candidate in if_none_match.split(","):
+            token = candidate.strip()
+            if token == "*":
+                return True
+            if token.startswith("W/"):
+                token = token[2:].strip()
+            if token == target:
+                return True
+        return False
 
     def do_GET(self) -> None:
         try:
@@ -449,6 +558,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         if path == "/api/bootstrap":
+            sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                self._send_error_json(
+                    403,
+                    "Cross-site bootstrap requests are forbidden",
+                    code="FORBIDDEN_CROSS_SITE",
+                )
+                return
             self._send(
                 200,
                 {
@@ -473,7 +590,24 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             # /api/jobs/<id>
             if len(parts) == 3:
                 job_id = parts[2]
-                self._send(200, self.server.jobs.get(job_id))
+                cur_version = self.server.jobs.get_version(job_id)
+                etag = f'"{job_id}-v{cur_version}"'
+                if_none_match = self.headers.get("If-None-Match") or ""
+                if self._etag_matches(if_none_match, etag):
+                    self._send(304, b"", extra_headers={"ETag": etag})
+                    return
+                since_raw = (query.get("since_version") or [""])[0].strip()
+                if since_raw:
+                    try:
+                        since_ver = int(since_raw)
+                    except ValueError as exc:
+                        raise ValueError("since_version must be an integer") from exc
+                    if cur_version <= since_ver:
+                        self._send(304, b"", extra_headers={"ETag": etag})
+                        return
+                snap = self.server.jobs.get(job_id)
+                snap_etag = f'"{job_id}-v{snap.get("version", cur_version)}"'
+                self._send(200, snap, extra_headers={"ETag": snap_etag})
                 return
             # /api/jobs/<id>/compare/<other_id>
             if len(parts) == 5 and parts[3] == "compare":
@@ -561,6 +695,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_error_json(404, "Job or key not found", code="NOT_FOUND")
         except (sources.ApiRequestError, sources.SourceNotFound) as exc:
             self._send_error_json(502, str(exc)[:400], code="BAD_GATEWAY")
+        except RevisionConflictError as exc:
+            self._send_error_json(409, str(exc), code="REVISION_CONFLICT")
         except JobNotCompletedError as exc:
             self._send_error_json(409, str(exc), code="JOB_NOT_COMPLETED")
         except JobActiveError as exc:
@@ -588,14 +724,14 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/jobs":
-            payload = self._read_json_body(allow_empty=False)
+            payload = self._read_json_body(allow_empty=False, max_bytes=MAX_JOB_BODY_BYTES)
             job_id = self.server.jobs.start(payload)
             snap = self.server.jobs.get(job_id)
             self._send(202, {"id": job_id, "status": snap["status"], "job": snap})
             return
 
         if path == "/api/sources/health":
-            payload = self._read_json_body(allow_empty=True)
+            payload = self._read_json_body(allow_empty=True, max_bytes=MAX_CONTROL_BODY_BYTES)
             timeout = float(payload.get("timeout", 5.0))
             timeout = max(1.0, min(timeout, 30.0))
             settings = payload.get("settings") or {}
@@ -619,7 +755,7 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/assist/investigate":
-            payload = self._read_json_body(allow_empty=False)
+            payload = self._read_json_body(allow_empty=False, max_bytes=MAX_CONTROL_BODY_BYTES)
             result = investigate_reference(
                 payload,
                 jobs=self.server.jobs,
@@ -633,33 +769,37 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
             if len(parts) == 4:
                 job_id, action = parts[2], parts[3]
                 if action == "delete":
-                    self._read_json_body(allow_empty=True)
+                    self._read_json_body(allow_empty=True, max_bytes=MAX_CONTROL_BODY_BYTES)
                     self._send(200, self.server.jobs.delete(job_id))
                     return
                 if action == "cancel":
-                    self._read_json_body(allow_empty=True)
+                    self._read_json_body(allow_empty=True, max_bytes=MAX_CONTROL_BODY_BYTES)
                     self._send(200, self.server.jobs.cancel(job_id))
                     return
                 if action == "continue":
-                    payload = self._read_json_body(allow_empty=True)
+                    payload = self._read_json_body(allow_empty=True, max_bytes=MAX_CONTROL_BODY_BYTES)
                     self._send(202, self.server.jobs.continue_followup(job_id, payload))
                     return
+                if action == "resume":
+                    payload = self._read_json_body(allow_empty=True, max_bytes=MAX_CONTROL_BODY_BYTES)
+                    self._send(202, self.server.jobs.resume(job_id, payload))
+                    return
                 if action == "revise":
-                    payload = self._read_json_body(allow_empty=False)
+                    payload = self._read_json_body(allow_empty=False, max_bytes=MAX_CONTROL_BODY_BYTES)
                     outcome = self.server.jobs.revise(job_id, payload)
                     status_code = 202 if outcome.get("child_job_id") else 200
                     self._send(status_code, outcome)
                     return
                 if action == "ack":
-                    payload = self._read_json_body(allow_empty=False)
+                    payload = self._read_json_body(allow_empty=False, max_bytes=MAX_CONTROL_BODY_BYTES)
                     self._send(200, self.server.jobs.acknowledge(job_id, payload))
                     return
                 if action == "enrich":
-                    payload = self._read_json_body(allow_empty=True)
+                    payload = self._read_json_body(allow_empty=True, max_bytes=MAX_CONTROL_BODY_BYTES)
                     self._send(200, self.server.jobs.enrich(job_id, payload))
                     return
                 if action == "claims":
-                    payload = self._read_json_body(allow_empty=True)
+                    payload = self._read_json_body(allow_empty=True, max_bytes=MAX_CONTROL_BODY_BYTES)
                     self._send(
                         200,
                         self.server.jobs.check_claims(
@@ -680,6 +820,8 @@ def create_server(
     cache_dir: Path | None = None,
     state_dir: Path | None = None,
     allow_private_provider: bool = False,
+    allowed_origins: list[str] | tuple[str, ...] | None = None,
+    request_timeout: float = REQUEST_SOCKET_TIMEOUT,
 ) -> ThreadingHTTPServer:
     """Create a configured local WorkbenchServer (does NOT trigger network index downloads)."""
     return WorkbenchServer(
@@ -687,7 +829,16 @@ def create_server(
         cache_dir=cache_dir,
         state_dir=state_dir,
         allow_private_provider=allow_private_provider,
+        allowed_origins=allowed_origins,
+        request_timeout=request_timeout,
     )
 
 
-__all__ = ["WorkbenchServer", "create_server", "investigate_reference"]
+__all__ = [
+    "MAX_CONTROL_BODY_BYTES",
+    "MAX_JOB_BODY_BYTES",
+    "REQUEST_SOCKET_TIMEOUT",
+    "WorkbenchServer",
+    "create_server",
+    "investigate_reference",
+]

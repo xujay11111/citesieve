@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import tempfile
 import threading
@@ -30,13 +31,28 @@ from citesieve.workflow.followup import (
 )
 from citesieve.workflow.pipeline import unverified_reference, verify_entries
 from citesieve.workflow.report import report_html, report_json, report_markdown
-from citesieve.workflow.revisions import build_revision_changes, revision_draft
+from citesieve.workflow.revisions import build_revision_changes, fingerprint, revision_draft
 
-JOB_RETENTION_SECONDS: int = 86_400
-MAX_JOBS: int = 50
+
+def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return max(minimum, int(raw.strip()))
+    except ValueError:
+        return default
+
+
+JOB_RETENTION_SECONDS: int = _env_int("CITESIEVE_JOB_RETENTION_SECONDS", 86_400, minimum=60)
+MAX_JOBS: int = _env_int("CITESIEVE_MAX_JOBS", 200, minimum=1)
 MAX_ACTIVE_JOBS: int = 4
 SNAPSHOT_INTERVAL: float = 2.0
 PROGRESS_INTERVAL: float = 0.4
+
+_PERSISTED_SETTING_KEYS: frozenset[str] = frozenset(
+    {"email", "cache", "cache_enabled", "grobid_url", "follow_up", "lang"}
+)
 
 
 class JobNotCompletedError(ValueError):
@@ -48,6 +64,10 @@ class JobNotCompletedError(ValueError):
 
 class JobActiveError(ValueError):
     """Queued and running jobs cannot be deleted."""
+
+
+class RevisionConflictError(ValueError):
+    """Revision base_fingerprint does not match the current parent report."""
 
 
 _KNOWN_EXPORT_EXTS: frozenset[str] = frozenset(
@@ -351,7 +371,25 @@ class JobSnapshots:
         self.state_dir = Path(state_dir) if state_dir is not None else None
         self.prefix = prefix
         self._lock = threading.Lock()
+        self._job_locks: dict[str, threading.Lock] = {}
+        self._deleted: set[str] = set()
         self._written: dict[str, tuple[int, float]] = {}
+
+    def _get_job_lock(self, job_id: str) -> threading.Lock:
+        with self._lock:
+            lock = self._job_locks.get(job_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._job_locks[job_id] = lock
+            return lock
+
+    def mark_deleted(self, job_id: str) -> None:
+        with self._lock:
+            self._deleted.add(job_id)
+
+    def is_deleted(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._deleted
 
     def path(self, job_id: str) -> Path:
         assert self.state_dir is not None
@@ -361,15 +399,20 @@ class JobSnapshots:
     def due(self, job_id: str, *, force: bool = False) -> bool:
         if self.state_dir is None:
             return False
-        last = self._written.get(job_id)
+        with self._lock:
+            last = self._written.get(job_id)
         return force or last is None or (time.monotonic() - last[1]) >= SNAPSHOT_INTERVAL
 
     def write(self, job_id: str, version: int, encoded: str) -> None:
         if self.state_dir is None:
             return
-        with self._lock:
-            if self._written.get(job_id, (-1, 0.0))[0] >= version:
-                return
+        job_lock = self._get_job_lock(job_id)
+        with job_lock:
+            with self._lock:
+                if job_id in self._deleted:
+                    return
+                if self._written.get(job_id, (-1, 0.0))[0] >= version:
+                    return
             temp_path: Path | None = None
             try:
                 self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -387,8 +430,13 @@ class JobSnapshots:
                 ) as handle:
                     temp_path = Path(handle.name)
                     handle.write(encoded)
+                with self._lock:
+                    if job_id in self._deleted:
+                        temp_path.unlink(missing_ok=True)
+                        return
                 temp_path.replace(self.path(job_id))
-                self._written[job_id] = (version, time.monotonic())
+                with self._lock:
+                    self._written[job_id] = (version, time.monotonic())
             except OSError:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
@@ -396,12 +444,16 @@ class JobSnapshots:
 
     def delete(self, job_id: str) -> bool:
         with self._lock:
+            self._deleted.add(job_id)
+        job_lock = self._get_job_lock(job_id)
+        with job_lock:
             if self.state_dir is not None:
                 try:
                     self.path(job_id).unlink(missing_ok=True)
                 except OSError:
                     return False
-            self._written.pop(job_id, None)
+            with self._lock:
+                self._written.pop(job_id, None)
             return True
 
     def load(self) -> list[tuple[Path, dict[str, Any]]]:
@@ -419,6 +471,23 @@ class JobSnapshots:
             except (OSError, ValueError):
                 continue
         return loaded
+
+
+def _persisted_settings(settings: Any) -> dict[str, Any]:
+    if not isinstance(settings, dict):
+        return {}
+    return {
+        k: copy.deepcopy(v)
+        for k, v in settings.items()
+        if k in _PERSISTED_SETTING_KEYS
+    }
+
+
+def _is_failed_placeholder(ref: dict[str, Any]) -> bool:
+    if ref.get("status") != "UNVERIFIED":
+        return False
+    codes = {str(d.get("code") or "") for d in (ref.get("issue_details") or []) if isinstance(d, dict)}
+    return "VERIFICATION_FAILED" in codes
 
 
 def _build_runtime(
@@ -474,9 +543,19 @@ class AuditJobs:
         self.snapshots = JobSnapshots(state_dir, "job-")
         self._restore()
 
-    def _serialize_snapshot_locked(self, job: dict[str, Any]) -> tuple[int, str]:
+    def _max_jobs(self) -> int:
+        return _env_int("CITESIEVE_MAX_JOBS", MAX_JOBS, minimum=1)
+
+    def _retention_seconds(self) -> int:
+        return _env_int("CITESIEVE_JOB_RETENTION_SECONDS", JOB_RETENTION_SECONDS, minimum=60)
+
+    def _bump_version_locked(self, job: dict[str, Any]) -> int:
         job["version"] += 1
-        version = job["version"]
+        job["_plan_cache"] = None
+        return job["version"]
+
+    def _serialize_snapshot_locked(self, job: dict[str, Any]) -> tuple[int, str]:
+        version = self._bump_version_locked(job)
         record = {
             "id": job["id"],
             "status": job["status"],
@@ -493,6 +572,8 @@ class AuditJobs:
             "latest_diff": job.get("latest_diff", ""),
             "follow_up_enabled": job["follow_up_enabled"],
             "initial_audit_completed": job.get("initial_audit_completed", False),
+            "pinned": bool(job.get("pinned", False)),
+            "settings": _persisted_settings(job.get("settings")),
             "citation_contexts": job.get("citation_contexts") or {},
             "acknowledgements": job["acknowledgements"],
             "report": job["report"],
@@ -501,14 +582,14 @@ class AuditJobs:
         return version, json.dumps(record, ensure_ascii=False)
 
     def _write_snapshot(self, job_id: str, version: int, encoded: str) -> None:
-        # Serialize writes with deletion and retention eviction. A worker may
-        # have already encoded a snapshot before its job was removed.
-        with self._lock:
-            if job_id in self.jobs:
-                try:
-                    self.snapshots.write(job_id, version, encoded)
-                except OSError:
-                    pass
+        # Perform disk I/O outside self._lock; JobSnapshots serializes per-job
+        # writes and checks the deleted tombstone set to prevent resurrection.
+        if self.snapshots.is_deleted(job_id):
+            return
+        try:
+            self.snapshots.write(job_id, version, encoded)
+        except OSError:
+            pass
 
     def _apply_acknowledgements(
         self, job: dict[str, Any], previous_report: dict[str, Any] | None = None
@@ -543,6 +624,8 @@ class AuditJobs:
         force: bool = False,
         final_status: str | None = None,
         initial_audit_completed: bool | None = None,
+        follow_up_done: int | None = None,
+        follow_up_total: int | None = None,
     ) -> None:
         write_payload: tuple[int, str] | None = None
         with self._lock:
@@ -554,11 +637,15 @@ class AuditJobs:
                 if initial_audit_completed:
                     initial_audit_completed = False
             job["updated_at"] = _utc_now()
-            job["progress"] = {
+            progress: dict[str, Any] = {
                 "checked": len(results),
                 "total": len(job["entries"]),
                 "phase": phase,
             }
+            if phase == "follow_up" and follow_up_total is not None:
+                progress["follow_up_done"] = int(follow_up_done or 0)
+                progress["follow_up_total"] = int(follow_up_total)
+            job["progress"] = progress
             previous_report = job["report"]
             job["report"] = make_report(
                 job["entries"],
@@ -582,6 +669,8 @@ class AuditJobs:
             job["published"] = time.monotonic()
             if self.snapshots.due(job["id"], force=force or job["status"] not in self.ACTIVE):
                 write_payload = self._serialize_snapshot_locked(job)
+            else:
+                self._bump_version_locked(job)
         if write_payload is not None:
             self._write_snapshot(job["id"], write_payload[0], write_payload[1])
 
@@ -605,27 +694,36 @@ class AuditJobs:
             raise ValueError("raw_bib must be a string or null")
         revision_context = copy.deepcopy(payload.get("revision_context"))
 
+        evicted_ids: list[str] = []
+        max_jobs = self._max_jobs()
+        retention_seconds = self._retention_seconds()
         with self._lock:
-            # Evict expired jobs
+            # Evict expired non-active, non-pinned jobs
             now = time.time()
             for key in list(self.jobs):
+                item = self.jobs[key]
                 if (
-                    self.jobs[key]["status"] not in self.ACTIVE
-                    and (now - self.jobs[key]["created"]) > JOB_RETENTION_SECONDS
+                    item["status"] not in self.ACTIVE
+                    and not item.get("pinned")
+                    and (now - item["created"]) > retention_seconds
                 ):
                     del self.jobs[key]
-                    self.snapshots.delete(key)
-            while len(self.jobs) >= MAX_JOBS:
+                    self.snapshots.mark_deleted(key)
+                    evicted_ids.append(key)
+            while len(self.jobs) >= max_jobs:
                 removable = [
-                    j for j in self.jobs.values() if j["status"] not in self.ACTIVE
+                    j
+                    for j in self.jobs.values()
+                    if j["status"] not in self.ACTIVE and not j.get("pinned")
                 ]
                 if not removable:
                     break
                 oldest_id = min(removable, key=lambda j: j["created"])["id"]
                 del self.jobs[oldest_id]
-                self.snapshots.delete(oldest_id)
+                self.snapshots.mark_deleted(oldest_id)
+                evicted_ids.append(oldest_id)
             active_count = sum(1 for j in self.jobs.values() if j["status"] in self.ACTIVE)
-            if active_count >= MAX_ACTIVE_JOBS or len(self.jobs) >= MAX_JOBS:
+            if active_count >= MAX_ACTIVE_JOBS or len(self.jobs) >= max_jobs:
                 raise ValueError("Maximum concurrent audit jobs reached; wait or cancel an active job")
 
             job_id = uuid.uuid4().hex
@@ -646,6 +744,7 @@ class AuditJobs:
                 "latest_diff": "",
                 "follow_up_enabled": follow_up_enabled,
                 "initial_audit_completed": False,
+                "pinned": bool(payload.get("pinned", False)),
                 "revision_context": revision_context,
                 "citation_contexts": copy.deepcopy(payload.get("citation_contexts") or {}),
                 "claim_checks": None,
@@ -655,19 +754,24 @@ class AuditJobs:
                 "report": {},
                 "error": None,
                 "version": 0,
+                "_plan_cache": None,
                 "published": 0.0,
                 "cancel": threading.Event(),
             }
             self.jobs[job_id] = job
-            self._publish(
-                job,
-                [],
-                diagnostics,
-                complete=False,
-                cache_hits=0,
-                phase="queued",
-                force=True,
-            )
+
+        self._publish(
+            job,
+            [],
+            diagnostics,
+            complete=False,
+            cache_hits=0,
+            phase="queued",
+            force=True,
+        )
+
+        for evicted in evicted_ids:
+            self.snapshots.delete(evicted)
 
         self.pool.submit(self._run_audit, job_id, rt)
         return job_id
@@ -725,6 +829,9 @@ class AuditJobs:
                     attach_source(res)
 
                 if follow_up_enabled and not cancel_event.is_set() and len(results) == len(entries):
+                    fu_targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
+                    fu_total = len(fu_targets)
+                    fu_done = 0
                     self._publish(
                         job,
                         results,
@@ -733,8 +840,9 @@ class AuditJobs:
                         cache_hits=rt.cache_hits,
                         phase="follow_up",
                         force=True,
+                        follow_up_done=0,
+                        follow_up_total=fu_total,
                     )
-                    fu_targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
                     if fu_targets:
                         fu_workers = max(1, min(self.max_workers, len(fu_targets)))
 
@@ -759,6 +867,7 @@ class AuditJobs:
                                     break
                                 slot, updated = _run_fu_slot(idx, results[idx])
                                 results[slot] = updated
+                                fu_done += 1
                                 self._publish(
                                     job,
                                     results,
@@ -766,6 +875,8 @@ class AuditJobs:
                                     complete=False,
                                     cache_hits=rt.cache_hits,
                                     phase="follow_up",
+                                    follow_up_done=fu_done,
+                                    follow_up_total=fu_total,
                                 )
                         else:
                             with ThreadPoolExecutor(max_workers=fu_workers) as fu_pool:
@@ -776,6 +887,7 @@ class AuditJobs:
                                 for fut in as_completed(futs):
                                     slot, updated = fut.result()
                                     results[slot] = updated
+                                    fu_done += 1
                                     self._publish(
                                         job,
                                         results,
@@ -783,6 +895,8 @@ class AuditJobs:
                                         complete=False,
                                         cache_hits=rt.cache_hits,
                                         phase="follow_up",
+                                        follow_up_done=fu_done,
+                                        follow_up_total=fu_total,
                                     )
 
                 complete = _covers_all_entries(entries, results) and not cancel_event.is_set()
@@ -861,7 +975,20 @@ class AuditJobs:
                         )[-3:]
                     fu_slots.append(idx)
 
+                fu_total = len(fu_slots)
+                fu_done = 0
                 fu_workers = max(1, min(self.max_workers, len(fu_slots))) if fu_slots else 1
+                self._publish(
+                    job,
+                    results,
+                    diagnostics,
+                    complete=False,
+                    cache_hits=rt.cache_hits,
+                    phase="follow_up",
+                    force=True,
+                    follow_up_done=0,
+                    follow_up_total=fu_total,
+                )
 
                 def _run_continue_slot(slot: int, res_snap: dict[str, Any]) -> tuple[int, dict[str, Any]]:
                     if cancel_event.is_set():
@@ -885,6 +1012,7 @@ class AuditJobs:
                             break
                         slot, updated = _run_continue_slot(idx, results[idx])
                         results[slot] = updated
+                        fu_done += 1
                         self._publish(
                             job,
                             results,
@@ -892,6 +1020,8 @@ class AuditJobs:
                             complete=False,
                             cache_hits=rt.cache_hits,
                             phase="follow_up",
+                            follow_up_done=fu_done,
+                            follow_up_total=fu_total,
                         )
                 else:
                     with ThreadPoolExecutor(max_workers=fu_workers) as fu_pool:
@@ -902,6 +1032,7 @@ class AuditJobs:
                         for fut in as_completed(futs):
                             slot, updated = fut.result()
                             results[slot] = updated
+                            fu_done += 1
                             self._publish(
                                 job,
                                 results,
@@ -909,6 +1040,8 @@ class AuditJobs:
                                 complete=False,
                                 cache_hits=rt.cache_hits,
                                 phase="follow_up",
+                                follow_up_done=fu_done,
+                                follow_up_total=fu_total,
                             )
                 if cancel_event.is_set():
                     final_status = "cancelled"
@@ -938,6 +1071,219 @@ class AuditJobs:
                 final_status=final_status,
             )
 
+    def _run_resume_job(
+        self,
+        job_id: str,
+        missing_entries: list[dict[str, Any]],
+        existing_by_key: dict[str, dict[str, Any]],
+        rt: sources.Runtime,
+        run_followup: bool = True,
+    ) -> None:
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                return
+            entries = copy.deepcopy(job["entries"])
+            diagnostics = [
+                copy.deepcopy(d)
+                for d in job["diagnostics"]
+                if d.get("code") not in {"RUN_INTERRUPTED", "RUN_FAILED"}
+            ]
+            lang = job["lang"]
+            cancel_event = job["cancel"]
+
+        by_entry = {e["ID"]: e for e in entries}
+
+        def attach_source(res: dict[str, Any]) -> None:
+            if not res.get("evidence_id"):
+                res["evidence_id"] = f"{job_id}:{res['key']}"
+            src_entry = by_entry.get(res["key"], {})
+            res.setdefault("source_page", src_entry.get("_source_page"))
+            res.setdefault("raw_reference", src_entry.get("_raw_reference", ""))
+            res.setdefault("manuscript_locations", list(src_entry.get("_citation_locations") or []))
+
+        merged_by_key: dict[str, dict[str, Any]] = copy.deepcopy(existing_by_key)
+        for res in merged_by_key.values():
+            attach_source(res)
+
+        def ordered_results() -> list[dict[str, Any]]:
+            return [merged_by_key[e["ID"]] for e in entries if e["ID"] in merged_by_key]
+
+        results_lock = threading.Lock()
+        final_status = "failed"
+        error_msg: str | None = None
+        results: list[dict[str, Any]] = ordered_results()
+
+        try:
+            with sources.use_runtime(rt):
+                if missing_entries and not cancel_event.is_set():
+                    def _on_resume_result(res: dict[str, Any]) -> None:
+                        attach_source(res)
+                        with results_lock:
+                            merged_by_key[res["key"]] = res
+                            self._publish(
+                                job,
+                                ordered_results(),
+                                diagnostics,
+                                complete=False,
+                                cache_hits=rt.cache_hits,
+                                phase="verifying",
+                            )
+
+                    verified_missing = verify_entries(
+                        missing_entries,
+                        max_workers=self.max_workers,
+                        cancelled=cancel_event.is_set,
+                        on_result=_on_resume_result,
+                        lang=lang,
+                    )
+                    for res in verified_missing:
+                        attach_source(res)
+                        merged_by_key[res["key"]] = res
+
+                results = ordered_results()
+                if (
+                    run_followup
+                    and not cancel_event.is_set()
+                    and _covers_all_entries(entries, results)
+                ):
+                    fu_targets = [
+                        i
+                        for i, r in enumerate(results)
+                        if not r.get("manual_only") and needs_follow_up(r)
+                    ]
+                    fu_total = len(fu_targets)
+                    fu_done = 0
+                    self._publish(
+                        job,
+                        results,
+                        diagnostics,
+                        complete=False,
+                        cache_hits=rt.cache_hits,
+                        phase="follow_up",
+                        force=True,
+                        follow_up_done=0,
+                        follow_up_total=fu_total,
+                    )
+                    if fu_targets:
+                        fu_workers = max(1, min(self.max_workers, len(fu_targets)))
+
+                        def _run_fu_slot(slot: int, res_snap: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+                            if cancel_event.is_set():
+                                return slot, res_snap
+                            try:
+                                updated = review_reference(
+                                    by_entry[res_snap["key"]],
+                                    res_snap,
+                                    cancelled=cancel_event.is_set,
+                                    evidence_prefix=job_id,
+                                    lang=lang,
+                                )
+                            except Exception as exc:
+                                updated = unverified_follow_up(res_snap, exc, lang=lang)
+                            return slot, updated
+
+                        if fu_workers == 1:
+                            for idx in fu_targets:
+                                if cancel_event.is_set():
+                                    break
+                                slot, updated = _run_fu_slot(idx, results[idx])
+                                results[slot] = updated
+                                fu_done += 1
+                                self._publish(
+                                    job,
+                                    results,
+                                    diagnostics,
+                                    complete=False,
+                                    cache_hits=rt.cache_hits,
+                                    phase="follow_up",
+                                    follow_up_done=fu_done,
+                                    follow_up_total=fu_total,
+                                )
+                        else:
+                            with ThreadPoolExecutor(max_workers=fu_workers) as fu_pool:
+                                futs = [
+                                    sources.submit_in_context(fu_pool, _run_fu_slot, idx, results[idx])
+                                    for idx in fu_targets
+                                ]
+                                for fut in as_completed(futs):
+                                    slot, updated = fut.result()
+                                    results[slot] = updated
+                                    fu_done += 1
+                                    self._publish(
+                                        job,
+                                        results,
+                                        diagnostics,
+                                        complete=False,
+                                        cache_hits=rt.cache_hits,
+                                        phase="follow_up",
+                                        follow_up_done=fu_done,
+                                        follow_up_total=fu_total,
+                                    )
+
+                complete = _covers_all_entries(entries, results) and not cancel_event.is_set()
+                final_status = "completed" if complete else "cancelled"
+                if not complete:
+                    diagnostics.append(
+                        {
+                            "code": "RUN_INTERRUPTED",
+                            "severity": "warning",
+                            "message": "Audit stopped before completion; partial evidence retained.",
+                        }
+                    )
+        except Exception as exc:
+            error_msg = str(exc)
+            results = ordered_results()
+            for entry in entries:
+                if not any(r["key"] == entry["ID"] for r in results):
+                    failed_ref = unverified_reference(entry, exc, lang=lang)
+                    attach_source(failed_ref)
+                    results.append(failed_ref)
+            diagnostics.append(
+                {
+                    "code": "RUN_FAILED",
+                    "severity": "error",
+                    "message": f"Audit interrupted by unexpected error: {type(exc).__name__}",
+                }
+            )
+            final_status = "failed"
+        finally:
+            with self._lock:
+                job["error"] = error_msg
+                job["diagnostics"] = diagnostics
+            self._publish(
+                job,
+                results,
+                diagnostics,
+                complete=(final_status == "completed"),
+                cache_hits=rt.cache_hits,
+                phase=final_status,
+                force=True,
+                final_status=final_status,
+                initial_audit_completed=(final_status == "completed"),
+            )
+
+    def get_version(self, job_id: str) -> int:
+        """Return the current monotonic version integer for a job without copying its report."""
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            return int(job["version"])
+
+    def _get_review_plan_locked(self, job: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        """Lazily compute and cache review_plan + base_fingerprint only for completed jobs."""
+        if job["status"] != "completed" or not job["report"]:
+            return {}, None
+        cached = job.get("_plan_cache")
+        if cached is not None and cached[0] == job["version"]:
+            return copy.deepcopy(cached[1]), cached[2]
+        draft = revision_draft(job["id"], job["entries"], job["report"], lang=job["lang"])
+        plan = draft["plan"]
+        base_fp = draft["base_fingerprint"]
+        job["_plan_cache"] = (job["version"], plan, base_fp)
+        return copy.deepcopy(plan), base_fp
+
     def get(self, job_id: str) -> dict[str, Any]:
         """Return the locked JobSnapshot dict for job_id."""
         with self._lock:
@@ -945,16 +1291,17 @@ class AuditJobs:
             if job is None:
                 raise KeyError(job_id)
             report = copy.deepcopy(job["report"])
-            lang = job["lang"]
-            plan = (
-                revision_draft(job["id"], job["entries"], report, lang=lang)["plan"]
-                if report
-                else {}
-            )
+            plan, base_fp = self._get_review_plan_locked(job)
             rev_ctx = job.get("revision_context") or {}
             parent_job_id = str(rev_ctx.get("parent_id") or "") or None
+            ctx_counts = {
+                k: len(v)
+                for k, v in (job.get("citation_contexts") or {}).items()
+                if isinstance(v, list) and v
+            }
             return {
                 "id": job["id"],
+                "version": int(job["version"]),
                 "parent_job_id": parent_job_id,
                 "status": job["status"],
                 "filename": job["filename"],
@@ -963,6 +1310,8 @@ class AuditJobs:
                 "progress": dict(job["progress"]),
                 "report": report,
                 "review_plan": plan,
+                "base_fingerprint": base_fp,
+                "citation_context_counts": ctx_counts,
                 "acknowledgements": copy.deepcopy(job["acknowledgements"]),
                 "error": job.get("error"),
             }
@@ -999,34 +1348,128 @@ class AuditJobs:
             job = self.jobs[job_id]
             if job["status"] in self.ACTIVE:
                 raise JobActiveError("Queued or running audit jobs cannot be deleted.")
-            if not self.snapshots.delete(job_id):
-                raise OSError("Could not delete the audit snapshot")
+            self.snapshots.mark_deleted(job_id)
             del self.jobs[job_id]
+        if not self.snapshots.delete(job_id):
+            raise OSError("Could not delete the audit snapshot")
         return {"id": job_id, "deleted": True}
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         """Request cancellation of a job."""
+        publish_queued: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
         with self._lock:
             job = self.jobs.get(job_id)
             if job is None:
                 raise KeyError(job_id)
             job["cancel"].set()
             if job["status"] == "queued":
-                self._publish(
-                    job, [], job["diagnostics"], complete=False, cache_hits=0,
-                    phase="cancelled", force=True, final_status="cancelled",
-                )
+                publish_queued = (job, copy.deepcopy(job["diagnostics"]))
             status = job["status"]
+        if publish_queued is not None:
+            self._publish(
+                publish_queued[0], [], publish_queued[1], complete=False, cache_hits=0,
+                phase="cancelled", force=True, final_status="cancelled",
+            )
+            status = "cancelled"
         return {"id": job_id, "cancelled": True, "status": status}
+
+    def resume(
+        self,
+        job_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Resume an interrupted/failed job by verifying missing entries and running follow-up."""
+        req = payload if isinstance(payload, dict) else {}
+        write_payload: tuple[int, str] | None = None
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            if job["status"] in self.ACTIVE:
+                raise JobActiveError("Job is already running")
+            merged_settings = dict(job.get("settings") or {})
+            if isinstance(req.get("settings"), dict):
+                merged_settings.update(req["settings"])
+            rt, follow_up_enabled, _ = _build_runtime(
+                merged_settings,
+                cache_dir=self.cache_dir,
+                source_coordinator=self.source_coordinator,
+            )
+            run_followup = bool(req.get("follow_up", job.get("follow_up_enabled", follow_up_enabled)))
+            entries = copy.deepcopy(job["entries"])
+            refs = copy.deepcopy(job["report"].get("references") or [])
+            initial_completed = bool(job.get("initial_audit_completed", False))
+
+            existing_valid: dict[str, dict[str, Any]] = {}
+            for ref in refs:
+                key = str(ref.get("key") or "")
+                if not key:
+                    continue
+                if not initial_completed and _is_failed_placeholder(ref):
+                    continue
+                existing_valid[key] = ref
+
+            missing_entries = [e for e in entries if e["ID"] not in existing_valid]
+            missing_keys = [e["ID"] for e in missing_entries]
+
+            job["settings"] = merged_settings
+            job["follow_up_enabled"] = run_followup
+            job["cancel"].clear()
+            job["status"] = "running"
+            job["error"] = None
+            job["updated_at"] = _utc_now()
+            job["progress"] = {
+                "checked": len(existing_valid),
+                "total": len(entries),
+                "phase": "verifying" if missing_entries else "follow_up",
+            }
+            if isinstance(job.get("report"), dict) and job["report"]:
+                job["report"].setdefault("run", {}).update(execution_status="running", completed=False)
+                job["report"].setdefault("coverage", {})["input_complete"] = False
+            if self.snapshots.state_dir is not None:
+                write_payload = self._serialize_snapshot_locked(job)
+            else:
+                self._bump_version_locked(job)
+
+        if write_payload is not None:
+            self._write_snapshot(job_id, write_payload[0], write_payload[1])
+
+        self.pool.submit(
+            self._run_resume_job,
+            job_id,
+            missing_entries,
+            existing_valid,
+            rt,
+            run_followup,
+        )
+        return {
+            "id": job_id,
+            "status": "running",
+            "missing_keys": missing_keys,
+        }
 
     def continue_followup(
         self,
         job_id: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Trigger follow-up verification for unresolved or explicitly targeted keys."""
+        """Trigger follow-up verification for unresolved or explicitly targeted keys.
+
+        When called with ``resume=True``, delegates to :meth:`resume` to verify any
+        missing entries first so an interrupted job can reach ``completed`` status.
+        """
         req = payload if isinstance(payload, dict) else {}
+        if req.get("resume") is True:
+            resumed = self.resume(job_id, req)
+            return {
+                "id": job_id,
+                "status": resumed["status"],
+                "target_keys": resumed["missing_keys"],
+                "resumed": True,
+            }
+
         requested_keys = req.get("keys")
+        write_payload: tuple[int, str] | None = None
         with self._lock:
             job = self.jobs.get(job_id)
             if job is None:
@@ -1058,12 +1501,22 @@ class AuditJobs:
             job["cancel"].clear()
             job["status"] = "running"
             job["updated_at"] = _utc_now()
-            job["progress"]["phase"] = "follow_up"
+            job["progress"] = {
+                "checked": len(job["report"].get("references") or []),
+                "total": len(job["entries"]),
+                "phase": "follow_up",
+                "follow_up_done": 0,
+                "follow_up_total": len(target_keys),
+            }
             job["report"]["run"].update(execution_status="running", completed=False)
             job["report"]["coverage"]["input_complete"] = False
             if self.snapshots.state_dir is not None:
-                version, encoded = self._serialize_snapshot_locked(job)
-                self._write_snapshot(job_id, version, encoded)
+                write_payload = self._serialize_snapshot_locked(job)
+            else:
+                self._bump_version_locked(job)
+
+        if write_payload is not None:
+            self._write_snapshot(job_id, write_payload[0], write_payload[1])
 
         self.pool.submit(self._run_followup_job, job_id, target_keys, rt)
         return {"id": job_id, "status": "running", "target_keys": target_keys}
@@ -1083,6 +1536,9 @@ class AuditJobs:
             raise ValueError("mode must be 'preview' or 'apply'")
         selections = payload.get("selections") or []
         rerun = bool(payload.get("rerun", False))
+        supplied_fp = payload.get("base_fingerprint")
+        if supplied_fp is not None and not isinstance(supplied_fp, str):
+            raise ValueError("base_fingerprint must be a string")
 
         with self._lock:
             job = self._completed_job_locked(job_id)
@@ -1092,6 +1548,17 @@ class AuditJobs:
             filename = job["filename"]
             raw_bib = job["raw_bib"] or render_entries_bibtex(entries)
             settings = copy.deepcopy(job.get("settings") or {})
+            if supplied_fp:
+                cached = job.get("_plan_cache")
+                expected_fp = (
+                    cached[2]
+                    if cached is not None and cached[0] == job["version"]
+                    else fingerprint(entries, report)
+                )
+                if supplied_fp != expected_fp:
+                    raise RevisionConflictError(
+                        "Parent report changed since revision preview opened; refresh and retry"
+                    )
 
         revised_entries, changes = build_revision_changes(
             entries, report, selections, lang=lang
@@ -1103,11 +1570,19 @@ class AuditJobs:
             write_payload: tuple[int, str] | None = None
             with self._lock:
                 job = self._completed_job_locked(job_id)
+                if supplied_fp:
+                    current_fp = fingerprint(job["entries"], job["report"])
+                    if supplied_fp != current_fp:
+                        raise RevisionConflictError(
+                            "Parent report changed since revision preview opened; refresh and retry"
+                        )
                 job["patched_bib"] = bib_patch["patched_bib"]
                 job["latest_diff"] = bib_patch["unified_diff"]
                 job["updated_at"] = _utc_now()
                 if self.snapshots.state_dir is not None:
                     write_payload = self._serialize_snapshot_locked(job)
+                else:
+                    self._bump_version_locked(job)
             if write_payload is not None:
                 self._write_snapshot(job_id, write_payload[0], write_payload[1])
 
@@ -1180,6 +1655,8 @@ class AuditJobs:
             acks_copy = copy.deepcopy(job["acknowledgements"])
             if self.snapshots.state_dir is not None:
                 write_payload = self._serialize_snapshot_locked(job)
+            else:
+                self._bump_version_locked(job)
 
         if write_payload is not None:
             self._write_snapshot(job_id, write_payload[0], write_payload[1])
@@ -1289,7 +1766,9 @@ class AuditJobs:
 
         write_payload: tuple[int, str] | None = None
         with self._lock:
-            job = self.jobs[job_id]
+            job = self.jobs.get(job_id)
+            if job is None:
+                return outcome
             existing = job.get("claim_checks")
             if (
                 requested_keys is not None
@@ -1323,6 +1802,8 @@ class AuditJobs:
             job["updated_at"] = _utc_now()
             if self.snapshots.state_dir is not None:
                 write_payload = self._serialize_snapshot_locked(job)
+            else:
+                self._bump_version_locked(job)
         if write_payload is not None:
             self._write_snapshot(job_id, write_payload[0], write_payload[1])
         return outcome
@@ -1470,12 +1951,18 @@ class AuditJobs:
 
     def _restore(self) -> None:
         now = time.time()
+        max_jobs = self._max_jobs()
+        retention_seconds = self._retention_seconds()
         for path, record in self.snapshots.load():
             try:
                 job_id = str(record["id"])
                 if path != self.snapshots.path(job_id):
                     continue
-                if len(self.jobs) >= MAX_JOBS or (now - float(record["created"])) > JOB_RETENTION_SECONDS:
+                pinned = bool(record.get("pinned", False))
+                if not pinned and (
+                    len(self.jobs) >= max_jobs
+                    or (now - float(record["created"])) > retention_seconds
+                ):
                     self.snapshots.delete(job_id)
                     continue
                 entries = validate_entries(record["entries"])
@@ -1535,10 +2022,11 @@ class AuditJobs:
                     "latest_diff": str(record.get("latest_diff") or ""),
                     "follow_up_enabled": bool(record.get("follow_up_enabled", True)),
                     "initial_audit_completed": initial_audit_completed,
+                    "pinned": pinned,
                     "revision_context": copy.deepcopy(report.get("run", {}).get("revision")),
                     "citation_contexts": copy.deepcopy(record.get("citation_contexts") or {}),
                     "claim_checks": copy.deepcopy(report.get("claim_checks")),
-                    "settings": {},
+                    "settings": _persisted_settings(record.get("settings")),
                     "acknowledgements": dict(record.get("acknowledgements") or {}),
                     "progress": dict(
                         record.get("progress")
@@ -1551,6 +2039,7 @@ class AuditJobs:
                     "report": report,
                     "error": record.get("error"),
                     "version": 0,
+                    "_plan_cache": None,
                     "published": 0.0,
                     "cancel": threading.Event(),
                 }
@@ -1568,9 +2057,12 @@ class AuditJobs:
 __all__ = [
     "AuditJobs",
     "JOB_RETENTION_SECONDS",
+    "JobActiveError",
+    "JobNotCompletedError",
     "JobSnapshots",
     "MAX_ACTIVE_JOBS",
     "MAX_JOBS",
+    "RevisionConflictError",
     "make_report",
     "render_entries_bibtex",
     "validate_diagnostics",

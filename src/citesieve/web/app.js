@@ -217,6 +217,37 @@ const I18N = {
     "claim.llm": "AI 辅助比对",
     "claim.disclaimer": "提示：仅基于公开摘要，不构成全文判决；不改变原书目核验结论。",
     "claim.noResult": "未能找到该条目的正文引用上下文或公开摘要。",
+    "claim.manualLabel": "手动粘贴正文引用句（未检测到 .tex 引用上下文）",
+    "claim.manualPlaceholder": "粘贴正文中引用该文献的完整句子，点击右侧按钮对照公开摘要核查…",
+    "claim.manualRun": "核查所粘贴句子",
+    "claim.contextHint": "已提取 {count} 处正文引用",
+    "claim.noContextHint": "无 .tex 上下文（可手动粘贴句）",
+    "job.followProgress": "二轮补查中 ({done}/{total})",
+    "aria.brandHome": "引筛 CiteSieve 首页",
+    "aria.stepper": "核查步骤",
+    "aria.healthPill": "来源连通性状态",
+    "aria.langToggle": "切换中英文",
+    "aria.settingsOpen": "设置",
+    "aria.guideOpen": "使用说明",
+    "aria.errorClose": "关闭提示",
+    "aria.inputModeTabs": "导入方式",
+    "aria.mainTexSelect": "选择主 TeX 文件",
+    "aria.arxivInput": "arXiv、OpenReview 编号或 PDF 链接",
+    "aria.step2TexSelect": "切换主 TeX 文件",
+    "aria.triageGrid": "幻觉风险分诊筛选",
+    "aria.resultSearch": "搜索参考文献",
+    "aria.statusFilter": "按核验状态筛选",
+    "aria.closeEnrich": "收起补全面板",
+    "aria.enrichVenueStyle": "会刊名称风格",
+    "aria.closeRevision": "收起修订面板",
+    "aria.closeTasks": "关闭任务窗口",
+    "aria.historySearch": "按文件名搜索历史任务",
+    "aria.historyFilter": "按任务状态筛选",
+    "aria.closeSettings": "关闭设置",
+    "aria.closeGuide": "关闭说明",
+    "settings.placeholder.openalexKey": "留空则自动读取 OPENALEX_API_KEY",
+    "settings.placeholder.s2Key": "留空则自动读取 SEMANTIC_SCHOLAR_API_KEY",
+    "settings.placeholder.githubToken": "留空则自动读取 GITHUB_TOKEN",
     "claim.verdict.SUPPORTED": "摘要支持",
     "claim.verdict.PARTIALLY_SUPPORTED": "部分支持",
     "claim.verdict.NOT_IN_ABSTRACT": "摘要未提及",
@@ -651,6 +682,37 @@ const I18N = {
     "claim.llm": "AI-Assisted Check",
     "claim.disclaimer": "Note: Based on public abstract only — not a full-text verdict; does not alter metadata risk triage.",
     "claim.noResult": "No in-text citation context or public abstract available for this entry.",
+    "claim.manualLabel": "Paste citing sentence (no .tex context extracted)",
+    "claim.manualPlaceholder": "Paste the manuscript sentence citing this paper to compare against its public abstract…",
+    "claim.manualRun": "Check Pasted Claim",
+    "claim.contextHint": "{count} in-text citation(s) extracted",
+    "claim.noContextHint": "No .tex context (paste sentence manually)",
+    "job.followProgress": "Follow-up ({done}/{total})",
+    "aria.brandHome": "CiteSieve Home",
+    "aria.stepper": "Audit Steps",
+    "aria.healthPill": "Source Connectivity Status",
+    "aria.langToggle": "Switch Language",
+    "aria.settingsOpen": "Settings",
+    "aria.guideOpen": "Quick Guide",
+    "aria.errorClose": "Dismiss alert",
+    "aria.inputModeTabs": "Import Method",
+    "aria.mainTexSelect": "Select main TeX file",
+    "aria.arxivInput": "arXiv ID, OpenReview ID, or PDF URL",
+    "aria.step2TexSelect": "Switch main TeX file",
+    "aria.triageGrid": "Hallucination risk triage filters",
+    "aria.resultSearch": "Search references",
+    "aria.statusFilter": "Filter by verification status",
+    "aria.closeEnrich": "Close enrich panel",
+    "aria.enrichVenueStyle": "Venue name style",
+    "aria.closeRevision": "Close revision panel",
+    "aria.closeTasks": "Close tasks dialog",
+    "aria.historySearch": "Search history by filename",
+    "aria.historyFilter": "Filter jobs by status",
+    "aria.closeSettings": "Close settings",
+    "aria.closeGuide": "Close guide",
+    "settings.placeholder.openalexKey": "Leave blank to use server OPENALEX_API_KEY",
+    "settings.placeholder.s2Key": "Leave blank to use server SEMANTIC_SCHOLAR_API_KEY",
+    "settings.placeholder.githubToken": "Leave blank to use server GITHUB_TOKEN",
     "claim.verdict.SUPPORTED": "Supported",
     "claim.verdict.PARTIALLY_SUPPORTED": "Partially Supported",
     "claim.verdict.NOT_IN_ABSTRACT": "Not in Abstract",
@@ -1730,8 +1792,8 @@ function normalizeClaimItems(payload, key = "", lang = "zh") {
   const toneForVerdict = (verdict) => {
     const v = String(verdict || "UNVERIFIED").toUpperCase();
     if (v === "SUPPORTED" || v === "LEXICAL_MATCH") return "supported";
-    if (v === "PARTIALLY_SUPPORTED" || v === "LOW_OVERLAP") return "partial";
-    if (v === "CONTRADICTED" || v === "NUMERIC_MISMATCH_HINT") return "contradicted";
+    if (v === "PARTIALLY_SUPPORTED" || v === "LOW_OVERLAP" || v === "NUMERIC_MISMATCH_HINT") return "partial";
+    if (v === "CONTRADICTED") return "contradicted";
     return "neutral";
   };
 
@@ -1910,6 +1972,7 @@ function initWorkbench() {
     expandedKeys: new Set(),
     investigations: new Map(),
     claimChecks: new Map(),
+    manualClaimTexts: new Map(),
     compareCache: new Map(),
     enrichOpen: false,
     lastEnrichedBib: "",
@@ -2061,7 +2124,7 @@ function initWorkbench() {
     $("error-banner").hidden = true;
   }
 
-  async function apiJson(path, { method = "GET", body = null } = {}) {
+  async function apiJson(path, { method = "GET", body = null, allowNotModified = false } = {}) {
     const hasBody = body !== null && body !== undefined;
     const needsToken = method !== "GET" || path.startsWith("/api/jobs");
     // A fast click after reload can precede the bootstrap response.
@@ -2076,6 +2139,9 @@ function initWorkbench() {
       body: hasBody ? JSON.stringify(body) : undefined,
       cache: "no-store",
     });
+    if (allowNotModified && response.status === 304) {
+      return null;
+    }
     const text = await response.text();
     let data = {};
     try {
@@ -2126,6 +2192,14 @@ function initWorkbench() {
     for (const node of document.querySelectorAll("[data-i18n]")) {
       const key = node.getAttribute("data-i18n");
       if (key) node.textContent = t(key);
+    }
+    for (const node of document.querySelectorAll("[data-i18n-aria]")) {
+      const key = node.getAttribute("data-i18n-aria");
+      if (key) node.setAttribute("aria-label", t(key));
+    }
+    for (const node of document.querySelectorAll("[data-i18n-placeholder]")) {
+      const key = node.getAttribute("data-i18n-placeholder");
+      if (key) node.placeholder = t(key);
     }
     $("result-search").placeholder = t("input.searchPlaceholder");
     $("arxiv-id-input").placeholder = t("arxiv.placeholder");
@@ -2763,8 +2837,22 @@ function initWorkbench() {
     clearTimeout(state.pollTimer);
     if (!jobId || state.jobId !== jobId) return;
     try {
-      const snapshot = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const knownVersion =
+        state.job && state.job.id === jobId && Number.isInteger(state.job.version) && state.job.version > 0
+          ? state.job.version
+          : null;
+      const pollUrl = knownVersion !== null
+        ? `/api/jobs/${encodeURIComponent(jobId)}?since_version=${knownVersion}`
+        : `/api/jobs/${encodeURIComponent(jobId)}`;
+      const snapshot = await apiJson(pollUrl, { allowNotModified: true });
       if (state.jobId !== jobId) return;
+      if (snapshot === null) {
+        if (state.job?.status === "queued" || state.job?.status === "running") {
+          state.busy = true;
+          state.pollTimer = setTimeout(() => pollJob(jobId, 0), 900);
+        }
+        return;
+      }
       const changed = Object.keys(state.acknowledgements).filter((key) =>
         state.acknowledgements[key]?.acknowledged && snapshot.acknowledgements?.[key]?.acknowledged === false);
       if (changed.length) toast(t("review.reset", { n: changed.length }));
@@ -2823,6 +2911,7 @@ function initWorkbench() {
     state.expandedKeys.clear();
     state.investigations.clear();
     state.claimChecks.clear();
+    state.manualClaimTexts.clear();
     state.enrichOpen = false;
     state.lastEnrichedBib = "";
     state.lastEnrichedDiff = "";
@@ -2873,11 +2962,20 @@ function initWorkbench() {
     $("job-filename").textContent = job.filename || report.run?.selected_input || "references.bib";
     const statusPill = $("job-status-pill");
     statusPill.className = `status-pill${isRunning ? " is-running" : job.status === "failed" ? " is-failed" : ""}`;
+    const hasFollowUpCounts =
+      progress.phase === "follow_up" &&
+      Number.isInteger(progress.follow_up_total) &&
+      progress.follow_up_total > 0;
     if (job.status === "running") {
-      statusPill.textContent = t("job.running", {
-        checked: progress.checked ?? refs.length,
-        total: progress.total ?? refs.length,
-      });
+      statusPill.textContent = hasFollowUpCounts
+        ? t("job.followProgress", {
+            done: progress.follow_up_done ?? 0,
+            total: progress.follow_up_total,
+          })
+        : t("job.running", {
+            checked: progress.checked ?? refs.length,
+            total: progress.total ?? refs.length,
+          });
     } else {
       statusPill.textContent = t(`job.${job.status}`) || job.status;
     }
@@ -2963,10 +3061,18 @@ function initWorkbench() {
       total: progress.total ?? refs.length,
     });
     $("audit-note").textContent = demo ? t("demo.note")
-      : isRunning ? t(progress.phase === "follow_up" ? "job.follow" : "job.wait")
+      : isRunning
+        ? hasFollowUpCounts
+          ? t("job.followProgress", {
+              done: progress.follow_up_done ?? 0,
+              total: progress.follow_up_total,
+            })
+          : t(progress.phase === "follow_up" ? "job.follow" : "job.wait")
       : complete ? "" : t("job.partial");
     $("audit-progress").hidden = !isRunning;
-    if (isRunning && progress.total && progress.phase !== "follow_up") {
+    if (isRunning && hasFollowUpCounts) {
+      $("audit-progress").value = 100 * (progress.follow_up_done || 0) / progress.follow_up_total;
+    } else if (isRunning && progress.total && progress.phase !== "follow_up") {
       $("audit-progress").value = 100 * (progress.checked || 0) / progress.total;
     } else {
       $("audit-progress").removeAttribute("value");
@@ -3083,9 +3189,15 @@ function initWorkbench() {
     }
 
     // Run details & diagnostics drawer (single collapsible summary)
-    const pct = progress.total ? Math.min(100, Math.round(((progress.checked || 0) / progress.total) * 100)) : isRunning ? 10 : 100;
+    const pct = hasFollowUpCounts
+      ? Math.min(100, Math.round(((progress.follow_up_done || 0) / progress.follow_up_total) * 100))
+      : progress.total
+        ? Math.min(100, Math.round(((progress.checked || 0) / progress.total) * 100))
+        : isRunning ? 10 : 100;
     $("run-phase-label").textContent = progress.phase || job.status || "";
-    $("run-progress-count").textContent = `${progress.checked ?? refs.length} / ${progress.total ?? refs.length}`;
+    $("run-progress-count").textContent = hasFollowUpCounts
+      ? `${progress.follow_up_done ?? 0} / ${progress.follow_up_total}`
+      : `${progress.checked ?? refs.length} / ${progress.total ?? refs.length}`;
     $("run-progress-fill").value = pct;
 
     const diagnosticsList = Array.isArray(report.diagnostics) ? report.diagnostics : [];
@@ -3358,12 +3470,25 @@ function initWorkbench() {
 
     const actionRow = el("div", { className: "ref-card-actions" }, [expandBtn, copyBibBtn]);
 
-    const claimBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary btn-xs btn-claim-check",
-      textContent: t("claim.action"),
-      onClick: () => runClaimCheck(ref, claimBtn),
-    });
+    const contextCount = getCitationContextCount(ref.key);
+    const claimBtnChildren = [t("claim.action")];
+    if (contextCount > 0) {
+      claimBtnChildren.push(
+        el("span", { className: "claim-context-badge", textContent: String(contextCount) })
+      );
+    }
+    const claimBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-secondary btn-xs btn-claim-check",
+        title: contextCount > 0
+          ? t("claim.contextHint", { count: contextCount })
+          : t("claim.noContextHint"),
+        onClick: () => runClaimCheck(ref, claimBtn),
+      },
+      claimBtnChildren
+    );
     if (!state.job.isDemo) actionRow.append(claimBtn);
 
     if (level === "high" || level === "medium" || level === "unknown") {
@@ -3412,7 +3537,7 @@ function initWorkbench() {
     const claimState = state.claimChecks.get(ref.key);
     if (claimState) {
       const claimItems = normalizeClaimItems(claimState.raw, ref.key, state.lang);
-      card.append(buildClaimCheckBox(claimItems));
+      card.append(buildClaimCheckBox(claimItems, ref));
     }
 
     const investigation = state.investigations.get(ref.key);
@@ -3717,12 +3842,18 @@ function initWorkbench() {
     return box;
   }
 
-  function buildClaimCheckBox(items) {
+  function getCitationContextCount(key) {
+    const jobCounts = state.job?.citation_context_counts;
+    if (jobCounts && typeof jobCounts[key] === "number") return jobCounts[key];
+    const localCtxs = state.citationContexts?.[key];
+    if (Array.isArray(localCtxs)) return localCtxs.length;
+    return 0;
+  }
+
+  function buildClaimCheckBox(items, ref = null) {
     const box = el("div", { className: "claim-check-box" });
     if (!items.length) {
       box.append(el("p", { className: "meta-muted", textContent: t("claim.noResult") }));
-      box.append(el("p", { className: "claim-disclaimer", textContent: t("claim.disclaimer") }));
-      return box;
     }
 
     for (const item of items) {
@@ -3769,12 +3900,53 @@ function initWorkbench() {
       box.append(entryNode);
     }
 
+    const refKey = ref?.key || items[0]?.key || "";
+    const needsManualContext =
+      ref &&
+      !state.job?.isDemo &&
+      (getCitationContextCount(refKey) === 0 ||
+        items.some((it) => !it.claimQuote || it.verdict === "NO_CONTEXT"));
+    if (needsManualContext) {
+      const textarea = el("textarea", {
+        className: "claim-manual-input",
+        rows: "2",
+        placeholder: t("claim.manualPlaceholder"),
+        "aria-label": t("claim.manualLabel"),
+      });
+      textarea.value = state.manualClaimTexts.get(refKey) || "";
+      textarea.addEventListener("input", () => {
+        state.manualClaimTexts.set(refKey, textarea.value);
+      });
+      const submitBtn = el("button", {
+        type: "button",
+        className: "btn btn-secondary btn-xs",
+        textContent: t("claim.manualRun"),
+        onClick: () => {
+          const text = textarea.value.trim();
+          if (!text) {
+            textarea.focus();
+            return;
+          }
+          state.manualClaimTexts.set(refKey, text);
+          runClaimCheck(ref, submitBtn, text);
+        },
+      });
+      box.append(
+        el("div", { className: "claim-manual-form" }, [
+          el("label", { className: "field-micro-label", textContent: t("claim.manualLabel") }),
+          textarea,
+          el("div", { className: "claim-manual-actions" }, [submitBtn]),
+        ])
+      );
+    }
+
     box.append(el("p", { className: "claim-disclaimer", textContent: items[0]?.disclaimer || t("claim.disclaimer") }));
     return box;
   }
 
-  async function runClaimCheck(ref, button) {
+  async function runClaimCheck(ref, button, manualSentence = "") {
     if (!state.jobId) return;
+    const origLabel = button.textContent;
     button.disabled = true;
     button.textContent = t("claim.checking");
     const generation = state.jobGeneration;
@@ -3784,6 +3956,20 @@ function initWorkbench() {
         keys: [ref.key],
         lang: state.lang,
       };
+      const pasted = String(manualSentence || state.manualClaimTexts.get(ref.key) || "").trim();
+      if (pasted && (manualSentence || getCitationContextCount(ref.key) === 0)) {
+        body.contexts = {
+          [ref.key]: [
+            {
+              file: "manual",
+              line: 0,
+              section: "",
+              sentence: pasted,
+              context: pasted,
+            },
+          ],
+        };
+      }
       if (settings.provider?.enabled) body.provider = settings.provider;
       const resp = await apiJson(`/api/jobs/${encodeURIComponent(state.jobId)}/claims`, {
         method: "POST",
@@ -3798,7 +3984,7 @@ function initWorkbench() {
       showError(err.message, { showSettings: /api|key|provider/i.test(err.message) });
     } finally {
       button.disabled = false;
-      button.textContent = t("claim.action");
+      button.textContent = origLabel || t("claim.action");
     }
   }
 
@@ -4096,9 +4282,13 @@ function initWorkbench() {
     clearError();
     const generation = state.jobGeneration;
     try {
+      const reviseBody = { mode, selections, rerun };
+      if (state.job?.base_fingerprint) {
+        reviseBody.base_fingerprint = state.job.base_fingerprint;
+      }
       const resp = await apiJson(`/api/jobs/${encodeURIComponent(state.jobId)}/revise`, {
         method: "POST",
-        body: { mode, selections, rerun },
+        body: reviseBody,
       });
       if (generation !== state.jobGeneration) return;
       const patch = resp.bib_patch || {};

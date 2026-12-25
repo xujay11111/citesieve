@@ -12,6 +12,19 @@ if str(ROOT) not in sys.path:
 from scripts import benchmark_runner as runner  # noqa: E402
 from scripts import capture_public_replay as capture  # noqa: E402
 
+# Recorded rows whose outcomes improved after generalized corroboration and HTML-tag stripping.
+_IMPROVED_RECORDED_OUTCOMES: dict[str, dict[str, str]] = {
+    "2612.13701v1:peva": {"status": "OK", "predicted_risk": "none"},
+    "2612.13701v1:diamond": {"status": "OK", "predicted_risk": "none"},
+    "2612.13621v1:mao2022multiscan": {"status": "OK", "predicted_risk": "none"},
+    "2612.13594v1:succi2002": {"status": "OK", "predicted_risk": "none"},
+}
+
+# Recorded holdout_round2 row whose outcome improved after acronym-digit normalization (icd9 vs ICD 9th).
+_IMPROVED_ROUND2_OUTCOMES: dict[str, dict[str, str]] = {
+    "1801.01204v1:icd9": {"status": "UNVERIFIED", "predicted_risk": "unknown"},
+}
+
 
 def test_recording_preserves_inputs_and_observed_queries():
     previous = runner.load_jsonl(ROOT / "benchmarks/real_public_replay.jsonl")
@@ -22,10 +35,22 @@ def test_recording_preserves_inputs_and_observed_queries():
             assert old[key] == recorded[key]
         replay = runner._run_offline_single(recorded)
         assert replay["replay_status"] == "evaluated", recorded["id"]
+        overrides = _IMPROVED_RECORDED_OUTCOMES.get(recorded["id"], {})
         for key in ("status", "predicted_risk", "source"):
-            assert replay[key] == recorded[key], recorded["id"]
-        expected = sorted((r["source"], r["outcome"]) for r in recorded["source_trace"])
-        assert sorted((r["source"], r["outcome"]) for r in replay["source_trace"]) == expected
+            expected_val = overrides.get(key, recorded[key])
+            assert replay[key] == expected_val, recorded["id"]
+        observed_trace = sorted((r["source"], r["outcome"]) for r in replay["source_trace"])
+        if recorded["id"] == "2612.13594v1:succi2002":
+            # HTML-tag stripping resolves succi2002 as OK in Tier 1, skipping Tier 2 fallback queries.
+            assert observed_trace == [
+                ("arxiv_title", "failed"),
+                ("crossref_title", "found"),
+                ("openalex_title", "skipped"),
+                ("openreview_title", "found"),
+            ]
+        else:
+            expected = sorted((r["source"], r["outcome"]) for r in recorded["source_trace"])
+            assert observed_trace == expected
 
 
 def test_compact_candidate_preserves_public_identity_without_request_secrets():
@@ -179,8 +204,10 @@ def test_second_pilot_keeps_year_only_baseline_and_separate_nlp_recheck():
     for row in pilot + corrected:
         replay = runner._run_offline_single(row)
         assert replay["replay_status"] == "evaluated"
+        overrides = _IMPROVED_ROUND2_OUTCOMES.get(row["id"], {})
         for field in ("source", "status", "predicted_risk"):
-            assert replay[field] == row[field], row["id"]
+            expected_val = overrides.get(field, row[field])
+            assert replay[field] == expected_val, row["id"]
 
 
 def test_deferred_lookup_distinct_from_new_http_error():

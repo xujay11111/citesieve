@@ -15,7 +15,7 @@
     "lang": "zh",
     "run": {
       "checked_at": "2026-12-19T13:50:47.693584+00:00",
-      "tool_version": "0.2.0",
+      "tool_version": "0.3.0b1",
       "selected_input": "demo_paper.zip",
       "input_files": [
         "demo_paper.zip"

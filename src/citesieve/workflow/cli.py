@@ -712,12 +712,21 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     console = Console()
     cache_dir = None if args.no_cache else _default_cache_dir()
     state_dir = None if args.no_history else _default_state_dir()
+    raw_origins = str(getattr(args, "allowed_origins", "") or "")
+    allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    norm_host = str(args.host or "127.0.0.1").strip("[]").casefold()
+    if norm_host not in {"127.0.0.1", "localhost", "::1"}:
+        console.print(
+            "[bold yellow]Warning:[/bold yellow] Binding CiteSieve Workbench to non-loopback host "
+            f"[yellow]{rich_escape(str(args.host))}[/yellow]. Ensure network access is trusted or behind authenticated reverse proxy."
+        )
     server = create_server(
         host=args.host,
         port=args.port,
         cache_dir=cache_dir,
         state_dir=state_dir,
         allow_private_provider=bool(args.allow_private_provider),
+        allowed_origins=allowed_origins or None,
     )
     console.print(
         f"[bold green]CiteSieve Workbench[/bold green] v{__version__} listening on "
@@ -869,6 +878,30 @@ def _cmd_enrich(args: argparse.Namespace) -> int:
 
     with sources.use_runtime(rt):
         results = verify_entries(entries, max_workers=max(1, args.workers), lang=lang)
+        if not getattr(args, "no_followup", False):
+            by_key = {e["ID"]: e for e in entries}
+            targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
+            if targets:
+                fu_workers = max(1, min(args.workers, len(targets)))
+
+                def _run_fu_item(idx: int) -> tuple[int, dict[str, Any]]:
+                    res = results[idx]
+                    try:
+                        updated = review_reference(by_key[res["key"]], res, lang=lang)
+                    except Exception as exc:
+                        updated = unverified_follow_up(res, exc, lang=lang)
+                    return idx, updated
+
+                if fu_workers == 1:
+                    for idx in targets:
+                        slot, updated = _run_fu_item(idx)
+                        results[slot] = updated
+                else:
+                    with ThreadPoolExecutor(max_workers=fu_workers) as pool:
+                        futs = [sources.submit_in_context(pool, _run_fu_item, idx) for idx in targets]
+                        for fut in as_completed(futs):
+                            slot, updated = fut.result()
+                            results[slot] = updated
         core.annotate_results(results, lang=lang)
         changes = core.plan_enrichment_changes(
             entries,
@@ -1027,6 +1060,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Permit non-loopback private network LLM provider URLs",
     )
+    p_serve.add_argument(
+        "--allowed-origins",
+        default="",
+        help="Comma-separated allowed Origin URLs when exposing Workbench beyond loopback (e.g. https://citesieve.example)",
+    )
     p_serve.set_defaults(func=_cmd_serve)
 
     # mcp
@@ -1077,6 +1115,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_enrich.add_argument("--lang", default="zh", choices=["zh", "en"], help="Language (zh|en)")
     p_enrich.add_argument("--workers", type=int, default=4, help="Concurrent verification workers")
     p_enrich.add_argument("--no-cache", action="store_true", help="Disable metadata disk cache")
+    p_enrich.add_argument("--no-followup", action="store_true", help="Skip second-pass follow-up")
     p_enrich.add_argument("--email", default="", help="Polite contact email for Crossref API")
     p_enrich.set_defaults(func=_cmd_enrich)
 

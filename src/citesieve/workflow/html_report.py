@@ -6,6 +6,7 @@ import html
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from citesieve import core
 from citesieve.core.submitted_links import visible_submitted_links
 from citesieve.i18n import normalize_lang, risk_label, status_label, t
 from citesieve.models import ENTRY_STATUSES, RISK_LEVELS, RISK_ORDER
@@ -233,7 +234,7 @@ header.report-header h1 {
   color: var(--ink-muted);
 }
 
-.ref-card {
+.ref-card, .appendix-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-left: 4px solid var(--border);
@@ -241,13 +242,14 @@ header.report-header h1 {
   margin-bottom: 12px;
   overflow: hidden;
 }
+.appendix-card { border-left-color: var(--accent); }
 .ref-card[data-risk="high"] { border-left-color: var(--high); }
 .ref-card[data-risk="medium"] { border-left-color: var(--medium); }
 .ref-card[data-risk="low"] { border-left-color: var(--low); }
 .ref-card[data-risk="unknown"] { border-left-color: var(--unknown); }
 .ref-card[data-risk="none"] { border-left-color: var(--none); }
 
-.ref-card > summary {
+.ref-card > summary, .appendix-card > summary {
   list-style: none;
   cursor: pointer;
   padding: 14px 18px;
@@ -256,7 +258,39 @@ header.report-header h1 {
   gap: 10px;
   align-items: baseline;
 }
-.ref-card > summary::-webkit-details-marker { display: none; }
+.ref-card > summary::-webkit-details-marker,
+.appendix-card > summary::-webkit-details-marker { display: none; }
+.patch-snippet-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 6px;
+}
+.copy-bib-btn {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.copy-bib-btn:hover { border-color: var(--accent); color: var(--accent); }
+pre.patch-snippet {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .ref-key {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 600;
@@ -415,6 +449,22 @@ _SCRIPT = """
       });
     });
   }
+
+  Array.prototype.slice.call(document.querySelectorAll(".copy-bib-btn")).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var targetId = btn.getAttribute("data-copy-target");
+      var el = targetId ? document.getElementById(targetId) : null;
+      if (!el) return;
+      var orig = btn.textContent;
+      var copied = btn.getAttribute("data-copied-label") || "Copied";
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(el.textContent || "").then(function () {
+          btn.textContent = copied;
+          setTimeout(function () { btn.textContent = orig; }, 1500);
+        });
+      }
+    });
+  });
 })();
 """
 
@@ -923,7 +973,7 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
                 f"({canon_lbl}: <code>{canon_esc}</code>) — {reason_esc}</li>"
             )
         dup_html = (
-            '<details class="ref-card" data-risk="low">'
+            '<details class="appendix-card">'
             f"<summary><span class=\"ref-title\">{_esc(dup_heading)}</span></summary>"
             f'<div class="card-body"><ul>{"".join(dup_items)}</ul></div>'
             "</details>"
@@ -957,11 +1007,108 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
         )
         th_cells = "".join(f"<th>{_esc(c)}</th>" for c in h_cols)
         claim_html = (
-            '<details class="ref-card" data-risk="low" open>'
+            '<details class="appendix-card" open>'
             f"<summary><span class=\"ref-title\">{_esc(cc_heading)}</span></summary>"
             '<div class="card-body">'
             f'<div class="disclaimer">{cc_disc}</div>'
             f'<table class="diff-table"><thead><tr>{th_cells}</tr></thead><tbody>{"".join(cc_rows)}</tbody></table>'
+            "</div>"
+            "</details>"
+        )
+
+    fixes_html = ""
+    try:
+        plan = core.build_review_plan(report, lang=lang)
+    except Exception:
+        plan = {}
+    rec_rows: list[tuple[str, str, str, str, str]] = []
+    recs_by_key: dict[str, dict[str, str]] = {}
+    for item in list(plan.get("items") or []) + list(plan.get("partial_appendix") or []):
+        item_key = str(item.get("key") or "")
+        if not item_key:
+            continue
+        item_recs = list(item.get("recommendations") or [])
+        if item_recs:
+            for rec in item_recs:
+                fld = str(rec.get("field") or "").strip()
+                to_val = str(rec.get("to") or "").strip()
+                if not fld or not to_val:
+                    continue
+                from_val = str(rec.get("from") or "")
+                reason = str(rec.get("reason") or "")
+                rec_rows.append((item_key, fld, from_val, to_val, reason))
+                recs_by_key.setdefault(item_key, {})[fld] = to_val
+        else:
+            usable_opts = [
+                opt for opt in (item.get("options") or [])
+                if isinstance(opt, dict) and not opt.get("blocked_reasons")
+            ]
+            if len(usable_opts) == 1:
+                opt = usable_opts[0]
+                opt_fields = opt.get("fields") or {}
+                orig_f = item.get("original_fields") or {}
+                label = str(opt.get("label") or opt.get("source") or "")
+                for fld in ("year", "doi", "eprint", "title", "author"):
+                    to_val = str(opt_fields.get(fld) or "").strip()
+                    from_val = str(orig_f.get(fld) or "").strip()
+                    if to_val and to_val != from_val:
+                        rec_rows.append((item_key, fld, from_val, to_val, label))
+                        recs_by_key.setdefault(item_key, {})[fld] = to_val
+    if rec_rows:
+        ref_by_key = {str(r.get("key") or ""): r for r in references}
+        bib_blocks: list[str] = []
+        for item_key, field_updates in recs_by_key.items():
+            ref_obj = ref_by_key.get(item_key) or {}
+            orig_fields = dict(ref_obj.get("original_fields") or {})
+            merged = {
+                k: str(v).strip()
+                for k, v in orig_fields.items()
+                if not str(k).startswith("_") and str(k) not in {"ID", "ENTRYTYPE"} and str(v or "").strip()
+            }
+            merged.update(field_updates)
+            etype = str(
+                field_updates.get("ENTRYTYPE") or orig_fields.get("ENTRYTYPE") or "misc"
+            ).strip() or "misc"
+            merged.pop("ENTRYTYPE", None)
+            lines = [f"  {k} = {{{v}}}," for k, v in merged.items() if v]
+            block = f"@{etype}{{{item_key},\n" + "\n".join(lines) + "\n}"
+            bib_blocks.append(block)
+        bib_snippet = "\n\n".join(bib_blocks)
+        fix_heading = (
+            f"建议修订与 BibTeX 片段（{len(rec_rows)} 处修改）"
+            if lang == "zh"
+            else f"Suggested Fixes & BibTeX Snippet ({len(rec_rows)} edit(s))"
+        )
+        copy_lbl = "复制 BibTeX" if lang == "zh" else "Copy BibTeX"
+        copied_lbl = "已复制" if lang == "zh" else "Copied"
+        snip_lbl = "修订后 BibTeX 预览" if lang == "zh" else "Suggested BibTeX Snippet"
+        fix_cols = (
+            ["引用键", "字段", "原值", "建议值", "说明"]
+            if lang == "zh"
+            else ["Key", "Field", "Current", "Suggested", "Reason"]
+        )
+        fix_th = "".join(f"<th>{_esc(c)}</th>" for c in fix_cols)
+        fix_trs = "".join(
+            "<tr>"
+            f"<td><code>{_esc(k)}</code></td>"
+            f"<td><strong>{_esc(f)}</strong></td>"
+            f"<td>{_esc(_fmt_cell(frm, lang))}</td>"
+            f"<td>{_esc(to)}</td>"
+            f"<td>{_esc(rsn)}</td>"
+            "</tr>"
+            for k, f, frm, to, rsn in rec_rows
+        )
+        fixes_html = (
+            '<details class="appendix-card">'
+            f"<summary><span class=\"ref-title\">{_esc(fix_heading)}</span></summary>"
+            '<div class="card-body">'
+            f'<table class="diff-table"><thead><tr>{fix_th}</tr></thead><tbody>{fix_trs}</tbody></table>'
+            '<div class="patch-snippet-head">'
+            f"<strong>{_esc(snip_lbl)}</strong>"
+            f'<button type="button" class="copy-bib-btn" data-copy-target="cg-suggested-bib" '
+            f'data-copied-label="{_esc(copied_lbl)}">{_esc(copy_lbl)}</button>'
+            "</div>"
+            f'<pre class="patch-snippet" id="cg-suggested-bib">{_esc(bib_snippet)}</pre>'
             "</div>"
             "</details>"
         )
@@ -1027,6 +1174,7 @@ def render_html_report(report: dict[str, Any], *, lang: str = "zh") -> str:
         "</section>\n"
         f"{dup_html}\n"
         f"{claim_html}\n"
+        f"{fixes_html}\n"
         f"{diag_html}\n"
         "</main>\n"
         f"<script>{_SCRIPT}</script>\n"

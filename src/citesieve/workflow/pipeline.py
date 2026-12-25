@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -118,6 +118,29 @@ def is_non_paper_url_entry(entry: dict[str, Any]) -> bool:
     if _NON_PAPER_PATH_RE.search(parsed.path or ""):
         return True
     return False
+
+
+def _search_with_rows(
+    fn: Callable[..., list[dict[str, Any]]],
+    title: str,
+    *,
+    rows: int = 10,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Query with rows=10 so Pass-2 follow-up reuses Pass-1 cache, slicing top-5 for Pass 1."""
+    try:
+        results = fn(title, rows=rows)
+    except TypeError:
+        results = fn(title)
+    return list(results or [])[:limit]
+
+
+def _clean_pmid(entry: dict[str, Any]) -> str:
+    raw = str(entry.get("pmid") or "").strip()
+    if not raw:
+        return ""
+    m = re.search(r"\b(\d{4,10})\b", raw)
+    return m.group(1) if m else ""
 
 
 def _submit_with_runtime(
@@ -566,7 +589,7 @@ def _verify_reference_impl(
                 return historical, historical.get("source", "arxiv")
         return initial_rec, current_source
 
-    # ── Phase 1: Identifier Routing (DOI → arXiv → Web/GitHub) ───────────────
+    # ── Phase 1: Identifier Routing (DOI → PMID → arXiv → Web/GitHub) ────────
     doi = str(entry.get("doi") or "").strip()
     if doi and not is_cancelled():
         norm_doi = core.normalize_doi(doi)
@@ -581,6 +604,18 @@ def _verify_reference_impl(
                 data = rec
                 source = rec.get("source") or src_name
                 break
+
+    pmid = _clean_pmid(entry)
+    fetch_pmid_fn = getattr(sources, "fetch_pmid", None)
+    if data is None and pmid and callable(fetch_pmid_fn) and not is_cancelled():
+        pmid_rec = lookup(
+            "europe_pmc_pmid",
+            lambda fn=fetch_pmid_fn, p=pmid: fn(p),
+            query=pmid,
+        )
+        if pmid_rec:
+            data = dict(pmid_rec)
+            source = data.get("source") or "europe_pmc"
 
     arxiv_id = entry_arxiv_id(entry)
     if arxiv_id and not is_cancelled():
@@ -814,37 +849,51 @@ def _verify_reference_impl(
         def run_tier(
             tier_specs: list[tuple[str, Callable[[], list[dict[str, Any]]], bool]],
         ) -> bool:
-            """Run a concurrent tier of search sources; return True if an OK match was found."""
+            """Run a concurrent tier of search sources via as_completed(); return True if an OK match was found."""
             nonlocal data, source, identifier_issue, identifier_issue_code, candidate_evidence
             nonlocal tied_candidates, corroborating_records
             if not tier_specs or is_cancelled():
                 return False
 
-            tier_results: dict[str, list[dict[str, Any]]] = {}
-            with ThreadPoolExecutor(max_workers=len(tier_specs)) as pool:
-                future_map = {
-                    name: _submit_with_runtime(
+            assessed_by_name: dict[
+                str,
+                list[tuple[list[dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]] | None]],
+            ] = {}
+            pool = ThreadPoolExecutor(max_workers=len(tier_specs))
+            future_to_name: dict[Future[Any], str] = {}
+            try:
+                future_to_name = {
+                    _submit_with_runtime(
                         pool,
                         lookup,
                         name,
                         fn,
                         query=title,
                         supplementary=supp,
-                    )
+                    ): name
                     for name, fn, supp in tier_specs
                 }
-                for name, _, _ in tier_specs:
+                for fut in as_completed(future_to_name):
                     if is_cancelled():
+                        for pending in future_to_name:
+                            pending.cancel()
                         break
-                    found = future_map[name].result() or []
-                    tier_results[name] = list(found)
+                    name = future_to_name[fut]
+                    found = list(fut.result() or [])
+                    local_assessed: list[
+                        tuple[list[dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]] | None]
+                    ] = []
+                    for cand in found:
+                        cand_copy = dict(cand)
+                        if not cand_copy.get("source"):
+                            cand_copy["source"] = name
+                        local_assessed.append(assess(cand_copy))
+                    assessed_by_name[name] = local_assessed
+            finally:
+                pool.shutdown(wait=not is_cancelled(), cancel_futures=is_cancelled())
 
             for name, _, _ in tier_specs:
-                for cand in tier_results.get(name, []):
-                    cand_copy = dict(cand)
-                    if not cand_copy.get("source"):
-                        cand_copy["source"] = name
-                    assessed_all.append(assess(cand_copy))
+                assessed_all.extend(assessed_by_name.get(name, ()))
 
             candidate_evidence = [ev for ev_list, _ in assessed_all for ev in ev_list]
             eligible = [choice for _, choice in assessed_all if choice is not None]
@@ -888,7 +937,11 @@ def _verify_reference_impl(
         # Tier 1: Crossref + OpenAlex (when not paused) + arXiv + OpenReview (v2+v1)
         # (+ Open Library for @book/@inbook/@booklet entries lacking DOI/arXiv)
         tier1: list[tuple[str, Callable[[], list[dict[str, Any]]], bool]] = [
-            ("crossref_title", lambda: sources.search_crossref_title(title), False),
+            (
+                "crossref_title",
+                lambda: _search_with_rows(sources.search_crossref_title, title, rows=10, limit=5),
+                False,
+            ),
         ]
         active_rt = sources.current_runtime() or rt
         if active_rt and active_rt.paused_source("api.openalex.org"):
@@ -905,7 +958,11 @@ def _verify_reference_impl(
                 )
         else:
             tier1.append(
-                ("openalex_title", lambda: sources.search_openalex_title(title), False)
+                (
+                    "openalex_title",
+                    lambda: _search_with_rows(sources.search_openalex_title, title, rows=10, limit=5),
+                    False,
+                )
             )
         tier1.extend(
             [
@@ -941,7 +998,11 @@ def _verify_reference_impl(
         # Tier 2 fallback: only when Tier 1 did NOT yield an OK match and not cancelled
         if not ok_found and not is_cancelled():
             tier2: list[tuple[str, Callable[[], list[dict[str, Any]]], bool]] = [
-                ("datacite_title", lambda: sources.search_datacite_title(title), False),
+                (
+                    "datacite_title",
+                    lambda: _search_with_rows(sources.search_datacite_title, title, rows=10, limit=5),
+                    False,
+                ),
                 ("acl_anthology_title", lambda: sources.search_acl_anthology(title), True),
                 ("dblp_title", lambda: sources.search_dblp(title), True),
                 (
@@ -1251,6 +1312,31 @@ def verify_entries(
                 prefetched_arxiv = sources.fetch_arxiv_batch(arxiv_ids) or {}
             except Exception:
                 prefetched_arxiv = {}
+
+        # Batch pre-fetch OpenAlex works when >=2 distinct DOIs exist to warm per-DOI cache
+        active_rt = sources.current_runtime()
+        distinct_dois = list(
+            dict.fromkeys(
+                norm_doi
+                for norm_doi in (
+                    core.normalize_doi(str(e.get("doi") or ""))
+                    for e in entries
+                )
+                if norm_doi
+            )
+        )
+        fetch_oa_batch = getattr(sources, "fetch_openalex_doi_batch", None)
+        if (
+            len(distinct_dois) >= 2
+            and not is_cancelled()
+            and callable(fetch_oa_batch)
+            and not getattr(active_rt, "offline", False)
+            and not (active_rt and active_rt.paused_source("api.openalex.org"))
+        ):
+            try:
+                fetch_oa_batch(distinct_dois)
+            except Exception:
+                pass
 
         workers = max(1, min(max_workers, len(entries)))
         ordered: list[dict[str, Any] | None] = [None] * len(entries)

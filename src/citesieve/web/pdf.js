@@ -5,19 +5,143 @@
   const normalize = (text) => String(text || "").normalize("NFKC")
     .toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
-  function matchedItems(items, reference) {
-    const fragments = items.map((item) => normalize(item.str));
-    const pageText = fragments.join("");
-    const target = normalize(reference);
-    if (target.length < 12) return [];
-    const first = pageText.indexOf(target);
-    if (first < 0 || pageText.indexOf(target, first + 1) >= 0) return [];
+  const ANCHOR_STOPWORDS = new Set([
+    "about", "after", "among", "based", "between", "from", "into", "over", "that",
+    "their", "there", "these", "this", "through", "under", "using", "with", "without",
+  ]);
+
+  function spanItems(items, fragments, startOffset, endOffset) {
     let offset = 0;
     return items.filter((item, i) => {
       const from = offset;
       offset += fragments[i].length;
-      return from < first + target.length && offset > first && offset > from;
+      return from < endOffset && offset > startOffset && offset > from;
     });
+  }
+
+  function extractFirstAuthorSurname(authorStr) {
+    const raw = String(authorStr || "").trim();
+    if (!raw) return "";
+    const first = raw.split(/\s+and\s+|,|;/i)[0].trim();
+    const parts = first.split(/\s+/).filter(Boolean);
+    if (!parts.length) return "";
+    const andIdx = raw.search(/\s+and\s+/i);
+    const commaIdx = raw.indexOf(",");
+    const candidate = commaIdx >= 0 && (andIdx < 0 || commaIdx < andIdx)
+      ? parts[0]
+      : parts[parts.length - 1];
+    const norm = normalize(candidate);
+    return norm.length >= 2 ? norm : "";
+  }
+
+  function extractTitleAnchors(titleStr) {
+    const normTitle = normalize(titleStr);
+    const prefix = normTitle.length >= 12 ? normTitle.slice(0, Math.min(20, normTitle.length)) : "";
+    const tokens = String(titleStr || "").normalize("NFKC").toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((tok) => tok.length >= 4 && !ANCHOR_STOPWORDS.has(tok));
+    return { prefix, tokens: tokens.slice(0, 6) };
+  }
+
+  function findAllOccurrences(haystack, needle) {
+    if (!needle) return [];
+    const positions = [];
+    let idx = haystack.indexOf(needle);
+    while (idx >= 0) {
+      positions.push(idx);
+      idx = haystack.indexOf(needle, idx + 1);
+    }
+    return positions;
+  }
+
+  function matchedItemsByAnchors(items, fragments, pageText, reference, refMeta) {
+    if (!refMeta || typeof refMeta !== "object") return [];
+    const orig = refMeta.original_fields || {};
+    const title = String(refMeta.bib_title || orig.title || "").trim();
+    const authors = String(refMeta.bib_authors || orig.author || "").trim();
+    const yearMatch = String(refMeta.bib_year || orig.year || reference || "").match(/\b(?:19|20)\d{2}\b/);
+    const year = yearMatch ? yearMatch[0] : "";
+    const surname = extractFirstAuthorSurname(authors);
+    const { prefix, tokens } = extractTitleAnchors(title);
+
+    if (!prefix && tokens.length < 2) return [];
+
+    // Prefer verbatim normalized title prefix; if split by column/line noise, fall back to longest leading token.
+    let primaryNeedle = prefix;
+    let primaryHits = primaryNeedle ? findAllOccurrences(pageText, primaryNeedle) : [];
+    let usedPrefix = primaryHits.length > 0;
+    if (!primaryHits.length && tokens.length >= 2) {
+      primaryNeedle = [...tokens.slice(0, 3)].sort((a, b) => b.length - a.length)[0];
+      primaryHits = findAllOccurrences(pageText, primaryNeedle);
+    }
+    if (!primaryHits.length) return [];
+
+    const windowMatches = [];
+    const maxSpan = 480;
+
+    for (const hit of primaryHits) {
+      const winStart = Math.max(0, hit - 180);
+      const winEnd = Math.min(pageText.length, hit + primaryNeedle.length + 300);
+      const slice = pageText.slice(winStart, winEnd);
+
+      const yearIdx = year ? slice.indexOf(year) : -1;
+      if (year && yearIdx < 0) continue;
+
+      const authorIdx = surname ? slice.indexOf(surname) : -1;
+      const matchedTokens = tokens.filter((tok) => slice.includes(tok));
+
+      let anchorCount = usedPrefix ? 1 : 0;
+      if (yearIdx >= 0) anchorCount += 1;
+      if (authorIdx >= 0) anchorCount += 1;
+      if (!usedPrefix && matchedTokens.length >= 2) anchorCount += 1;
+
+      const strongEnough = (usedPrefix && (authorIdx >= 0 || yearIdx >= 0))
+        || (authorIdx >= 0 && yearIdx >= 0 && matchedTokens.length >= 2);
+      if (!strongEnough || anchorCount < 2) continue;
+
+      let startOffset = hit;
+      let endOffset = hit + primaryNeedle.length;
+      if (authorIdx >= 0) {
+        startOffset = Math.min(startOffset, winStart + authorIdx);
+        endOffset = Math.max(endOffset, winStart + authorIdx + surname.length);
+      }
+      if (yearIdx >= 0) {
+        startOffset = Math.min(startOffset, winStart + yearIdx);
+        endOffset = Math.max(endOffset, winStart + yearIdx + year.length);
+      }
+      for (const tok of matchedTokens) {
+        const tIdx = slice.indexOf(tok);
+        if (tIdx >= 0) {
+          startOffset = Math.min(startOffset, winStart + tIdx);
+          endOffset = Math.max(endOffset, winStart + tIdx + tok.length);
+        }
+      }
+      if (endOffset - startOffset <= maxSpan) {
+        windowMatches.push({ startOffset, endOffset });
+      }
+    }
+
+    // Only highlight when there is a single unambiguous anchor window on the page.
+    if (windowMatches.length !== 1) return [];
+    const { startOffset, endOffset } = windowMatches[0];
+    return spanItems(items, fragments, startOffset, endOffset);
+  }
+
+  function matchedItems(items, reference, refMeta = null) {
+    const fragments = items.map((item) => normalize(item.str));
+    const pageText = fragments.join("");
+    const target = normalize(reference);
+    if (target.length >= 12) {
+      const first = pageText.indexOf(target);
+      if (first >= 0) {
+        if (pageText.indexOf(target, first + 1) >= 0) return [];
+        return spanItems(items, fragments, first, first + target.length);
+      }
+    }
+    if (refMeta) {
+      return matchedItemsByAnchors(items, fragments, pageText, reference, refMeta);
+    }
+    return [];
   }
 
   function createViewer({ $, t }) {
@@ -93,9 +217,10 @@
         $("pdf-sheet").replaceChildren(canvas);
         const { items } = await page.getTextContent();
         if (request !== version) return;
-        // Do not guess a page or highlight a coincidental match on an adjacent page.
-        const matches = pageNumber === Number(ref.source_page)
-          ? matchedItems(items, ref.raw_reference) : [];
+        // Allow highlighting on source_page ± 1 to handle cross-page reference splits.
+        const srcPage = Number(ref.source_page);
+        const nearSource = Number.isInteger(srcPage) && srcPage >= 1 && Math.abs(pageNumber - srcPage) <= 1;
+        const matches = nearSource ? matchedItems(items, ref.raw_reference, ref) : [];
         ctx.fillStyle = "rgba(255, 204, 44, .4)";
         ctx.globalCompositeOperation = "multiply";
         let top = canvas.height;
@@ -109,8 +234,7 @@
           ctx.fillRect(0, -height, item.width * viewport.scale, height * 1.25);
           ctx.restore();
         }
-        status.textContent = pageNumber === Number(ref.source_page)
-          ? t(matches.length ? "pdf.match" : "pdf.miss") : "";
+        status.textContent = nearSource ? t(matches.length ? "pdf.match" : "pdf.miss") : "";
         status.dataset.matched = String(matches.length > 0);
         const panel = $("pdf-panel");
         if (matches.length) {

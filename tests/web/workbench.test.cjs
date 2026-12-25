@@ -666,3 +666,45 @@ it("keeps extraction filters disjoint and clamps the last preview page after del
   assert.equal(ui.previewWindow(merged, "locators", 1).indices.length, 24);
   assert.equal(ui.previewWindow([], "locators", 2).group, "all");
 });
+
+describe("CiteSieve Web Workbench — Optimization Regressions", () => {
+  const html = fs.readFileSync(HTML_PATH, "utf8");
+  const css = fs.readFileSync(CSS_PATH, "utf8");
+  const js = fs.readFileSync(JS_PATH, "utf8");
+
+  it("renders NUMERIC_MISMATCH_HINT with partial/warning tone instead of red contradicted", () => {
+    const items = ui.normalizeClaimItems(
+      {
+        mode: "lexical",
+        items: [
+          { key: "k1", verdict: "NUMERIC_MISMATCH_HINT", claim_quote: "95%", abstract_quote: "90%" },
+          { key: "k1", verdict: "CONTRADICTED", claim_quote: "increases", abstract_quote: "decreases" },
+        ],
+      },
+      "k1",
+      "en"
+    );
+    assert.equal(items[0].verdictTone, "partial");
+    assert.equal(items[1].verdictTone, "contradicted");
+  });
+
+  it("binds all data-i18n-aria and data-i18n-placeholder keys in both zh and en, adds reduced-motion CSS, and updates demo.json version", () => {
+    const demo = JSON.parse(fs.readFileSync(path.join(WEB_DIR, "demo.json"), "utf8"));
+    assert.equal(demo.report.run.tool_version, "0.3.0b1");
+
+    const ariaKeys = [...html.matchAll(/data-i18n-aria="([^"]+)"/g)].map((m) => m[1]);
+    const phKeys = [...html.matchAll(/data-i18n-placeholder="([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(ariaKeys.length >= 18, `Expected >=18 data-i18n-aria bindings, got ${ariaKeys.length}`);
+    assert.ok(phKeys.length >= 3, `Expected >=3 data-i18n-placeholder bindings, got ${phKeys.length}`);
+    for (const key of [...ariaKeys, ...phKeys]) {
+      assert.notEqual(ui.getText(key, "zh"), key, `Missing zh I18N key: ${key}`);
+      assert.notEqual(ui.getText(key, "en"), key, `Missing en I18N key: ${key}`);
+    }
+
+    assert.match(css, /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)/);
+    assert.ok(js.includes("since_version="), "pollJob should pass since_version");
+    assert.ok(js.includes("follow_up_done"), "renderTriageStep should render follow_up_done");
+    assert.ok(js.includes("base_fingerprint"), "runRevise should pass base_fingerprint");
+    assert.ok(js.includes("claim-manual-input"), "claim panel should offer manual citing-sentence textarea fallback");
+  });
+});

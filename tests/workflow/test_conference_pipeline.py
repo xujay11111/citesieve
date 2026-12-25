@@ -42,7 +42,25 @@ def test_matching_proceedings_keep_all_evidence_and_skip_unnecessary_retry(key):
     assert all("abstract" not in r for r in records)
 
 
-@pytest.mark.parametrize("key", ["yin2024dmd2", "self_forcing", "ma2026rest3d", "lin2026bugauditor"])
+@pytest.mark.parametrize(
+    ("key", "expected_sources"),
+    [
+        ("yin2024dmd2", ["crossref", "openreview_title"]),
+        ("ma2026rest3d", ["crossref", "arxiv_title"]),
+    ],
+)
+def test_generalized_corroboration_resolves_neurips_and_siggraph_ties(key, expected_sources):
+    _, (result,) = replay_with_details(recorded(key))
+    assert result["status"] == "OK"
+    assert not needs_follow_up(result)
+    assert "tied_candidates" not in result
+    assert result["hallucination_risk"]["level"] == "none"
+    records = result["corroborating_records"]
+    assert len(records) >= 2
+    assert [r["source"] for r in records[: len(expected_sources)]] == expected_sources
+
+
+@pytest.mark.parametrize("key", ["self_forcing", "lin2026bugauditor"])
 def test_unresolved_conflicts_remain_visible(key):
     _, (result,) = replay_with_details(recorded(key))
     assert "corroborating_records" not in result

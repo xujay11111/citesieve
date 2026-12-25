@@ -9,7 +9,7 @@
 <body>
   <header class="topbar" role="banner">
     <div class="topbar-inner">
-      <a class="brand" href="#top" id="brand-home" aria-label="引筛 CiteSieve 首页">
+      <a class="brand" href="#top" id="brand-home" aria-label="引筛 CiteSieve 首页" data-i18n-aria="aria.brandHome">
         <span class="brand-mark" aria-hidden="true">引</span>
         <span class="brand-text">
           <strong class="brand-title">引筛</strong>
@@ -17,7 +17,7 @@
         </span>
       </a>
 
-      <nav class="stepper" aria-label="核查步骤" id="stepper-nav">
+      <nav class="stepper" aria-label="核查步骤" data-i18n-aria="aria.stepper" id="stepper-nav">
         <button type="button" class="step-btn active" id="stepper-1" data-step="1" aria-current="step">
           <span class="step-num">1</span>
           <span class="step-label" data-i18n="step.1">导入论文</span>
@@ -35,18 +35,18 @@
       </nav>
 
       <div class="topbar-actions">
-        <button type="button" class="health-pill" id="health-pill" aria-label="来源连通性状态">
+        <button type="button" class="health-pill" id="health-pill" aria-label="来源连通性状态" data-i18n-aria="aria.healthPill">
           <span class="health-dot is-idle" id="health-dot" aria-hidden="true"></span>
           <span id="health-pill-text" data-i18n="health.ready">直连多源</span>
         </button>
-        <button type="button" class="topbar-btn lang-btn" id="lang-toggle" aria-label="切换中英文 / Switch Language">
+        <button type="button" class="topbar-btn lang-btn" id="lang-toggle" aria-label="切换中英文 / Switch Language" data-i18n-aria="aria.langToggle">
           中 / EN
         </button>
-        <button type="button" class="topbar-btn" id="settings-open" aria-label="设置">
+        <button type="button" class="topbar-btn" id="settings-open" aria-label="设置" data-i18n-aria="aria.settingsOpen">
           <span class="btn-glyph" aria-hidden="true">⚙</span>
           <span class="btn-text" data-i18n="nav.settings">设置</span>
         </button>
-        <button type="button" class="topbar-btn" id="guide-open" aria-label="使用说明">
+        <button type="button" class="topbar-btn" id="guide-open" aria-label="使用说明" data-i18n-aria="aria.guideOpen">
           <span class="btn-glyph" aria-hidden="true">?</span>
           <span class="btn-text" data-i18n="nav.guide">说明</span>
         </button>
@@ -62,7 +62,7 @@
       </div>
       <div class="alert-actions" id="error-actions">
         <button type="button" class="btn btn-sm btn-secondary" id="error-open-settings" data-i18n="action.openSettings">打开设置</button>
-        <button type="button" class="btn-icon-close" id="error-close" aria-label="关闭提示">×</button>
+        <button type="button" class="btn-icon-close" id="error-close" aria-label="关闭提示" data-i18n-aria="aria.errorClose">×</button>
       </div>
     </div>
 
@@ -90,7 +90,7 @@
       </div>
       <div class="import-grid">
       <div class="card input-card">
-        <div class="input-mode-tabs" role="tablist" aria-label="导入方式">
+        <div class="input-mode-tabs" role="tablist" aria-label="导入方式" data-i18n-aria="aria.inputModeTabs">
           <button type="button" class="mode-tab active" role="tab" aria-selected="true" id="tab-file" data-mode="file" data-i18n="input.tabFile">上传文件</button>
           <button type="button" class="mode-tab" role="tab" aria-selected="false" id="tab-paste" data-mode="paste" data-i18n="input.tabPaste">粘贴 BibTeX / 文本</button>
         </div>
@@ -140,7 +140,7 @@
             <span class="meta-muted" data-i18n="zip.multiMainHint">请选择论文主 .tex 文件以准确收集正文引用与 .bib 条目：</span>
           </div>
           <div class="main-tex-controls">
-            <select id="main-tex-select" aria-label="选择主 TeX 文件"></select>
+            <select id="main-tex-select" aria-label="选择主 TeX 文件" data-i18n-aria="aria.mainTexSelect"></select>
             <button type="button" class="btn btn-secondary" id="repreview-main-tex" data-i18n="zip.repreview">按所选主文件重新提取</button>
           </div>
         </div>
@@ -154,7 +154,7 @@
         <form class="arxiv-quick-bar" id="arxiv-quick-form" novalidate>
           <label for="arxiv-id-input" class="field-micro-label arxiv-quick-label" data-i18n="arxiv.title">在线导入 · arXiv、OpenReview 或 PDF 链接</label>
           <div class="arxiv-quick-row">
-            <input type="text" id="arxiv-id-input" class="arxiv-input" placeholder="2612.13684 · openreview:abc123 · https://.../paper.pdf" aria-label="arXiv、OpenReview 编号或 PDF 链接" autocomplete="off">
+            <input type="text" id="arxiv-id-input" class="arxiv-input" placeholder="2612.13684 · openreview:abc123 · https://.../paper.pdf" aria-label="arXiv、OpenReview 编号或 PDF 链接" data-i18n-aria="aria.arxivInput" autocomplete="off">
             <button type="submit" class="btn btn-secondary" id="arxiv-fetch-btn" data-i18n="arxiv.fetch">拉取并预览</button>
           </div>
         </form>
@@ -208,7 +208,7 @@
         <div class="step2-header-actions">
           <div class="step2-tex-switcher" id="step2-tex-switcher" hidden>
             <label class="field-micro-label" for="step2-tex-select" data-i18n="zip.mainTex">主文件</label>
-            <select id="step2-tex-select" aria-label="切换主 TeX 文件"></select>
+            <select id="step2-tex-select" aria-label="切换主 TeX 文件" data-i18n-aria="aria.step2TexSelect"></select>
           </div>
           <button type="button" class="btn btn-ghost btn-sm" id="back-to-step1" data-i18n="action.backImport">← 返回修改输入</button>
         </div>
@@ -334,7 +334,7 @@
         <div id="compare-rows"></div>
       </details>
       <!-- SINGLE-AXIS 5-CARD HALLUCINATION TRIAGE BAR -->
-      <div class="triage-grid" id="triage-grid" role="group" aria-label="幻觉风险分诊筛选">
+      <div class="triage-grid" id="triage-grid" role="group" aria-label="幻觉风险分诊筛选" data-i18n-aria="aria.triageGrid">
         <button type="button" class="triage-card risk-high" data-risk="high" aria-pressed="false">
           <span class="triage-card-top">
             <span class="triage-label" data-i18n="risk.high">高优先级复核</span>
@@ -379,12 +379,12 @@
       <!-- COMPACT TOOLBAR -->
       <div class="triage-toolbar" id="result-toolbar">
         <div class="toolbar-search-wrap">
-          <input type="search" id="result-search" class="toolbar-search" aria-label="搜索参考文献" placeholder="搜索标题、引用键、作者、DOI、arXiv 或年份...">
+          <input type="search" id="result-search" class="toolbar-search" aria-label="搜索参考文献" data-i18n-aria="aria.resultSearch" placeholder="搜索标题、引用键、作者、DOI、arXiv 或年份...">
           <button type="button" class="btn btn-xs btn-ghost" id="clear-risk-filter" hidden data-i18n="toolbar.showAll">显示全部风险 ×</button>
         </div>
 
         <div class="toolbar-controls">
-          <select id="status-filter" class="toolbar-select" aria-label="按核验状态筛选">
+          <select id="status-filter" class="toolbar-select" aria-label="按核验状态筛选" data-i18n-aria="aria.statusFilter">
             <option value="ALL" data-i18n="status.ALL">全部状态</option>
             <option value="ERROR" data-i18n="status.ERROR">信息冲突 (ERROR)</option>
             <option value="NOT_FOUND" data-i18n="status.NOT_FOUND">未找到 (NOT_FOUND)</option>
@@ -453,13 +453,13 @@
             <h3 id="enrich-drawer-title" data-i18n="enrich.title">一键补全 .bib 书目元数据</h3>
             <p class="meta-muted" data-i18n="enrich.subtitle">仅为高置信度已核验条目补充缺失的 DOI、arXiv、页码、卷期与规范会刊名称，保留原有注释与排版。</p>
           </div>
-          <button type="button" class="btn-icon-close" id="close-enrich-btn" aria-label="收起补全面板">×</button>
+          <button type="button" class="btn-icon-close" id="close-enrich-btn" aria-label="收起补全面板" data-i18n-aria="aria.closeEnrich">×</button>
         </div>
 
         <div class="enrich-controls">
           <label class="inline-select">
             <span class="field-micro-label" data-i18n="enrich.venueStyleLabel">会刊名称风格</span>
-            <select id="enrich-venue-style" aria-label="会刊名称风格">
+            <select id="enrich-venue-style" aria-label="会刊名称风格" data-i18n-aria="aria.enrichVenueStyle">
               <option value="preserve" data-i18n="enrich.stylePreserve">保持原样</option>
               <option value="short" data-i18n="enrich.styleShort">统一顶会缩写 (NeurIPS / CVPR)</option>
               <option value="full" data-i18n="enrich.styleFull">统一完整官方全称</option>
@@ -488,7 +488,7 @@
             <h3 id="revision-drawer-title" data-i18n="revision.title">修订草案与 BibTeX 局部补丁</h3>
             <p class="meta-muted" data-i18n="revision.subtitle">基于已核验的外部证据生成只读补丁，保留原 .bib 注释、键名与缩进格式。</p>
           </div>
-          <button type="button" class="btn-icon-close" id="close-revision-btn" aria-label="收起修订面板">×</button>
+          <button type="button" class="btn-icon-close" id="close-revision-btn" aria-label="收起修订面板" data-i18n-aria="aria.closeRevision">×</button>
         </div>
 
         <div class="revision-controls" id="revision-controls"></div>
@@ -569,13 +569,13 @@
     <div class="modal-card">
       <div class="modal-head">
         <h2 id="tasks-title"></h2>
-        <button type="button" class="btn-icon-close" id="tasks-close" aria-label="关闭 / Close">×</button>
+        <button type="button" class="btn-icon-close" id="tasks-close" aria-label="关闭 / Close" data-i18n-aria="aria.closeTasks">×</button>
       </div>
       <div class="modal-body">
         <section id="history-view" hidden>
           <div class="task-controls">
-            <input id="history-search" class="toolbar-search" type="search" aria-label="按文件名搜索 / Search by filename">
-            <select id="history-filter" class="toolbar-select" aria-label="任务状态 / Status">
+            <input id="history-search" class="toolbar-search" type="search" aria-label="按文件名搜索 / Search by filename" data-i18n-aria="aria.historySearch">
+            <select id="history-filter" class="toolbar-select" aria-label="任务状态 / Status" data-i18n-aria="aria.historyFilter">
               <option value="all" data-i18n="tasks.all">全部任务</option>
               <option value="active" data-i18n="tasks.active">进行中</option>
               <option value="completed" data-i18n="job.completed">核查完成</option>
@@ -607,7 +607,7 @@
     <form method="dialog" class="modal-card">
       <div class="modal-head">
         <h2 id="settings-title" data-i18n="settings.title">连接与核查设置</h2>
-        <button type="submit" value="cancel" class="btn-icon-close" aria-label="关闭设置">×</button>
+        <button type="submit" value="cancel" class="btn-icon-close" aria-label="关闭设置" data-i18n-aria="aria.closeSettings">×</button>
       </div>
 
       <div class="modal-body">
@@ -620,7 +620,7 @@
           <div class="settings-grid">
             <label class="form-field">
               <span class="field-micro-label">OpenAlex API Key</span>
-              <input type="password" id="setting-openalex-key" autocomplete="off" placeholder="留空则自动读取 OPENALEX_API_KEY">
+              <input type="password" id="setting-openalex-key" autocomplete="off" placeholder="留空则自动读取 OPENALEX_API_KEY" data-i18n-placeholder="settings.placeholder.openalexKey">
             </label>
             <label class="form-field">
               <span class="field-micro-label" data-i18n="settings.crossrefEmail">Crossref 联系邮箱 (Polite Pool)</span>
@@ -628,11 +628,11 @@
             </label>
             <label class="form-field">
               <span class="field-micro-label">Semantic Scholar API Key</span>
-              <input type="password" id="setting-s2-key" autocomplete="off" placeholder="留空则自动读取 SEMANTIC_SCHOLAR_API_KEY">
+              <input type="password" id="setting-s2-key" autocomplete="off" placeholder="留空则自动读取 SEMANTIC_SCHOLAR_API_KEY" data-i18n-placeholder="settings.placeholder.s2Key">
             </label>
             <label class="form-field">
               <span class="field-micro-label">GitHub Token</span>
-              <input type="password" id="setting-github-token" autocomplete="off" placeholder="留空则自动读取 GITHUB_TOKEN">
+              <input type="password" id="setting-github-token" autocomplete="off" placeholder="留空则自动读取 GITHUB_TOKEN" data-i18n-placeholder="settings.placeholder.githubToken">
             </label>
             <label class="form-field form-field-full">
               <span class="field-micro-label" data-i18n="settings.grobidUrl">GROBID 服务地址（可选，高精度 PDF 解析）</span>
@@ -696,7 +696,7 @@
     <form method="dialog" class="modal-card">
       <div class="modal-head">
         <h2 id="guide-title" data-i18n="guide.title">CiteSieve 快速使用说明</h2>
-        <button type="submit" value="cancel" class="btn-icon-close" aria-label="关闭说明">×</button>
+        <button type="submit" value="cancel" class="btn-icon-close" aria-label="关闭说明" data-i18n-aria="aria.closeGuide">×</button>
       </div>
       <div class="modal-body guide-body">
         <ol class="guide-steps">
