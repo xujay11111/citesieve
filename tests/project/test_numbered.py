@@ -61,3 +61,49 @@ def test_numbered_page_continuation_is_not_a_second_reference():
     )
     assert result["pages"] == "13708-13713"
     assert result["journal"] == "Proc Natl Acad Sci U S A"
+
+
+def test_vancouver_icmje_article_parsing_and_rejection():
+    res = parse_numbered_biomed(
+        "1. Smith AB, Jones CD. Structural dynamics of folding proteins. Nature. 2020;580(7801):123-130."
+    )
+    assert res == {
+        "author": "Smith, A. B. and Jones, C. D.",
+        "ENTRYTYPE": "article",
+        "title": "Structural dynamics of folding proteins",
+        "journal": "Nature",
+        "year": "2020",
+        "volume": "580",
+        "number": "7801",
+        "pages": "123-130",
+    }
+
+    with_etal_doi = parse_numbered_biomed(
+        "12. Jumper J, Evans R, Pritzel A, et al. Highly accurate protein structure prediction with AlphaFold. "
+        "Nature. 2021 Jul;596(7873):583-589. doi:10.1038/s41586-021-03819-2."
+    )
+    assert with_etal_doi == {
+        "author": "Jumper, J. and Evans, R. and Pritzel, A. and others",
+        "ENTRYTYPE": "article",
+        "title": "Highly accurate protein structure prediction with AlphaFold",
+        "journal": "Nature",
+        "year": "2021",
+        "volume": "596",
+        "number": "7873",
+        "pages": "583-589",
+        "doi": "10.1038/s41586-021-03819-2",
+    }
+
+    # Dotted journal abbreviation keeps dots; compound Vancouver citations are rejected
+    dotted = parse_numbered_biomed(
+        "3. Doe J. Discovery in yeast. J. Biol. Chem. 2019;294:100-108."
+    )
+    assert dotted is not None
+    assert dotted["journal"] == "J. Biol. Chem."
+    assert dotted["volume"] == "294"
+    assert (
+        parse_numbered_biomed(
+            "1. Smith AB. First paper. Nature. 2020;580:1-5. 2. Jones CD. Second paper. Science. 2021;371:10-15."
+        )
+        is None
+    )

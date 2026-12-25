@@ -38,6 +38,28 @@ SINGLE_CITE_COMMANDS: frozenset[str] = frozenset(
         "pnotecite",
         "fnotecite",
         "nocite",
+        "onlinecite",
+        "shortcite",
+        "shortcitea",
+        "shortciten",
+        "citea",
+        "citen",
+        "citenp",
+        "citeyearnp",
+        "citeurl",
+        "volcite",
+        "pvolcite",
+        "fvolcite",
+        "tvolcite",
+    }
+)
+
+VOL_CITE_COMMANDS: frozenset[str] = frozenset(
+    {
+        "volcite",
+        "pvolcite",
+        "fvolcite",
+        "tvolcite",
     }
 )
 
@@ -75,7 +97,7 @@ _OPT_ARG_RE = re.compile(r"\s*\[[^\]]*\]")
 _PAREN_ARG_RE = re.compile(r"\s*\([^)]*\)")
 
 # File inclusion & bibliography patterns.
-_INPUT_RE = re.compile(r"\\(?:input|include|subfile)\s*\{([^}]+)\}")
+_INPUT_RE = re.compile(r"\\(?:input|include|subfile)(?:\s*\{([^}]+)\}|[ \t]+([^\s{}\\%]+))")
 _IMPORT_RE = re.compile(
     r"\\(?:(?:sub)?import|(?:sub)?includefrom)\s*\{([^}]+)\}\s*\{([^}]+)\}"
 )
@@ -83,6 +105,7 @@ _BIB_RE = re.compile(
     r"\\(?:bibliography|addbibresource)(?:\s*\[[^\]]*\])*\s*\{([^}]+)\}"
 )
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass\b")
+_EXCLUDED_DOC_CLASSES: frozenset[str] = frozenset({"subfiles", "standalone"})
 _BEGIN_DOCUMENT_RE = re.compile(r"\\begin\s*\{document\}")
 
 
@@ -91,6 +114,7 @@ def _skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
     if pos >= len(text) or text[pos] != open_ch:
         return pos
     depth = 0
+    brace_depth = 0
     idx = pos
     n = len(text)
     while idx < n:
@@ -98,14 +122,42 @@ def _skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
         if ch == "\\" and idx + 1 < n:
             idx += 2
             continue
-        if ch == open_ch:
+        if open_ch == "[" and ch == "{":
+            brace_depth += 1
+        elif open_ch == "[" and ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+        elif ch == open_ch and (open_ch != "[" or brace_depth == 0):
             depth += 1
-        elif ch == close_ch:
+        elif ch == close_ch and (open_ch != "[" or brace_depth == 0):
             depth -= 1
             if depth == 0:
                 return idx + 1
         idx += 1
     return n
+
+
+def _skip_opt_args(text: str, pos: int) -> int:
+    """Skip zero or more optional [...] arguments respecting nested brackets and braces."""
+    n = len(text)
+    idx = pos
+    while idx < n:
+        ws = idx
+        while ws < n and text[ws] in " \t\r\n":
+            ws += 1
+        if ws >= n or text[ws] != "[":
+            break
+        idx = _skip_balanced(text, ws, "[", "]")
+    return idx
+
+
+def _documentclass_name(text: str) -> str | None:
+    """Return lowercased class name from \\documentclass[...]{name}, or None if absent."""
+    match = _DOCUMENTCLASS_RE.search(text)
+    if not match:
+        return None
+    idx = _skip_opt_args(text, match.end())
+    arg, _ = _read_braced_arg(text, idx)
+    return arg.strip().lower() if arg is not None else ""
 
 
 def _strip_macro_definitions(text: str) -> str:
@@ -226,8 +278,7 @@ def extract_cited_keys(
             # Consume one or more [opt]*{keys} groups
             while idx < n:
                 saved = idx
-                while opt := _OPT_ARG_RE.match(cleaned, idx):
-                    idx = opt.end()
+                idx = _skip_opt_args(cleaned, idx)
                 arg, next_idx = _read_braced_arg(cleaned, idx)
                 if arg is None:
                     idx = saved
@@ -240,9 +291,25 @@ def extract_cited_keys(
                         )
                 idx = next_idx
             pos = idx
+        elif cmd_lower in VOL_CITE_COMMANDS:
+            # \volcite[prenote]{volume}[page]{key}
+            idx = _skip_opt_args(cleaned, idx)
+            first_arg, after_first = _read_braced_arg(cleaned, idx)
+            if first_arg is None:
+                continue
+            after_page = _skip_opt_args(cleaned, after_first)
+            second_arg, after_second = _read_braced_arg(cleaned, after_page)
+            arg = second_arg if second_arg is not None else first_arg
+            next_idx = after_second if second_arg is not None else after_first
+            for raw_key in arg.split(","):
+                key = raw_key.strip()
+                if key:
+                    citations.setdefault(key, []).append(
+                        {"file": file, "line": line_no}
+                    )
+            pos = next_idx
         else:
-            while opt := _OPT_ARG_RE.match(cleaned, idx):
-                idx = opt.end()
+            idx = _skip_opt_args(cleaned, idx)
             arg, next_idx = _read_braced_arg(cleaned, idx)
             if arg is None:
                 continue
@@ -276,7 +343,8 @@ def list_tex_candidates(root: Path) -> list[Path]:
             text = active_tex(_read_tex_text(path))
         except OSError:
             continue
-        if _DOCUMENTCLASS_RE.search(text) and _BEGIN_DOCUMENT_RE.search(text):
+        doc_class = _documentclass_name(text)
+        if doc_class is not None and doc_class not in _EXCLUDED_DOC_CLASSES and _BEGIN_DOCUMENT_RE.search(text):
             doc_roots.append(path)
     if doc_roots:
         return doc_roots
@@ -288,7 +356,10 @@ def list_tex_candidates(root: Path) -> list[Path]:
         except OSError:
             continue
         for match in _INPUT_RE.finditer(text):
-            name = Path(match.group(1).strip())
+            raw_inc = (match.group(1) or match.group(2) or "").strip()
+            if not raw_inc:
+                continue
+            name = Path(raw_inc)
             if not name.suffix:
                 name = name.with_suffix(".tex")
             included.add((path.parent / name).resolve())
@@ -433,9 +504,9 @@ def _walk_tex_project(
                 if bib_path not in bib_files:
                     bib_files.append(bib_path)
 
-        # Collect \input, \include, \subfile
+        # Collect \input, \include, \subfile (both braced and brace-less)
         for match in _INPUT_RE.finditer(cleaned):
-            name = match.group(1).strip()
+            name = (match.group(1) or match.group(2) or "").strip()
             if not name:
                 continue
             inc_rel = Path(name)
@@ -540,13 +611,22 @@ def collect_latex_project(
         same_stem = selected.with_suffix(".bbl")
         if same_stem.is_file():
             _check_containment(same_stem, upload_root)
-            candidate_bbls.append(same_stem.resolve())
-        for found_bbl in sorted(selected.parent.rglob("*.bbl")):
-            resolved_bbl = found_bbl.resolve()
-            if upload_root is not None and not resolved_bbl.is_relative_to(upload_root.resolve()):
-                continue
-            if resolved_bbl not in candidate_bbls:
-                candidate_bbls.append(resolved_bbl)
+            resolved_same = same_stem.resolve()
+            try:
+                from citesieve.project.bbl import inspect_bbl
+
+                parsed_same = inspect_bbl(resolved_same, disambiguate_keys=False)
+            except (OSError, UnicodeError):
+                parsed_same = None
+            if parsed_same is not None and parsed_same.entries:
+                candidate_bbls = [resolved_same]
+        if not candidate_bbls:
+            for found_bbl in sorted(selected.parent.rglob("*.bbl")):
+                resolved_bbl = found_bbl.resolve()
+                if upload_root is not None and not resolved_bbl.is_relative_to(upload_root.resolve()):
+                    continue
+                if resolved_bbl not in candidate_bbls:
+                    candidate_bbls.append(resolved_bbl)
         if candidate_bbls:
             bbl_paths = candidate_bbls
             source_format = "bbl"

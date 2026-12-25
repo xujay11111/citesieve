@@ -281,3 +281,190 @@ def test_extract_citation_contexts_multi_file_sections_and_co_citations(tmp_path
     assert k_ctx["section"] == "Memory Optimization"
     assert "2.4x higher throughput" in k_ctx["sentence"]
     assert k_ctx["co_cited_keys"] == []
+
+
+def test_grobid_titleless_journal_fallback_ids_tei_coords_and_ssrf(monkeypatch: pytest.MonkeyPatch) -> None:
+    tei = """<?xml version="1.0" encoding="UTF-8"?>
+    <TEI xmlns="http://www.tei-c.org/ns/1.0">
+      <text><back><listBibl>
+        <biblStruct xml:id="phys1">
+          <analytic>
+            <author><persName><forename>A.</forename><surname>Einstein</surname></persName></author>
+          </analytic>
+          <monogr>
+            <title level="j">Phys. Rev.</title>
+            <imprint>
+              <date type="published" when="1935"/>
+              <biblScope unit="volume">47</biblScope>
+              <biblScope unit="page">777</biblScope>
+            </imprint>
+          </monogr>
+          <note type="raw_reference">A. Einstein, Phys. Rev. 47, 777 (1935). doi:10.1103/PhysRev.47.777 arXiv:2401.12345</note>
+        </biblStruct>
+        <biblStruct xml:id="incomplete1">
+          <analytic>
+            <title level="a" type="main">Missing Year And Author Paper</title>
+          </analytic>
+          <monogr>
+            <imprint/>
+          </monogr>
+        </biblStruct>
+      </listBibl></back></text>
+    </TEI>
+    """
+    entries = parse_grobid_tei_xml(tei, source_file="phys.pdf")
+    assert len(entries) == 2
+    phys, incomplete = entries
+    assert phys["title"] == ""
+    assert phys["journal"] == "Phys. Rev."
+    assert phys["ENTRYTYPE"] == "article"
+    assert phys["author"] == "A. Einstein"
+    assert phys["year"] == "1935"
+    assert phys["doi"] == "10.1103/PhysRev.47.777"
+    assert phys["eprint"] == "2401.12345"
+    assert phys["_extraction_review"] is True
+    assert incomplete["_extraction_review"] is True
+
+    # Multipart POST includes teiCoordinates=biblStruct
+    class _FakeResp:
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def read(self, _n: int = -1) -> bytes:
+            return SAMPLE_TEI_XML.encode("utf-8")
+
+    with patch("urllib.request.OpenerDirector.open", return_value=_FakeResp()) as opener:
+        extract_references_grobid(b"%PDF-1.4", "http://127.0.0.1:8070")
+    req_data = opener.call_args.args[0].data
+    assert b'name="teiCoordinates"\r\n\r\nbiblStruct\r\n' in req_data
+
+    # SSRF validation: link-local IPv4/IPv6, multicast, unspecified, metadata.google.internal ALWAYS blocked
+    for bad_url in (
+        "http://169.254.169.254:8070",
+        "http://[fe80::1]:8070",
+        "http://224.0.0.1:8070",
+        "http://0.0.0.0:8070",
+        "http://metadata.google.internal:8070",
+    ):
+        with pytest.raises(ValueError):
+            validate_grobid_url(bad_url, allow_private_provider=True)
+
+    # RFC1918 private IP allowed only when allow_private_provider=True
+    assert validate_grobid_url("http://10.0.0.5:8070/", allow_private_provider=True) == "http://10.0.0.5:8070"
+    with pytest.raises(ValueError, match="Blocked private network"):
+        validate_grobid_url("http://10.0.0.5:8070/", allow_private_provider=False)
+    # Loopback stays permitted even when allow_private_provider=False
+    assert validate_grobid_url("http://127.0.0.1:8070/", allow_private_provider=False) == "http://127.0.0.1:8070"
+
+    # Fail-closed on DNS resolution error
+    with patch("socket.getaddrinfo", side_effect=OSError("DNS failure")):
+        with pytest.raises(ValueError, match="Could not resolve GROBID host"):
+            validate_grobid_url("http://nonexistent.invalid:8070")
+
+    # preview_input enforces allow_private_provider=False for payload grobid_url while trusting CITESIEVE_GROBID_URL
+    b64_pdf = base64.b64encode(b"%PDF-1.4 fake").decode("ascii")
+    with patch("citesieve.project.intake._extract_pdf_references", return_value=("", [], [])):
+        prev_blocked = preview_input(
+            {
+                "filename": "paper.pdf",
+                "format": "pdf",
+                "content_base64": b64_pdf,
+                "grobid_url": "http://10.0.0.5:8070",
+                "allow_private_provider": False,
+            }
+        )
+    assert any(d["code"] == "GROBID_FALLBACK" and "Blocked private network" in d["message"] for d in prev_blocked["diagnostics"])
+
+    monkeypatch.setenv("CITESIEVE_GROBID_URL", "http://10.0.0.5:8070")
+    with patch("urllib.request.OpenerDirector.open", return_value=_FakeResp()):
+        prev_env = preview_input(
+            {
+                "filename": "paper.pdf",
+                "format": "pdf",
+                "content_base64": b64_pdf,
+                "allow_private_provider": False,
+            }
+        )
+    assert prev_env["source_format"] == "grobid"
+
+
+def test_remote_pdf_header_window_html_diagnostics_and_ssrf() -> None:
+    fake_preview = {
+        "filename": "paper.pdf",
+        "format": "pdf",
+        "entries": [{"ID": "ref-001", "title": "Paper"}],
+        "diagnostics": [],
+        "tex_files": [],
+        "selected_main": "",
+        "extraction_review_required": True,
+        "raw_bib": None,
+    }
+    # ISO 32000 allows %PDF- anywhere within the first 1024 bytes
+    padded_pdf = (b"\x00" * 64) + b"%PDF-1.7 body"
+    with (
+        patch.object(sources, "fetch_bytes", return_value=(padded_pdf, "application/pdf")),
+        patch("citesieve.project.remote_sources.preview_input", return_value=dict(fake_preview)),
+    ):
+        res = fetch_pdf_url_paper("https://93.184.216.34/papers/padded.pdf")
+    assert res["source_kind"] == "remote_pdf"
+
+    # Paywall / anti-bot HTML raises clear diagnostic
+    paywall_html = b"<!DOCTYPE html><html><body>Please sign in or complete CAPTCHA to access PDF</body></html>"
+    with patch.object(sources, "fetch_bytes", return_value=(paywall_html, "text/html; charset=utf-8")):
+        with pytest.raises(ValueError, match="paywall"):
+            fetch_pdf_url_paper("https://93.184.216.34/papers/paywalled.pdf")
+
+    # Generic HTML raises clear text/html diagnostic
+    plain_html = b"<html><body><h1>Article Abstract</h1></body></html>"
+    with patch.object(sources, "fetch_bytes", return_value=(plain_html, "text/html")):
+        with pytest.raises(ValueError, match="text/html"):
+            fetch_pdf_url_paper("https://93.184.216.34/papers/landing.pdf")
+
+    # Delegates .internal/.localhost SSRF rules to sources.http.validate_http_url
+    with pytest.raises(ValueError, match="Blocked non-public"):
+        fetch_pdf_url_paper("http://service.internal/secret.pdf")
+
+
+def test_claims_nested_inputs_abbreviations_target_vs_other_and_macro_stripping(tmp_path: Path) -> None:
+    (tmp_path / "sections").mkdir()
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\input{sections/a}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+    # Nested include using root-relative path inside sections/a.tex + brace-less \input
+    (tmp_path / "sections" / "a.tex").write_text(
+        "\\section{Analysis}\\label{sec:analysis}\n"
+        "\\input sections/b\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "sections" / "b.tex").write_text(
+        "As shown by Vaswani et al. \\cite{vaswani2017} in Fig. 2 and Eq. (4) (cf. Sec. 3, e.g. BERT, p. 4), "
+        "attention outperforms RNNs \\cite{hochreiter1997} as seen in Fig. \\ref{fig:attn}\\includegraphics[width=1cm]{a.png}. "
+        "Next sentence.\n",
+        encoding="utf-8",
+    )
+
+    contexts = extract_citation_contexts(tmp_path)
+    assert set(contexts) == {"vaswani2017", "hochreiter1997"}
+
+    v_sent = contexts["vaswani2017"][0]["sentence"]
+    assert "Vaswani et al." in v_sent
+    assert "Fig. 2" in v_sent
+    assert "Eq. (4)" in v_sent
+    assert "[TARGET_CITATION]" in v_sent
+    assert "[OTHER_CITATION]" in v_sent
+    assert v_sent.index("[TARGET_CITATION]") < v_sent.index("[OTHER_CITATION]")
+    assert "fig:attn" not in v_sent
+    assert "a.png" not in v_sent
+    assert "Next sentence" not in v_sent
+
+    h_sent = contexts["hochreiter1997"][0]["sentence"]
+    assert "[OTHER_CITATION]" in h_sent
+    assert "[TARGET_CITATION]" in h_sent
+    assert h_sent.index("[OTHER_CITATION]") < h_sent.index("[TARGET_CITATION]")

@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import base64
-import ipaddress
 import re
-import socket
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from citesieve.project.intake import MAX_PROJECT_BYTES, preview_input
+from citesieve.sources.http import ApiRequestError, validate_http_url
 
 _OPENREVIEW_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{4,80}$")
 _OPENREVIEW_HOSTS: frozenset[str] = frozenset({"openreview.net", "www.openreview.net"})
+_HTML_PAYWALL_HINTS_RE = re.compile(
+    r"\b(?:captcha|cloudflare|turnstile|verify you are human|sign in|log in|login|"
+    r"subscribe|subscription|purchase|institutional access|access denied|paywall|forbidden|robot)\b",
+    re.I,
+)
 
 
 def parse_openreview_spec(value: str) -> str | None:
@@ -63,45 +67,15 @@ def is_pdf_url(value: str) -> bool:
     return "/pdf/" in path or path.endswith("/pdf")
 
 
-def _validate_public_pdf_url(url: str) -> str:
+def _validate_pdf_url(url: str) -> str:
     raw = str(url or "").strip()
-    parsed = urlsplit(raw)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("PDF URL must be a valid http:// or https:// URL")
-    if parsed.username or parsed.password:
-        raise ValueError("PDF URL must not embed credentials")
-    host = parsed.hostname.strip("[]")
-    if host.lower() in {"localhost", "metadata.google.internal", "metadata"}:
-        raise ValueError(f"Blocked non-public PDF host: {host}")
-
-    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     try:
-        addresses.append(ipaddress.ip_address(host))
-    except ValueError:
-        try:
-            infos = socket.getaddrinfo(
-                host,
-                parsed.port or (443 if parsed.scheme == "https" else 80),
-                type=socket.SOCK_STREAM,
-            )
-            for info in infos:
-                addr_str = info[4][0].split("%")[0]
-                addresses.append(ipaddress.ip_address(addr_str))
-        except OSError:
-            return raw
-
-    for addr in addresses:
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
-            addr = addr.ipv4_mapped
-        if (
-            addr.is_private
-            or addr.is_loopback
-            or addr.is_link_local
-            or addr.is_unspecified
-            or addr.is_multicast
-            or addr.is_reserved
-        ):
-            raise ValueError(f"Blocked non-public PDF URL address: {addr}")
+        validate_http_url(raw, allow_private=False, context_label="PDF URL")
+    except ApiRequestError as exc:
+        msg = str(exc)
+        if "non-public" in msg.lower() or "local or internal" in msg.lower():
+            raise ValueError(f"Blocked non-public PDF URL: {msg}") from exc
+        raise ValueError(msg) from exc
     return raw
 
 
@@ -110,10 +84,28 @@ def _preview_remote_pdf_bytes(
     *,
     filename: str,
     grobid_url: str = "",
+    content_type: str = "",
+    allow_private_provider: bool | None = None,
 ) -> dict[str, Any]:
-    if not data or not data.startswith(b"%PDF-"):
+    pdf_idx = data[:1024].find(b"%PDF-") if data else -1
+    if pdf_idx < 0:
+        ctype_lower = (content_type or "").lower()
+        sniff = (data or b"").lstrip()[:256].lower()
+        is_html = "text/html" in ctype_lower or sniff.startswith((b"<!doctype html", b"<html", b"<head"))
+        if is_html:
+            snippet = (data or b"")[:4096].decode("utf-8", errors="replace")
+            if _HTML_PAYWALL_HINTS_RE.search(snippet):
+                raise ValueError(
+                    "Remote URL returned an HTML page (possible paywall, login gate, or anti-bot challenge) "
+                    "instead of a PDF document"
+                )
+            raise ValueError(
+                "Remote URL returned HTML (text/html) instead of a PDF document; "
+                "verify the direct PDF link or download the PDF manually"
+            )
         raise ValueError("Remote URL did not return a valid PDF document")
-    b64 = base64.b64encode(data).decode("ascii")
+    pdf_bytes = data[pdf_idx:] if pdf_idx > 0 else data
+    b64 = base64.b64encode(pdf_bytes).decode("ascii")
     payload: dict[str, Any] = {
         "filename": filename,
         "content_base64": b64,
@@ -121,6 +113,8 @@ def _preview_remote_pdf_bytes(
     }
     if grobid_url:
         payload["grobid_url"] = grobid_url
+    if allow_private_provider is not None:
+        payload["allow_private_provider"] = allow_private_provider
     return preview_input(payload)
 
 
@@ -130,6 +124,7 @@ def fetch_openreview_paper(
     timeout: float = 45.0,
     max_bytes: int = MAX_PROJECT_BYTES,
     grobid_url: str = "",
+    allow_private_provider: bool | None = None,
 ) -> dict[str, Any]:
     """Download an OpenReview submission PDF safely and extract its bibliography."""
     oid = parse_openreview_spec(spec)
@@ -145,7 +140,10 @@ def fetch_openreview_paper(
             timeout=timeout,
             max_bytes=max_bytes,
         )
-        data = fetched[0] if isinstance(fetched, tuple) else fetched
+        if isinstance(fetched, tuple):
+            data, content_type = fetched[0], str(fetched[1] or "")
+        else:
+            data, content_type = fetched, ""
     except Exception as exc:
         raise RuntimeError(f"Failed to download OpenReview PDF for '{oid}': {exc}") from exc
 
@@ -153,6 +151,8 @@ def fetch_openreview_paper(
         data,
         filename=f"openreview-{oid}.pdf",
         grobid_url=grobid_url,
+        content_type=content_type,
+        allow_private_provider=allow_private_provider,
     )
     prev["filename"] = f"openreview:{oid}"
     prev["source_kind"] = "openreview_pdf"
@@ -166,9 +166,10 @@ def fetch_pdf_url_paper(
     timeout: float = 45.0,
     max_bytes: int = MAX_PROJECT_BYTES,
     grobid_url: str = "",
+    allow_private_provider: bool | None = None,
 ) -> dict[str, Any]:
     """Download a public HTTP(S) PDF URL safely and extract its bibliography."""
-    clean_url = _validate_public_pdf_url(url)
+    clean_url = _validate_pdf_url(url)
 
     from citesieve import sources
 
@@ -178,7 +179,10 @@ def fetch_pdf_url_paper(
             timeout=timeout,
             max_bytes=max_bytes,
         )
-        data = fetched[0] if isinstance(fetched, tuple) else fetched
+        if isinstance(fetched, tuple):
+            data, content_type = fetched[0], str(fetched[1] or "")
+        else:
+            data, content_type = fetched, ""
     except Exception as exc:
         raise RuntimeError(f"Failed to download remote PDF '{clean_url}': {exc}") from exc
 
@@ -187,7 +191,13 @@ def fetch_pdf_url_paper(
     if not leaf.lower().endswith(".pdf"):
         leaf = f"{leaf}.pdf"
 
-    prev = _preview_remote_pdf_bytes(data, filename=leaf, grobid_url=grobid_url)
+    prev = _preview_remote_pdf_bytes(
+        data,
+        filename=leaf,
+        grobid_url=grobid_url,
+        content_type=content_type,
+        allow_private_provider=allow_private_provider,
+    )
     prev["filename"] = leaf
     prev["source_kind"] = "remote_pdf"
     prev["pdf_url"] = clean_url

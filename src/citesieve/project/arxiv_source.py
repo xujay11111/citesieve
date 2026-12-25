@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import bz2
 import gzip
 import io
+import lzma
 import re
 import shutil
 import tarfile
@@ -15,10 +17,15 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from citesieve.project.bbl import inspect_bbl, omit_ambiguous_bbl_contexts
-from citesieve.project.intake import MAX_PROJECT_BYTES, preview_input
+from citesieve.project.intake import (
+    ALLOWED_PROJECT_EXTENSIONS,
+    MAX_PROJECT_BYTES,
+    preview_input,
+)
 from citesieve.project.latex import collect_latex_project, extract_cited_keys, list_tex_candidates
 
 _CHUNK_SIZE: int = 64 * 1024
+_TAR_PROBE_MAX_BYTES: int = 256 * 1024
 
 _NEW_ARXIV_ID_RE = re.compile(r"^\d{4}\.\d{4,5}(?:v\d+)?$")
 _OLD_ARXIV_ID_RE = re.compile(
@@ -30,9 +37,50 @@ _ARXIV_HOSTS: frozenset[str] = frozenset(
     {"arxiv.org", "www.arxiv.org", "export.arxiv.org"}
 )
 _ARXIV_PATH_RE = re.compile(
-    r"^/(?:abs|pdf|src|e-print)/(.+?)(?:\.pdf)?$",
+    r"^/(?:abs|pdf|src|e-print|html)/(.+?)(?:\.pdf)?$",
     re.I,
 )
+
+
+class _DecompressedLimitError(ValueError):
+    """Raised when a streaming compressed tar reader exceeds its decompressed byte cap."""
+
+
+class _BoundedStream:
+    """Wrap a binary stream and abort if cumulative bytes read exceed ``max_bytes``."""
+
+    def __init__(self, stream: Any, max_bytes: int) -> None:
+        self._stream = stream
+        self._max_bytes = max_bytes
+        self._total = 0
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self._stream.read(size)
+        if chunk:
+            self._total += len(chunk)
+            if self._total > self._max_bytes:
+                raise _DecompressedLimitError(
+                    f"Tar archive exceeds maximum decompressed size ({self._max_bytes} bytes)"
+                )
+        return chunk
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def _open_bounded_tar_stream(data: bytes, max_stream_bytes: int) -> tuple[Any, _BoundedStream]:
+    """Open a raw or compressed (gzip/bz2/xz) tar payload through a byte-capped reader."""
+    raw_bio = io.BytesIO(data)
+    if data.startswith(b"\x1f\x8b"):
+        inner: Any = gzip.GzipFile(fileobj=raw_bio, mode="rb")
+    elif data.startswith(b"BZh"):
+        inner = bz2.BZ2File(raw_bio, mode="rb")
+    elif data.startswith(b"\xfd7zXZ\x00"):
+        inner = lzma.LZMAFile(raw_bio, mode="rb")
+    else:
+        inner = raw_bio
+    bounded = _BoundedStream(inner, max_stream_bytes)
+    return inner, bounded
 
 
 def parse_arxiv_spec(value: str) -> str | None:
@@ -78,87 +126,113 @@ def _extract_project_tar(
     *,
     max_bytes: int = MAX_PROJECT_BYTES,
     max_files: int = 500,
+    max_members: int = 5000,
 ) -> Path:
-    """Safely stream-extract a tar/tar.gz archive enforcing byte/file limits and rejecting unsafe entries."""
+    """Safely stream-extract a tar/tar.gz archive enforcing member/byte/file limits and rejecting unsafe entries."""
     root = Path(target_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     total_bytes = 0
     file_count = 0
+    member_count = 0
 
     def _abort(msg: str) -> None:
         shutil.rmtree(root, ignore_errors=True)
         raise ValueError(msg)
 
+    stream_limit = max(max_bytes * 4, max_bytes)
+    inner_stream: Any = None
     try:
-        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")
-    except (tarfile.TarError, OSError, zlib.error) as exc:
+        inner_stream, bounded = _open_bounded_tar_stream(data, stream_limit)
+        archive = tarfile.open(fileobj=bounded, mode="r|")
+    except _DecompressedLimitError as exc:
+        if inner_stream is not None:
+            inner_stream.close()
+        shutil.rmtree(root, ignore_errors=True)
+        raise ValueError(str(exc)) from exc
+    except (tarfile.TarError, OSError, zlib.error, lzma.LZMAError) as exc:
+        if inner_stream is not None:
+            inner_stream.close()
         shutil.rmtree(root, ignore_errors=True)
         raise ValueError(f"Not a valid tar archive: {exc}") from exc
 
-    with archive:
-        try:
-            for member in archive:
-                raw_name = member.name.replace("\\", "/")
-                if not raw_name or raw_name in {".", "./"}:
-                    continue
-                if raw_name.startswith("./"):
-                    raw_name = raw_name[2:]
-                if not raw_name or raw_name.startswith("__MACOSX/") or "/__MACOSX/" in raw_name:
-                    continue
+    try:
+        with archive:
+            try:
+                for member in archive:
+                    member_count += 1
+                    if member_count > max_members:
+                        _abort(f"Tar archive exceeds maximum member limit ({max_members})")
 
-                # Reject symlinks, hardlinks, FIFOs, devices, or any special member
-                if (
-                    member.issym()
-                    or member.islnk()
-                    or member.isfifo()
-                    or member.ischr()
-                    or member.isblk()
-                    or member.isdev()
-                    or not (member.isfile() or member.isdir())
-                ):
-                    _abort(f"Tar archive contains unsafe non-regular entry: {raw_name[:120]}")
+                    raw_name = member.name.replace("\\", "/")
+                    if not raw_name or raw_name in {".", "./"}:
+                        continue
+                    if raw_name.startswith("./"):
+                        raw_name = raw_name[2:]
+                    if not raw_name or raw_name.startswith("__MACOSX/") or "/__MACOSX/" in raw_name:
+                        continue
 
-                pure_parts = Path(raw_name).parts
-                if (
-                    raw_name.startswith("/")
-                    or (pure_parts and ":" in pure_parts[0])
-                    or any(part == ".." for part in pure_parts)
-                ):
-                    _abort(f"Tar archive contains unsafe path traversal: {raw_name[:120]}")
+                    # Reject symlinks, hardlinks, FIFOs, devices, or any special member
+                    if (
+                        member.issym()
+                        or member.islnk()
+                        or member.isfifo()
+                        or member.ischr()
+                        or member.isblk()
+                        or member.isdev()
+                        or not (member.isfile() or member.isdir())
+                    ):
+                        _abort(f"Tar archive contains unsafe non-regular entry: {raw_name[:120]}")
 
-                dest = (root / raw_name).resolve()
-                if dest != root and not dest.is_relative_to(root):
-                    _abort(f"Tar archive entry escapes target directory: {raw_name[:120]}")
+                    pure_parts = Path(raw_name).parts
+                    if (
+                        raw_name.startswith("/")
+                        or (pure_parts and ":" in pure_parts[0])
+                        or any(part == ".." for part in pure_parts)
+                    ):
+                        _abort(f"Tar archive contains unsafe path traversal: {raw_name[:120]}")
 
-                if member.isdir():
-                    dest.mkdir(parents=True, exist_ok=True)
-                    continue
+                    dest = (root / raw_name).resolve()
+                    if dest != root and not dest.is_relative_to(root):
+                        _abort(f"Tar archive entry escapes target directory: {raw_name[:120]}")
 
-                file_count += 1
-                if file_count > max_files:
-                    _abort(f"Tar archive exceeds maximum file limit ({max_files})")
+                    if member.isdir():
+                        continue
 
-                src = archive.extractfile(member)
-                if src is None:
-                    continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                with src, open(dest, "wb") as dst:
-                    while True:
-                        chunk = src.read(_CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        total_bytes += len(chunk)
-                        if total_bytes > max_bytes:
-                            dst.close()
-                            src.close()
-                            _abort(
-                                f"Tar archive exceeds maximum decompressed size ({max_bytes} bytes)"
-                            )
-                        dst.write(chunk)
-        except ValueError:
-            raise
-        except (tarfile.TarError, OSError, zlib.error, EOFError) as exc:
-            _abort(f"Corrupted or truncated tar stream: {exc}")
+                    # Skip non-LaTeX/bib binary assets (figures, PDFs, etc.) so figure-heavy
+                    # papers do not trip max_files or decompressed size budgets.
+                    if Path(raw_name).suffix.lower() not in ALLOWED_PROJECT_EXTENSIONS:
+                        continue
+
+                    file_count += 1
+                    if file_count > max_files:
+                        _abort(f"Tar archive exceeds maximum file limit ({max_files})")
+
+                    src = archive.extractfile(member)
+                    if src is None:
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with src, open(dest, "wb") as dst:
+                        while True:
+                            chunk = src.read(_CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            total_bytes += len(chunk)
+                            if total_bytes > max_bytes:
+                                dst.close()
+                                src.close()
+                                _abort(
+                                    f"Tar archive exceeds maximum decompressed size ({max_bytes} bytes)"
+                                )
+                            dst.write(chunk)
+            except _DecompressedLimitError as exc:
+                _abort(str(exc))
+            except ValueError:
+                raise
+            except (tarfile.TarError, OSError, zlib.error, lzma.LZMAError, EOFError) as exc:
+                _abort(f"Corrupted or truncated tar stream: {exc}")
+    finally:
+        if inner_stream is not None:
+            inner_stream.close()
 
     return root
 
@@ -187,16 +261,23 @@ def _bounded_gunzip(data: bytes, max_bytes: int) -> bytes:
 
 
 def _is_tar_payload(data: bytes) -> bool:
-    """Probe whether bytes represent a tar or compressed tar archive without extracting."""
-    if not data or data.startswith(b"%PDF-"):
+    """Probe whether bytes represent a tar or compressed tar archive using a byte-capped reader."""
+    if not data or b"%PDF-" in data[:1024]:
         return False
+    inner_stream: Any = None
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+        inner_stream, bounded = _open_bounded_tar_stream(data, _TAR_PROBE_MAX_BYTES)
+        with tarfile.open(fileobj=bounded, mode="r|") as tf:
             # Accessing first member confirms valid tar headers
             tf.next()
         return True
-    except (tarfile.TarError, OSError, zlib.error, EOFError):
+    except _DecompressedLimitError as exc:
+        raise ValueError(str(exc)) from exc
+    except (tarfile.TarError, OSError, zlib.error, lzma.LZMAError, EOFError):
         return False
+    finally:
+        if inner_stream is not None:
+            inner_stream.close()
 
 
 def _pick_arxiv_main_tex(root: Path) -> str:
@@ -223,7 +304,13 @@ def _pick_arxiv_main_tex(root: Path) -> str:
     return str(candidates[0].relative_to(root))
 
 
-def _preview_pdf_bytes(data: bytes, arxiv_id: str, *, grobid_url: str = "") -> dict[str, Any]:
+def _preview_pdf_bytes(
+    data: bytes,
+    arxiv_id: str,
+    *,
+    grobid_url: str = "",
+    allow_private_provider: bool | None = None,
+) -> dict[str, Any]:
     b64 = base64.b64encode(data).decode("ascii")
     payload: dict[str, Any] = {
         "filename": f"arxiv-{arxiv_id}.pdf",
@@ -232,6 +319,8 @@ def _preview_pdf_bytes(data: bytes, arxiv_id: str, *, grobid_url: str = "") -> d
     }
     if grobid_url:
         payload["grobid_url"] = grobid_url
+    if allow_private_provider is not None:
+        payload["allow_private_provider"] = allow_private_provider
     prev = preview_input(payload)
     prev["filename"] = f"arxiv:{arxiv_id}"
     prev["source_kind"] = "arxiv_pdf"
@@ -248,10 +337,16 @@ def _extract_from_eprint_bytes(
     max_bytes: int,
     max_files: int,
     grobid_url: str = "",
+    allow_private_provider: bool | None = None,
 ) -> dict[str, Any] | None:
     """Parse an arXiv e-print payload (PDF, tar/tar.gz, or single gzipped/plain .tex)."""
     if data.startswith(b"%PDF-"):
-        return _preview_pdf_bytes(data, arxiv_id, grobid_url=grobid_url)
+        return _preview_pdf_bytes(
+            data,
+            arxiv_id,
+            grobid_url=grobid_url,
+            allow_private_provider=allow_private_provider,
+        )
 
     if _is_tar_payload(data):
         with tempfile.TemporaryDirectory(prefix="citesieve-arxiv-") as tmp:
@@ -371,6 +466,7 @@ def fetch_arxiv_paper(
     max_bytes: int = MAX_PROJECT_BYTES,
     max_files: int = 500,
     grobid_url: str = "",
+    allow_private_provider: bool | None = None,
 ) -> dict[str, Any]:
     """Fetch an arXiv submission's bibliography via e-print source (.bib -> .bbl) or PDF fallback."""
     arxiv_id = parse_arxiv_spec(spec)
@@ -395,7 +491,12 @@ def fetch_arxiv_paper(
         # Security / archive-bomb ValueErrors from _extract_project_tar / _bounded_gunzip
         # MUST propagate immediately instead of silently falling back to PDF!
         eprint_result = _extract_from_eprint_bytes(
-            raw_bytes, arxiv_id, max_bytes=max_bytes, max_files=max_files, grobid_url=grobid_url
+            raw_bytes,
+            arxiv_id,
+            max_bytes=max_bytes,
+            max_files=max_files,
+            grobid_url=grobid_url,
+            allow_private_provider=allow_private_provider,
         )
         if eprint_result is not None:
             return eprint_result
@@ -413,7 +514,12 @@ def fetch_arxiv_paper(
             ) from exc
         raise
 
-    return _preview_pdf_bytes(pdf_bytes, arxiv_id, grobid_url=grobid_url)
+    return _preview_pdf_bytes(
+        pdf_bytes,
+        arxiv_id,
+        grobid_url=grobid_url,
+        allow_private_provider=allow_private_provider,
+    )
 
 
 __all__ = ["fetch_arxiv_paper", "parse_arxiv_spec"]

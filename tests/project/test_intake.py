@@ -620,3 +620,127 @@ def test_misc_note_only_recovery_preserves_declarations_and_does_not_guess():
     assert set(paper["_declared_fields"]) == {"ID", "ENTRYTYPE", "note"}
     assert resource["_unparsed_reference"] and not resource.get("url")
     assert not normal.get("eprint") and not normal.get("_extraction_review")
+
+
+def test_zip_member_limit_and_figure_extension_filtering(tmp_path: Path) -> None:
+    # 1. Directory bomb exceeds max_members
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i in range(15):
+            zf.writestr(f"d{i}/", "")
+    target_dirs = tmp_path / "dirs"
+    with pytest.raises(ValueError, match="maximum member limit"):
+        extract_project_zip(buf.getvalue(), target_dirs, max_members=10)
+    assert not target_dirs.exists()
+
+    # 2. Figure-heavy ZIP with 600 PNG/EPS/PDF assets extracts only LaTeX/bib files under max_files=500
+    files: dict[str, bytes | str] = {f"figures/f{i}.png": b"\x89PNG" for i in range(600)}
+    files["main.tex"] = "\\documentclass{article}\\begin{document}\\cite{k1}\\bibliography{refs}\\end{document}"
+    files["refs.bib"] = "@article{k1, title={Real}, author={Alice Smith}, year={2024}}\n"
+    extracted = extract_project_zip(_make_zip(files), tmp_path / "fig_zip", max_files=500)
+    assert (extracted / "main.tex").is_file()
+    assert (extracted / "refs.bib").is_file()
+    assert not (extracted / "figures" / "f0.png").exists()
+
+
+def test_pdf_reference_start_footers_full_author_date_cjk_and_truncation() -> None:
+    from citesieve.project.intake import (
+        MAX_TEXT_CHARS,
+        _extract_reference_section_from_text,
+        _reference_start,
+        literal_fields,
+        split_references,
+    )
+
+    # 1. _reference_start skips early TOC heading and recognizes Works Cited / Literature Cited
+    toc_doc = (
+        "Table of Contents\n1 Introduction\n5 References\n\n"
+        + ("Body paragraph with discussion text. " * 40)
+        + "\nReferences\n[1] Alice Smith. Real Paper. Nature, 2024.\n"
+    )
+    start = _reference_start(toc_doc)
+    assert start is not None
+    assert toc_doc[start:].lstrip().startswith("[1] Alice Smith")
+
+    for alias in ("Works Cited", "Literature Cited", "References and Notes"):
+        doc = f"Body.\n\n{alias}\n[1] Alice Smith. Paper. Nature, 2024.\n"
+        s = _reference_start(doc)
+        assert s is not None and "[1] Alice Smith" in doc[s:]
+
+    # 2. Repeated bottom-edge running footers stripped alongside top headers
+    pytest.importorskip("pypdf")
+    footer = "Published as a conference paper at ICLR 2024"
+    pages_txt = [
+        f"Title\nBody text.\n{footer}\n1",
+        f"References\n[1] Alice Smith. First Paper. Nature, 2023.\n{footer}\n2",
+        f"[2] Bob Jones. Second Paper. Science, 2024.\n{footer}\n3",
+    ]
+
+    class _Page:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def extract_text(self, **_kw: Any) -> str:
+            return self.text
+
+    with patch("pypdf.PdfReader") as reader:
+        reader.return_value.is_encrypted = False
+        reader.return_value.pages = [_Page(t) for t in pages_txt]
+        prev = preview_input({"filename": "iclr.pdf", "content_base64": "cGRm"})
+    assert len(prev["entries"]) == 2
+    assert all(footer not in e["_raw_reference"] for e in prev["entries"])
+
+    # 3. Numbered 1. run after short intro line
+    intro_numbered = (
+        "The following references are cited below:\n"
+        "1. Alice Smith. First Paper. Nature, 2020.\n"
+        "2. Bob Jones. Second Paper. Science, 2021."
+    )
+    assert len(split_references(intro_numbered)) == 2
+
+    # 4. Full-name author-date splitting without blank lines
+    acl_refs = (
+        "Ashish Vaswani, Noam Shazeer, and Niki Parmar. 2017. Attention is all you need. In NeurIPS.\n"
+        "Jacob Devlin, Ming-Wei Chang, and Kenton Lee. 2019. BERT: Pre-training of deep bidirectional transformers. In NAACL."
+    )
+    acl_blocks = split_references(acl_refs)
+    assert len(acl_blocks) == 2
+    assert literal_fields(acl_blocks[0], 1)["year"] == "2017"
+    assert literal_fields(acl_blocks[1], 2)["title"] == "BERT: Pre-training of deep bidirectional transformers"
+
+    # 5. CJK / GB/T 7714 splitting and parsing
+    cjk_refs = (
+        "张三, 李四. 基于深度学习的引文核查方法[J]. 计算机学报, 2023, 46(2): 100-112.\n"
+        "王五, 赵六, 等. 大语言模型幻觉检测研究[C]//全国计算语言学学术会议论文集. 北京: 科学出版社, 2024: 50-58.\n"
+        "周志华。机器学习[M]。北京：清华大学出版社，2016。"
+    )
+    cjk_blocks = split_references(cjk_refs)
+    assert len(cjk_blocks) == 3
+    e1 = literal_fields(cjk_blocks[0], 1)
+    assert e1["author"] == "张三 and 李四"
+    assert e1["title"] == "基于深度学习的引文核查方法"
+    assert e1["journal"] == "计算机学报"
+    assert e1["year"] == "2023"
+    assert e1["volume"] == "46"
+    assert e1["number"] == "2"
+    assert e1["pages"] == "100-112"
+    e2 = literal_fields(cjk_blocks[1], 2)
+    assert e2["author"] == "王五 and 赵六 and others"
+    assert e2["ENTRYTYPE"] == "inproceedings"
+    assert e2["booktitle"] == "全国计算语言学学术会议论文集"
+    e3 = literal_fields(cjk_blocks[2], 3)
+    assert e3["author"] == "周志华"
+    assert e3["ENTRYTYPE"] == "book"
+    assert e3["title"] == "机器学习"
+
+    # 6. Explicit truncation warning & count when MAX_TEXT_CHARS caps
+    long_refs = "\n".join(
+        f"[{i}] Alice Smith. Long Survey Reference Number {i} About Deep Learning Systems. Nature, 2024."
+        for i in range(1, 1200)
+    )
+    assert len(long_refs) > MAX_TEXT_CHARS
+    _sec, trunc_notes = _extract_reference_section_from_text("References\n" + long_refs)
+    trunc = next(n for n in trunc_notes if n["code"] == "TEXT_TRUNCATED")
+    assert trunc["truncated_chars"] > 0
+    assert trunc["truncated_entries"] > 0
+    assert "omitted" in trunc["message"]

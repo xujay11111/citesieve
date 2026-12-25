@@ -507,7 +507,7 @@ def test_inline_duplicate_bbl_project_preserves_all_cited_rows_and_omits_ambiguo
 def test_duplicate_bbl_keys_across_files_are_disambiguated_after_collection(tmp_path: Path) -> None:
     main = tmp_path / "main.tex"
     main.write_text("\\documentclass{article}\\begin{document}\\cite{same}\\end{document}")
-    (tmp_path / "main.bbl").write_text(DUPLICATE_BBL)
+    (tmp_path / "part1.bbl").write_text(DUPLICATE_BBL)
     (tmp_path / "extra.bbl").write_text(
         r"\begin{thebibliography}{1}\bibitem{same__duplicate_3} Eve Lee. \newblock Fifth Paper. \newblock Science, 2024.\end{thebibliography}"
     )
@@ -550,8 +550,8 @@ def test_locator_ready_cleared_for_duplicate_key_within_and_across_files(tmp_pat
     assert all("_locator_ready" not in e for e in inspected.entries)
     main = tmp_path / "main.tex"
     main.write_text(r"\documentclass{article}\begin{document}\cite{same}\end{document}")
-    (tmp_path / "main.bbl").write_text(first)
-    (tmp_path / "extra.bbl").write_text(second)
+    (tmp_path / "a.bbl").write_text(first)
+    (tmp_path / "b.bbl").write_text(second)
     entries = collect_latex_project(main)["entries"]
     assert len(entries) == 2
     assert all(e["_original_key"] == "same" and "_locator_ready" not in e for e in entries)
@@ -742,3 +742,71 @@ def test_emphasized_title_year_and_month_before_url():
     assert not first["_extraction_review"]
     assert second["publisher"] == "Green Press" and second["month"] == "May"
     assert third["_extraction_review"]
+
+
+def test_bbl_parenthesized_year_journal_macros_multi_bib_and_biblatex_prefix_refsection() -> None:
+    # 1. Parenthesized (YYYY). block, AASTeX/RevTeX journal macros, and multiple thebibliography blocks
+    bbl = r"""
+    \begin{thebibliography}{2}
+    \bibitem{paren2024}
+    A. Smith.
+    \newblock (2024).
+    \newblock Real Title After Parenthesized Year.
+    \newblock NeurIPS.
+
+    \bibitem{astro2020}
+    B. Jones, \apj, 900, 12 (2020).
+    \end{thebibliography}
+
+    \begin{thebibliography}{2}
+    \bibitem{supp_prl}
+    C. Lee, \prl, 125, 041101 (2020).
+
+    \bibitem{supp_mnras}
+    D. Patel.
+    \newblock Galaxy Formation Models.
+    \newblock \mnras, 501(2):1200--1215, 2021.
+    \end{thebibliography}
+    """
+    entries = parse_bbl(bbl)
+    by_id = {e["ID"]: e for e in entries}
+    assert set(by_id) == {"paren2024", "astro2020", "supp_prl", "supp_mnras"}
+    assert by_id["paren2024"]["title"] == "Real Title After Parenthesized Year"
+    assert by_id["paren2024"]["year"] == "2024"
+    assert by_id["paren2024"]["_extraction_review"] is False
+    assert by_id["astro2020"]["journal"] == "Astrophys. J."
+    assert by_id["astro2020"]["volume"] == "900"
+    assert by_id["astro2020"]["pages"] == "12"
+    assert by_id["astro2020"]["year"] == "2020"
+    assert by_id["supp_prl"]["journal"] == "Phys. Rev. Lett."
+    assert by_id["supp_mnras"]["journal"] == "Mon. Not. R. Astron. Soc"
+
+    # 2. BibLaTeX prefix/suffix and deduplication across \refsection blocks
+    blx = r"""
+    \refsection{0}
+    \entry{maaten2008}{article}{}
+      \name{author}{2}{}{%
+        {{hash=aaa}{family={Maaten}, given={Laurens}, prefix={van\bibnamedelima der}}}%
+        {{hash=bbb}{family={Smith}, given={John}, suffix={Jr.}}}%
+      }
+      \field{title}{Visualizing Data using t-SNE}
+      \field{journaltitle}{JMLR}
+      \field{year}{2008}
+    \endentry
+    \endrefsection
+    \refsection{1}
+    \entry{maaten2008}{article}{}
+      \name{author}{2}{}{%
+        {{hash=aaa}{family={Maaten}, given={Laurens}, prefix={van\bibnamedelima der}}}%
+        {{hash=bbb}{family={Smith}, given={John}, suffix={Jr.}}}%
+      }
+      \field{title}{Visualizing Data using t-SNE}
+      \field{journaltitle}{JMLR}
+      \field{year}{2008}
+    \endentry
+    \endrefsection
+    """
+    blx_entries = parse_bbl(blx)
+    assert len(blx_entries) == 1
+    assert blx_entries[0]["author"] == "Laurens van der Maaten and John Smith Jr."
+    assert blx_entries[0]["title"] == "Visualizing Data using t-SNE"

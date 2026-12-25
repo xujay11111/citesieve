@@ -39,6 +39,7 @@ def _make_targz(files: dict[str, bytes | str], *, extra_members: list[tarfile.Ta
         ("https://arxiv.org/pdf/2612.13684v1.pdf", "2612.13684v1"),
         ("https://arxiv.org/src/2612.13684", "2612.13684"),
         ("https://arxiv.org/e-print/2612.13684v2", "2612.13684v2"),
+        ("https://arxiv.org/html/2612.13684v1", "2612.13684v1"),
         ("not-an-arxiv-id", None),
         ("references.bib", None),
         ("https://example.org/abs/2612.13684", None),
@@ -199,3 +200,32 @@ def test_arxiv_duplicate_bbl_keys_preserve_rows_and_ambiguous_contexts(archive: 
     assert all(not e.get("_citation_locations") for e in result["entries"] if e.get("_original_key"))
     assert set(result["citation_contexts"]) == {"other"}
     assert result["citation_contexts"]["other"][0]["co_cited_keys"] == []
+
+
+def test_tar_member_limit_extension_filter_and_bounded_decompression(tmp_path) -> None:
+    from citesieve.project.arxiv_source import _extract_project_tar
+
+    # 1. Directory-only bomb exceeds max_members even with 0 extracted files
+    dir_members = []
+    for i in range(15):
+        ti = tarfile.TarInfo(name=f"dir_{i}/")
+        ti.type = tarfile.DIRTYPE
+        dir_members.append(ti)
+    dir_tar = _make_targz({}, extra_members=dir_members)
+    with pytest.raises(ValueError, match="maximum member limit"):
+        _extract_project_tar(dir_tar, tmp_path / "dirs", max_members=10)
+
+    # 2. Figure-heavy tar with 600 .png files + 2 TeX/Bib files succeeds under max_files=500
+    many_figs: dict[str, bytes | str] = {f"figs/fig_{i}.png": b"\x89PNG\r\n" for i in range(600)}
+    many_figs["main.tex"] = "\\documentclass{article}\\begin{document}\\cite{k1}\\bibliography{refs}\\end{document}"
+    many_figs["refs.bib"] = "@article{k1, title={Real}, author={Alice Smith}, year={2024}}\n"
+    fig_tar = _make_targz(many_figs)
+    extracted = _extract_project_tar(fig_tar, tmp_path / "figs_ok", max_files=500)
+    assert (extracted / "main.tex").is_file()
+    assert (extracted / "refs.bib").is_file()
+    assert not (extracted / "figs" / "fig_0.png").exists()
+
+    # 3. Compressed non-TeX tar bomb exceeding stream byte cap aborts cleanly
+    png_bomb = _make_targz({"huge.png": b"\x00" * (512 * 1024), "main.tex": "hi"})
+    with pytest.raises(ValueError, match="maximum decompressed size"):
+        _extract_project_tar(png_bomb, tmp_path / "png_bomb", max_bytes=64 * 1024)

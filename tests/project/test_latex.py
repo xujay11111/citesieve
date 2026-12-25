@@ -143,3 +143,64 @@ def test_active_tex_preserves_line_numbers() -> None:
     assert cleaned.count("\n") == src.count("\n")
     cited = extract_cited_keys(src, file="x.tex")
     assert cited == {"ok": [{"file": "x.tex", "line": 6}]}
+
+
+def test_expanded_cite_commands_nested_brackets_and_braceless_input(tmp_path: Path) -> None:
+    tex = (
+        "\\onlinecite{c1} \\shortcite{c2} \\shortciteA{c3} \\shortciteN{c4}\n"
+        "\\citeA{c5} \\citeN{c6} \\citeNP{c7} \\citeyearNP{c8}\n"
+        "\\citen{c9} \\citeurl{c10}\n"
+        "\\volcite{3}{c11} \\Volcite[see]{2}[p.~5]{c12} \\pvolcite{1}{c13} \\fvolcite{4}{c14} \\tvolcite{5}{c15}\n"
+        "\\cite[see {[1]}]{c16} \\citep[cf. [2] and [3]]{c17}\n"
+    )
+    cited = extract_cited_keys(tex, file="main.tex")
+    assert set(cited) == {f"c{i}" for i in range(1, 18)}
+
+    # Brace-less \input foo and exclusion of subfiles/standalone in list_tex_candidates
+    (tmp_path / "sections").mkdir()
+    (tmp_path / "refs.bib").write_text(
+        "@article{k1, title={Real}, author={Alice Smith}, year={2024}}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n\\input sections/body\n\\bibliography{refs}\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "sections" / "body.tex").write_text(
+        "\\documentclass[../main.tex]{subfiles}\n\\begin{document}\nSee \\onlinecite{k1}.\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "fig.tex").write_text(
+        "\\documentclass{standalone}\n\\begin{document}\nTikZ figure\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    proj = collect_latex_project(tmp_path)
+    assert Path(proj["main_tex"]).name == "main.tex"
+    assert proj["cited_keys"] == ["k1"]
+    assert [e["ID"] for e in proj["entries"]] == ["k1"]
+
+
+def test_stem_matched_bbl_preferred_over_other_bbl_files(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\nSee \\cite{k1}.\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.bbl").write_text(
+        "\\begin{thebibliography}{1}\n"
+        "\\bibitem{k1} Alice Smith. \\newblock Main Paper. \\newblock Nature, 2024.\n"
+        "\\end{thebibliography}\n",
+        encoding="utf-8",
+    )
+    sub = tmp_path / "supplement"
+    sub.mkdir()
+    (sub / "supp.bbl").write_text(
+        "\\begin{thebibliography}{1}\n"
+        "\\bibitem{k1} Bob Jones. \\newblock Duplicate In Supplement. \\newblock Science, 2023.\n"
+        "\\end{thebibliography}\n",
+        encoding="utf-8",
+    )
+    proj = collect_latex_project(tmp_path)
+    assert len(proj["entries"]) == 1
+    assert proj["entries"][0]["ID"] == "k1"
+    assert proj["entries"][0]["title"] == "Main Paper"
+    assert not any(d["code"] == "DUPLICATE_BBL_KEY" for d in proj["diagnostics"])

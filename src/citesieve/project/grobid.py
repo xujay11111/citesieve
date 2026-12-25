@@ -17,27 +17,49 @@ from citesieve.core.compare.identifiers import normalize_doi
 
 _TEI_NS = {"tei": "http://www.tei-c.org/ns/1.0"}
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s<>\"{}]+", re.I)
 _ARXIV_ID_RE = re.compile(
-    r"(?:arxiv\s*:\s*|arxiv\.org/(?:abs|pdf)/)?(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)",
+    r"(?:arxiv\s*:\s*|arxiv\.org/(?:abs|pdf|html)/)?(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)",
+    re.I,
+)
+_EXPLICIT_ARXIV_RE = re.compile(
+    r"(?:arxiv\s*(?:preprint\s+)?(?:arxiv\s*)?:\s*|arxiv\.org/(?:abs|pdf|html)/)"
+    r"(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)",
     re.I,
 )
 _MAX_GROBID_RESPONSE_BYTES: int = 16 * 1024 * 1024
 
 
-def validate_grobid_url(grobid_url: str) -> str:
-    """Validate GROBID base URL, blocking cloud metadata / link-local addresses."""
+def validate_grobid_url(
+    grobid_url: str,
+    *,
+    allow_private_provider: bool = True,
+) -> str:
+    """Validate GROBID base URL, blocking link-local/metadata and failing closed on DNS errors.
+
+    Always blocks link-local (169.254.0.0/16, fe80::/10), multicast, unspecified, and
+    metadata.google.internal. Permits loopback (127.0.0.1, ::1, localhost) for local GROBID
+    instances and blocks non-loopback private/reserved IPs unless ``allow_private_provider=True``.
+    """
     raw = str(grobid_url or "").strip().rstrip("/")
     if not raw:
         raise ValueError("GROBID URL is empty")
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("GROBID URL must be an http:// or https:// URL")
-    host = parsed.hostname.strip("[]")
-    if host.lower() in {"metadata.google.internal", "metadata"}:
+    if parsed.username or parsed.password:
+        raise ValueError("GROBID URL must not embed credentials")
+    host = parsed.hostname.strip("[]").rstrip(".")
+    host_lower = host.lower()
+    if (
+        host_lower in {"metadata.google.internal", "metadata"}
+        or host_lower.endswith(".metadata.google.internal")
+    ):
         raise ValueError("Blocked cloud metadata host for GROBID URL")
     addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    zone_stripped = host.split("%", 1)[0]
     try:
-        addresses.append(ipaddress.ip_address(host))
+        addresses.append(ipaddress.ip_address(zone_stripped))
     except ValueError:
         try:
             infos = socket.getaddrinfo(
@@ -46,16 +68,24 @@ def validate_grobid_url(grobid_url: str) -> str:
                 type=socket.SOCK_STREAM,
             )
             for info in infos:
-                addr_str = info[4][0].split("%")[0]
+                addr_str = str(info[4][0]).split("%", 1)[0]
                 addresses.append(ipaddress.ip_address(addr_str))
-        except OSError:
-            return raw
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ValueError(f"Could not resolve GROBID host '{host}': {exc}") from exc
+    if not addresses:
+        raise ValueError(f"Could not resolve GROBID host '{host}'")
 
     for addr in addresses:
         if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
             addr = addr.ipv4_mapped
         if addr.is_link_local or addr.is_unspecified or addr.is_multicast:
             raise ValueError(f"Blocked link-local or reserved GROBID address: {addr}")
+        if addr.is_loopback:
+            continue
+        if (addr.is_private or addr.is_reserved) and not allow_private_provider:
+            raise ValueError(
+                f"Blocked private network GROBID address ({addr}); pass allow_private_provider=True to permit"
+            )
     return raw
 
 
@@ -144,7 +174,12 @@ def parse_grobid_tei_xml(tei_xml: str, *, source_file: str = "") -> list[dict[st
                 if not txt:
                     continue
                 lvl = t_el.attrib.get("level", "")
-                if not title:
+                if lvl in {"j", "s"}:
+                    # Journal or series titles belong in venue/journal, never polluting article title.
+                    if not venue:
+                        venue = txt
+                        venue_level = lvl
+                elif not title:
                     title = txt
                     venue_level = lvl
                 elif not venue:
@@ -191,6 +226,11 @@ def parse_grobid_tei_xml(tei_xml: str, *, source_file: str = "") -> list[dict[st
                     else:
                         pages = pg_from or _el_text(scope)
 
+        raw_reference = next(
+            (_el_text(note) for note in _find_all(bibl, "note") if note.get("type") == "raw_reference"),
+            "",
+        )
+
         # Identifiers: DOI, arXiv, URL
         doi = ""
         arxiv_id = ""
@@ -206,6 +246,15 @@ def parse_grobid_tei_xml(tei_xml: str, *, source_file: str = "") -> list[dict[st
                 m = _ARXIV_ID_RE.search(val)
                 if m:
                     arxiv_id = m.group(1)
+            elif not id_type:
+                if not doi:
+                    dm = _DOI_RE.search(val)
+                    if dm:
+                        doi = normalize_doi(dm.group().rstrip(".,;)"))
+                if not arxiv_id:
+                    am = _EXPLICIT_ARXIV_RE.search(val)
+                    if am:
+                        arxiv_id = am.group(1).rstrip(".,;)")
         for ptr in bibl.findall(".//tei:ptr", _TEI_NS) or bibl.findall(".//ptr"):
             target = ptr.attrib.get("target", "").strip()
             if target.startswith(("http://", "https://")) and not url:
@@ -215,7 +264,20 @@ def parse_grobid_tei_xml(tei_xml: str, *, source_file: str = "") -> list[dict[st
                     if m:
                         arxiv_id = m.group(1)
 
-        if not title and not doi and not arxiv_id and not url:
+        if raw_reference:
+            if not doi:
+                dm = _DOI_RE.search(raw_reference)
+                if dm:
+                    tok = dm.group().rstrip(".,;:")
+                    while tok.endswith(")") and tok.count(")") > tok.count("("):
+                        tok = tok[:-1]
+                    doi = normalize_doi(tok)
+            if not arxiv_id:
+                am = _EXPLICIT_ARXIV_RE.search(raw_reference)
+                if am:
+                    arxiv_id = am.group(1).rstrip(".,;)")
+
+        if not title and not doi and not arxiv_id and not url and not (venue and (authors or year or volume or pages)):
             continue
 
         if venue_level == "j" or (venue and not venue_level and analytic is not None):
@@ -224,7 +286,7 @@ def parse_grobid_tei_xml(tei_xml: str, *, source_file: str = "") -> list[dict[st
         elif venue_level == "m" and analytic is not None and venue:
             entry_type = "inproceedings"
             venue_field = "booktitle"
-        elif analytic is None and publisher:
+        elif analytic is None and publisher and title:
             entry_type = "book"
             venue_field = ""
         elif arxiv_id and not venue:
@@ -234,6 +296,7 @@ def parse_grobid_tei_xml(tei_xml: str, *, source_file: str = "") -> list[dict[st
             entry_type = "article"
             venue_field = "journal" if venue else ""
 
+        extraction_review = not title or not authors or not year
         key = xml_id.strip() if xml_id.strip() else f"grobid-{idx:03d}"
         entry: dict[str, Any] = {
             "ID": key,
@@ -241,12 +304,8 @@ def parse_grobid_tei_xml(tei_xml: str, *, source_file: str = "") -> list[dict[st
             "title": title,
             "_source_file": source_file,
             "_source_format": "grobid",
-            "_extraction_review": False,
+            "_extraction_review": extraction_review,
         }
-        raw_reference = next(
-            (_el_text(note) for note in _find_all(bibl, "note") if note.get("type") == "raw_reference"),
-            "",
-        )
         if raw_reference:
             entry["_raw_reference"] = raw_reference
         first_coordinate = bibl.get("coords", "").split(";", 1)[0]
@@ -286,6 +345,7 @@ def extract_references_grobid(
     *,
     filename: str = "paper.pdf",
     timeout: float = 45.0,
+    allow_private_provider: bool = True,
 ) -> list[dict[str, Any]]:
     """POST PDF bytes to GROBID /api/processReferences and return parsed BibTeX entry dicts.
 
@@ -295,7 +355,7 @@ def extract_references_grobid(
     if not resolved_url:
         raise RuntimeError("GROBID URL not configured")
     try:
-        base = validate_grobid_url(resolved_url)
+        base = validate_grobid_url(resolved_url, allow_private_provider=allow_private_provider)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
 
@@ -313,6 +373,10 @@ def extract_references_grobid(
         ).encode(),
         (
             f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="teiCoordinates"\r\n\r\nbiblStruct\r\n'
+        ).encode(),
+        (
+            f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="input"; filename="{safe_name}"\r\n'
             "Content-Type: application/pdf\r\n\r\n"
         ).encode(),
@@ -323,8 +387,9 @@ def extract_references_grobid(
 
     class _SafeRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req: Any, fp: Any, code: int, msg: str, hdrs: Any, newurl: str) -> Any:
-            validate_grobid_url(newurl)
-            return super().redirect_request(req, fp, code, msg, hdrs, newurl)
+            target = urllib.parse.urljoin(req.full_url, newurl)
+            validate_grobid_url(target, allow_private_provider=allow_private_provider)
+            return super().redirect_request(req, fp, code, msg, hdrs, target)
 
     req = urllib.request.Request(
         endpoint,

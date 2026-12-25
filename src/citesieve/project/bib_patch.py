@@ -56,6 +56,18 @@ def _skip_ws(text: str, pos: int) -> int:
     return pos
 
 
+def _skip_ws_and_comments(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n:
+        pos = _skip_ws(text, pos)
+        if pos < n and text[pos] == "%":
+            nl = text.find("\n", pos)
+            pos = nl + 1 if nl >= 0 else n
+            continue
+        break
+    return pos
+
+
 def _skip_braced(text: str, pos: int) -> int:
     """Skip balanced {...} starting at pos."""
     n = len(text)
@@ -112,17 +124,140 @@ def _skip_value(text: str, pos: int, close_delim: str) -> tuple[int, str]:
                 first_style = "quotes"
             pos = _skip_quoted(text, pos)
         else:
-            while pos < n and text[pos] not in ("," + close_delim + "#\r\n"):
+            while pos < n and text[pos] not in ("," + close_delim + "#%\r\n"):
                 pos += 1
             # Trim trailing horizontal whitespace before checking for #
             while pos > 0 and text[pos - 1] in " \t":
                 pos -= 1
-        ws_after = _skip_ws(text, pos)
+        ws_after = _skip_ws_and_comments(text, pos)
         if ws_after < n and text[ws_after] == "#":
-            pos = _skip_ws(text, ws_after + 1)
+            pos = _skip_ws_and_comments(text, ws_after + 1)
             continue
         break
     return pos, first_style
+
+
+def _has_macro_or_concat(raw_value: str) -> bool:
+    """Return True if raw_value is a bare macro token or uses top-level # concatenation."""
+    s = raw_value.strip()
+    if not s:
+        return False
+    if not s.startswith(("{", '"')) and not s.isdigit():
+        return True
+    n = len(s)
+    pos = 0
+    while pos < n:
+        ch = s[pos]
+        if ch == "{":
+            pos = _skip_braced(s, pos)
+        elif ch == '"':
+            pos = _skip_quoted(s, pos)
+        elif ch == "#":
+            return True
+        else:
+            pos += 1
+    return False
+
+
+def _expand_raw_value(raw_value: str, strings: dict[str, str]) -> str:
+    """Expand a BibTeX raw value (with @string tokens and # concatenation) to plain text."""
+    s = raw_value.strip()
+    n = len(s)
+    pos = 0
+    parts: list[str] = []
+    while pos < n:
+        pos = _skip_ws_and_comments(s, pos)
+        if pos >= n:
+            break
+        ch = s[pos]
+        if ch == "{":
+            end = _skip_braced(s, pos)
+            parts.append(s[pos + 1 : end - 1] if end > pos + 1 and s[end - 1] == "}" else s[pos + 1 : end])
+            pos = end
+        elif ch == '"':
+            end = _skip_quoted(s, pos)
+            parts.append(s[pos + 1 : end - 1] if end > pos + 1 and s[end - 1] == '"' else s[pos + 1 : end])
+            pos = end
+        elif ch == "#":
+            pos += 1
+        else:
+            start = pos
+            while pos < n and s[pos] not in "# \t\r\n%":
+                pos += 1
+            tok = s[start:pos]
+            parts.append(strings.get(tok.lower(), tok))
+    return "".join(parts)
+
+
+def _scan_strings(raw_bib: str) -> dict[str, str]:
+    """Collect @string macro definitions in declaration order."""
+    strings: dict[str, str] = {}
+    n = len(raw_bib)
+    pos = 0
+    while pos < n:
+        ch = raw_bib[pos]
+        if ch == "%":
+            nl = raw_bib.find("\n", pos)
+            pos = nl + 1 if nl >= 0 else n
+            continue
+        if ch != "@":
+            pos += 1
+            continue
+        pos += 1
+        type_start = pos
+        while pos < n and (raw_bib[pos].isalnum() or raw_bib[pos] in "_-"):
+            pos += 1
+        entry_type = raw_bib[type_start:pos].lower()
+        pos = _skip_ws(raw_bib, pos)
+        if pos >= n or raw_bib[pos] not in "{(":
+            continue
+        open_delim = raw_bib[pos]
+        close_delim = "}" if open_delim == "{" else ")"
+        body_start = pos + 1
+        if open_delim == "{":
+            block_end = _skip_braced(raw_bib, pos)
+        else:
+            block_end = _skip_paren_block(raw_bib, pos)
+        if entry_type == "string":
+            inner = raw_bib[body_start : block_end - 1] if block_end > body_start else ""
+            p = _skip_ws_and_comments(inner, 0)
+            name_start = p
+            while p < len(inner) and (inner[p].isalnum() or inner[p] in "_-:+"):
+                p += 1
+            macro_name = inner[name_start:p].strip()
+            p = _skip_ws_and_comments(inner, p)
+            if macro_name and p < len(inner) and inner[p] == "=":
+                val_start = _skip_ws_and_comments(inner, p + 1)
+                val_end, _ = _skip_value(inner, val_start, close_delim)
+                strings[macro_name.lower()] = _expand_raw_value(inner[val_start:val_end], strings)
+        pos = block_end
+    return strings
+
+
+def _skip_paren_block(text: str, pos: int) -> int:
+    """Skip balanced (...) block starting at text[pos] == '(', respecting quotes and braces."""
+    n = len(text)
+    if pos >= n or text[pos] != "(":
+        return pos
+    depth = 1
+    pos += 1
+    while pos < n and depth > 0:
+        ch = text[pos]
+        if ch == "\\" and pos + 1 < n:
+            pos += 2
+            continue
+        if ch == '"':
+            pos = _skip_quoted(text, pos)
+            continue
+        if ch == "{":
+            pos = _skip_braced(text, pos)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        pos += 1
+    return pos
 
 
 def _scan_entries(raw_bib: str) -> dict[str, _EntrySpan]:
@@ -163,17 +298,7 @@ def _scan_entries(raw_bib: str) -> dict[str, _EntrySpan]:
             if open_delim == "{":
                 pos = _skip_braced(raw_bib, pos)
             else:
-                depth = 1
-                pos += 1
-                while pos < n and depth > 0:
-                    if raw_bib[pos] == "(":
-                        depth += 1
-                    elif raw_bib[pos] == ")":
-                        depth -= 1
-                    elif raw_bib[pos] == "{":
-                        pos = _skip_braced(raw_bib, pos)
-                        continue
-                    pos += 1
+                pos = _skip_paren_block(raw_bib, pos)
             continue
 
         # Parse citation key up to ',' or close_delim
@@ -194,7 +319,7 @@ def _scan_entries(raw_bib: str) -> dict[str, _EntrySpan]:
 
         while p < n:
             ws_start = p
-            p = _skip_ws(raw_bib, p)
+            p = _skip_ws_and_comments(raw_bib, p)
             if p >= n:
                 break
             if raw_bib[p] == close_delim:
@@ -243,21 +368,23 @@ def _scan_entries(raw_bib: str) -> dict[str, _EntrySpan]:
                     p += 1
                 continue
             p += 1  # consume '='
-            val_start = _skip_ws(raw_bib, p)
+            val_start = _skip_ws_and_comments(raw_bib, p)
             eq_spacing = raw_bib[eq_start:val_start]
-            if "\n" in eq_spacing or not eq_spacing:
+            if "\n" in eq_spacing or "\r" in eq_spacing or "%" in eq_spacing or not eq_spacing:
                 eq_spacing = " = "
 
             val_end, style = _skip_value(raw_bib, val_start, close_delim)
-            after_val = _skip_ws(raw_bib, val_end)
+            after_val = _skip_ws_and_comments(raw_bib, val_end)
             has_comma = after_val < n and raw_bib[after_val] == ","
             comma_end = after_val + 1 if has_comma else val_end
             field_end = comma_end
-            # Include trailing newline if present on the same line
+            # Include trailing newline (CRLF or LF) if present on the same line
             eol = field_end
             while eol < n and raw_bib[eol] in " \t":
                 eol += 1
-            if eol < n and raw_bib[eol] == "\n":
+            if eol + 1 < n and raw_bib[eol : eol + 2] == "\r\n":
+                field_end = eol + 2
+            elif eol < n and raw_bib[eol] in "\r\n":
                 field_end = eol + 1
 
             fields.append(
@@ -283,16 +410,50 @@ def _scan_entries(raw_bib: str) -> dict[str, _EntrySpan]:
     return entries
 
 
+def _escape_unbalanced_braces(value: str) -> str:
+    """Replace any unmatched '{' or '}' with brace-balanced LaTeX commands while keeping balanced groups intact."""
+    chars = list(value)
+    open_stack: list[int] = []
+    unmatched_close: set[int] = set()
+    i = 0
+    n = len(chars)
+    while i < n:
+        ch = chars[i]
+        if ch == "{":
+            open_stack.append(i)
+        elif ch == "}":
+            if open_stack:
+                open_stack.pop()
+            else:
+                unmatched_close.add(i)
+        i += 1
+    unmatched_open = set(open_stack)
+    if not unmatched_open and not unmatched_close:
+        return value
+    out: list[str] = []
+    for idx, ch in enumerate(chars):
+        if idx in unmatched_open:
+            out.append(r"\textbraceleft{}")
+        elif idx in unmatched_close:
+            out.append(r"\textbraceright{}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _format_value(value: str, style: str, fallback_style: str) -> str:
     chosen = style
     if chosen == "bare":
         if value.isdigit():
             return value
         chosen = fallback_style
+    safe = _escape_unbalanced_braces(value)
     if chosen == "quotes":
-        escaped = value.replace('"', '\\"')
-        return f'"{escaped}"'
-    return "{" + value + "}"
+        # BibTeX closes "..." at brace-depth 0 regardless of backslash, so never emit \".
+        if '"' in safe:
+            return "{" + safe + "}"
+        return f'"{safe}"'
+    return "{" + safe + "}"
 
 
 def apply_bib_patch(
@@ -341,10 +502,18 @@ def build_bib_patch(
 ) -> dict[str, Any]:
     """Build span-based format-preserving PatchHunks, patched_bib, and unified_diff."""
     entries = _scan_entries(raw_bib)
+    entries_ci: dict[str, _EntrySpan] = {}
+    for entry_key, entry_span in entries.items():
+        entries_ci.setdefault(entry_key.casefold(), entry_span)
+    strings = _scan_strings(raw_bib)
+    nl = "\r\n" if "\r\n" in raw_bib else "\n"
     hunks: list[PatchHunk] = []
     skipped: list[dict[str, Any]] = []
 
-    # Deduplicate changes targeting the same (key, field.lower()) keeping last change
+    def _lookup_entry(raw_key: str) -> _EntrySpan | None:
+        return entries.get(raw_key) or entries_ci.get(raw_key.casefold())
+
+    # Deduplicate changes targeting the same (canonical_key, field.lower()) keeping last change
     ordered_changes: list[dict[str, Any]] = []
     seen_targets: dict[tuple[str, str], int] = {}
     for change in changes:
@@ -353,7 +522,9 @@ def build_bib_patch(
         if not key or not field_name:
             skipped.append({"change": change, "reason": "missing_key_or_field"})
             continue
-        target_id = (key, "ENTRYTYPE" if field_name == "ENTRYTYPE" else field_name.lower())
+        matched_span = _lookup_entry(key)
+        canon_key = matched_span.key if matched_span is not None else key
+        target_id = (canon_key, "ENTRYTYPE" if field_name == "ENTRYTYPE" else field_name.lower())
         if target_id in seen_targets:
             ordered_changes[seen_targets[target_id]] = change
         else:
@@ -366,8 +537,10 @@ def build_bib_patch(
         key = str(change["key"])
         field_name = str(change["field"])
         raw_new = change.get("to") if "to" in change else change.get("new_value")
+        matched_span = _lookup_entry(key)
+        canon_key = matched_span.key if matched_span is not None else key
         if field_name != "ENTRYTYPE" and (raw_new is None or str(raw_new) == ""):
-            deleted_fields.setdefault(key, set()).add(field_name.lower())
+            deleted_fields.setdefault(canon_key, set()).add(field_name.lower())
 
     for change in ordered_changes:
         key = str(change["key"])
@@ -378,7 +551,7 @@ def build_bib_patch(
         evidence_ids = [str(e) for e in (change.get("evidence_ids") or []) if e]
         source_urls = [str(u) for u in (change.get("source_urls") or []) if u]
 
-        span = entries.get(key)
+        span = _lookup_entry(key)
         if span is None:
             skipped.append({"key": key, "field": field_name, "reason": "entry_not_found"})
             continue
@@ -429,6 +602,12 @@ def build_bib_patch(
                 )
                 continue
 
+            if _has_macro_or_concat(existing.raw_value):
+                expanded = _expand_raw_value(existing.raw_value, strings)
+                if expanded == new_val or existing.raw_value.strip() == new_val.strip():
+                    skipped.append({"key": key, "field": existing.name, "reason": "no_change"})
+                    continue
+
             formatted = _format_value(new_val, existing.style, span.default_style)
             if formatted == existing.raw_value:
                 skipped.append({"key": key, "field": existing.name, "reason": "no_change"})
@@ -455,19 +634,19 @@ def build_bib_patch(
                 continue
             formatted = _format_value(new_val, span.default_style, span.default_style)
             surviving = [
-                f for f in span.fields if f.name_lower not in deleted_fields.get(key, set())
+                f for f in span.fields if f.name_lower not in deleted_fields.get(span.key, set())
             ]
             if surviving:
                 last = surviving[-1]
                 if last.has_comma:
                     insert_pos = last.comma_end
-                    insertion = f"\n{span.default_indent}{field_name}{span.default_eq}{formatted},"
+                    insertion = f"{nl}{span.default_indent}{field_name}{span.default_eq}{formatted},"
                 else:
                     insert_pos = last.val_end
-                    insertion = f",\n{span.default_indent}{field_name}{span.default_eq}{formatted}"
+                    insertion = f",{nl}{span.default_indent}{field_name}{span.default_eq}{formatted}"
             else:
                 insert_pos = span.header_comma_end
-                insertion = f"\n{span.default_indent}{field_name}{span.default_eq}{formatted},\n"
+                insertion = f"{nl}{span.default_indent}{field_name}{span.default_eq}{formatted},{nl}"
 
             line_no = _line_number(raw_bib, insert_pos)
             hunks.append(

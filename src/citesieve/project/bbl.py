@@ -110,6 +110,29 @@ _BRACED_LTR_ACCENT_RE = re.compile(r"\{\\([uvHcrdk])(?:\s+|\s*\{)(\\i|\\j|[A-Za-
 _DIRECT_LTR_ACCENT_RE = re.compile(r"\\([uvHcrdk])\s*\{(\\i|\\j|[A-Za-z])\}")
 _SPACE_LTR_ACCENT_RE = re.compile(r"\\([uvHcrdk])\s+(\\i|\\j|[A-Za-z])\b")
 
+# Standard AASTeX / RevTeX / IEEE journal abbreviations expanded before unknown-macro stripping.
+_JOURNAL_MACROS: dict[str, str] = {
+    "apj": "Astrophys. J.",
+    "apjl": "Astrophys. J. Lett.",
+    "apjs": "Astrophys. J. Suppl. Ser.",
+    "mnras": "Mon. Not. R. Astron. Soc.",
+    "prl": "Phys. Rev. Lett.",
+    "prd": "Phys. Rev. D",
+    "prb": "Phys. Rev. B",
+    "pra": "Phys. Rev. A",
+    "prc": "Phys. Rev. C",
+    "pre": "Phys. Rev. E",
+    "aap": "Astron. Astrophys.",
+    "aj": "Astron. J.",
+    "jcap": "J. Cosmol. Astropart. Phys.",
+    "plb": "Phys. Lett. B",
+    "nat": "Nature",
+    "sci": "Science",
+}
+_JOURNAL_MACRO_RE = re.compile(
+    r"\\(" + "|".join(sorted(_JOURNAL_MACROS, key=len, reverse=True)) + r")(?![A-Za-z])"
+)
+
 # Match IEEEtran / quoted titles: ``...'', “...”, or unescaped "..." (>= 4 chars).
 _IEEE_QUOTED_TITLE_RE = re.compile(
     r"(?:``(.{4,}?)''|“(.{4,}?)”|(?<!\\)\"([^\"\\]{4,}(?:\\.[^\"\\]*)*)\")",
@@ -294,9 +317,13 @@ def _clean_latex_text(raw: str, *, keep_outer_braces: bool = False) -> str:
     text = re.sub(r"\\(?:textemdash)\b\s*", "—", text)
     text = re.sub(r"\\bibinitperiod\b", ".", text)
     text = re.sub(r"\\bibinitdelim\b", " ", text)
+    text = re.sub(r"\\bibnamedelim[a-z]\b", " ", text)
     text = re.sub(r"\\BibTeX\b", "BibTeX", text)
     text = re.sub(r"\\LaTeX\b", "LaTeX", text)
     text = re.sub(r"\\TeX\b", "TeX", text)
+
+    # Expand standard AASTeX/RevTeX/IEEE journal macros before unknown-macro stripping
+    text = _JOURNAL_MACRO_RE.sub(lambda m: _JOURNAL_MACROS[m.group(1)], text)
 
     # Expand LaTeX diacritics (\'{e}, \"{u}, H\"aon, etc.) before quote/math cleanup
     text = _decode_latex_diacritics(text)
@@ -575,8 +602,22 @@ def _extract_venue_and_type(
     return "article", "", ""
 
 
+def _extract_biblatex_name_field(chunk: str, field_name: str) -> str:
+    m = re.search(rf"(?<![A-Za-z]){re.escape(field_name)}=\{{", chunk)
+    if not m:
+        return ""
+    start = m.end() - 1
+    end = _skip_balanced(chunk, start, "{", "}")
+    return _clean_latex_text(chunk[start + 1 : end - 1])
+
+
 def _parse_biblatex_bbl(text: str, *, source_file: str = "") -> list[dict[str, Any]]:
     """Parse biber/biblatex \\entry{key}{type}{...}\\endentry records."""
+    has_refsections = bool(re.search(r"\\refsection\b", text))
+    # Map character offset -> refsection index when \refsection blocks are present
+    refsection_starts = [m.start() for m in re.finditer(r"\\refsection\b", text)] if has_refsections else []
+    seen_across_sections: dict[tuple[str, str, str, str], int] = {}
+
     entries: list[dict[str, Any]] = []
     pos = 0
     while m := _BIBLATEX_ENTRY_RE.search(text, pos):
@@ -585,12 +626,13 @@ def _parse_biblatex_bbl(text: str, *, source_file: str = "") -> list[dict[str, A
         end_m = _BIBLATEX_ENDENTRY_RE.search(text, m.end())
         body_end = end_m.start() if end_m else len(text)
         body = text[m.end() : body_end]
+        entry_start = m.start()
         pos = end_m.end() if end_m else len(text)
 
         entry: dict[str, Any] = {
             "ID": key,
             "ENTRYTYPE": etype,
-            "_raw_reference": text[m.start() : (end_m.end() if end_m else len(text))].strip(),
+            "_raw_reference": text[entry_start : (end_m.end() if end_m else len(text))].strip(),
             "_source_file": source_file,
             "_source_format": "bbl",
             "_extraction_review": False,
@@ -636,29 +678,38 @@ def _parse_biblatex_bbl(text: str, *, source_file: str = "") -> list[dict[str, A
                 if pub:
                     entry["publisher"] = pub
 
-        # Extract \name{author}{N}{...}{ ... }
+        # Extract \name{author}{N}{...}{ ... } including family, given, prefix, suffix
         for _, _, args in _find_cmd_args(body, "name", 4):
             if args[0].strip().lower() != "author":
                 continue
             name_block = args[3]
             people: list[str] = []
-            for fam_m in re.finditer(r"family=\{", name_block):
-                fam_start = fam_m.end() - 1
-                fam_end = _skip_balanced(name_block, fam_start, "{", "}")
-                family = _clean_latex_text(name_block[fam_start + 1 : fam_end - 1])
-                # Look for given={...} within same person block (up to next family= or }}%)
-                next_fam = name_block.find("family={", fam_end)
-                chunk = name_block[fam_end : next_fam if next_fam >= 0 else len(name_block)]
-                given = ""
-                gm = re.search(r"given=\{", chunk)
-                if gm:
-                    g_start = gm.end() - 1
-                    g_end = _skip_balanced(chunk, g_start, "{", "}")
-                    given = _clean_latex_text(chunk[g_start + 1 : g_end - 1])
-                if family and given:
-                    people.append(f"{given} {family}")
-                elif family:
-                    people.append(f"{{{family}}}")
+            # Scan top-level {...} person blocks inside name_block so field order is arbitrary
+            idx = 0
+            nb_len = len(name_block)
+            person_chunks: list[str] = []
+            while idx < nb_len:
+                if name_block[idx] == "{":
+                    end_idx = _skip_balanced(name_block, idx, "{", "}")
+                    chunk = name_block[idx + 1 : end_idx - 1]
+                    if "family={" in chunk:
+                        person_chunks.append(chunk)
+                    idx = end_idx
+                else:
+                    idx += 1
+            for chunk in person_chunks:
+                family = _extract_biblatex_name_field(chunk, "family")
+                given = _extract_biblatex_name_field(chunk, "given")
+                prefix = _extract_biblatex_name_field(chunk, "prefix")
+                suffix = _extract_biblatex_name_field(chunk, "suffix")
+                full_family = f"{prefix} {family}".strip() if prefix else family
+                if full_family and given:
+                    person = f"{given} {full_family}"
+                    if suffix:
+                        person = f"{person} {suffix}"
+                    people.append(person)
+                elif full_family:
+                    people.append(f"{{{full_family}}}" if not suffix else f"{{{full_family} {suffix}}}")
             if people:
                 entry["author"] = " and ".join(people)
 
@@ -667,6 +718,20 @@ def _parse_biblatex_bbl(text: str, *, source_file: str = "") -> list[dict[str, A
         if entry.get("eprint") and not entry.get("archiveprefix"):
             entry["archiveprefix"] = "arXiv"
         entry["_declared_fields"] = {k: v for k, v in entry.items() if not k.startswith("_")}
+
+        if has_refsections:
+            section_idx = sum(1 for s in refsection_starts if s <= entry_start)
+            sig = (
+                key,
+                str(entry.get("title") or "").strip().casefold(),
+                str(entry.get("year") or "").strip(),
+                str(entry.get("author") or "").strip().casefold(),
+            )
+            prev_section = seen_across_sections.get(sig)
+            if prev_section is not None and prev_section != section_idx:
+                continue
+            seen_across_sections.setdefault(sig, section_idx)
+
         entries.append(entry)
     return entries
 
@@ -838,6 +903,8 @@ _TITLELESS_PHYSICS_RE = re.compile(
     r"Classical Quantum Gravity|Classical and Quantum Gravity|Gen\. Relativ\. Gravit\.|Nature \(London\)|"
     r"Appl\. Opt\.|Opt\. Express|Rev\. Sci\. Instrum\.|Living Rev\. Relativity|Space Sci\. Rev\.|"
     r"Ann\. Appl\. Stat\.|Mon\. Not\. R\. Astron\. Soc\.|Astrophys\. J\. Lett\.|"
+    r"Astrophys\. J\. Suppl\. Ser\.|Astron\. Astrophys\.|Astron\. J\.|"
+    r"J\. Cosmol\. Astropart\. Phys\.|Nature|"
     r"Annu\. Rev\. Astron\. Astrophys\.|"
     r"Physical Review(?: [A-E]| Letters)?|Physics Reports|Physics Letters [AB]|"
     r"International Journal of Modern Physics [A-E]|Nuclear Physics [AB]|European Physical Journal [A-E]|"
@@ -1047,13 +1114,20 @@ def _parse_single_bibitem(
     publication_fields: dict[str, Any] = {}
 
     # Author-year styles such as AAAI put the publication year in its own
-    # block before the title. A conflicting citation label is ambiguous.
+    # block before the title (bare `YYYY.` or parenthesized `(YYYY).`).
+    # A conflicting citation label is ambiguous.
     year_block = None
     if len(blocks) >= 2:
-        year_block = re.fullmatch(r"((?:19|20)\d{2})[a-z]?\.?", _clean_latex_text(blocks[1]).strip())
+        year_block = re.fullmatch(
+            r"(?P<paren>\()?((?:19|20)\d{2})[a-z]?(?(paren)\))\.?",
+            _clean_latex_text(blocks[1]).strip(),
+        )
     if year_block:
-        block_year = year_block.group(1)
-        if len(blocks) >= 3 and (opt_year == block_year or (not opt_year and len(blocks) >= 4)):
+        block_year = year_block.group(2)
+        is_paren = bool(year_block.group("paren"))
+        if len(blocks) >= 3 and (
+            opt_year == block_year or (not opt_year and (len(blocks) >= 4 or is_paren))
+        ):
             year = block_year
             del blocks[1]
         else:
@@ -1264,30 +1338,21 @@ def _parse_single_bibitem(
 
 def _parse_bibitem_bbl(text: str, *, source_file: str = "") -> list[dict[str, Any]]:
     """Parse \\bibitem[...]{key} entries (natbib, plain, unsrt, abbrv, IEEEtran, ACM)."""
-    # Restrict to \begin{thebibliography}...\end{thebibliography} if present
-    start_m = re.search(r"\\begin\s*\{thebibliography\}(?:\s*\{[^}]*\})?", text)
-    search_start = start_m.end() if start_m else 0
-    end_m = re.search(r"\\end\s*\{thebibliography\}", text[search_start:])
-    region = text[search_start : search_start + end_m.start()] if end_m else text[search_start:]
-
-    items: list[tuple[int, int, str, str]] = []
-    pos = 0
-    n = len(region)
-    while m := _BIBITEM_CMD_RE.search(region, pos):
-        cur = m.end()
-        while cur < n and region[cur].isspace():
-            cur += 1
-        opt_arg = ""
-        if cur < n and region[cur] == "[":
-            opt_end = _skip_balanced(region, cur, "[", "]")
-            opt_arg = region[cur + 1 : opt_end - 1]
-            cur = opt_end
-        key, key_end = _read_braced(region, cur)
-        if key is None:
-            pos = m.end()
-            continue
-        items.append((m.start(), key_end, opt_arg, key.strip()))
-        pos = key_end
+    # Collect ALL \begin{thebibliography}...\end{thebibliography} blocks if present
+    begin_pat = re.compile(r"\\begin\s*\{thebibliography\}(?:\s*\{[^}]*\})?")
+    end_pat = re.compile(r"\\end\s*\{thebibliography\}")
+    regions: list[str] = []
+    scan_pos = 0
+    while start_m := begin_pat.search(text, scan_pos):
+        end_m = end_pat.search(text, start_m.end())
+        if end_m:
+            regions.append(text[start_m.end() : end_m.start()])
+            scan_pos = end_m.end()
+        else:
+            regions.append(text[start_m.end() :])
+            break
+    if not regions:
+        regions = [text]
 
     repeat_definitions = [
         args[1].strip()
@@ -1300,16 +1365,40 @@ def _parse_bibitem_bbl(text: str, *, source_file: str = "") -> list[dict[str, An
         repeat_definitions[0],
     ))
     entries: list[dict[str, Any]] = []
-    for idx, (_cmd_start, body_start, opt_arg, key) in enumerate(items):
-        body_end = items[idx + 1][0] if idx + 1 < len(items) else len(region)
-        raw_body = region[body_start:body_end].strip()
-        entry = _parse_single_bibitem(
-            key or f"bbl-{idx + 1:03d}", opt_arg, raw_body, source_file=source_file,
-            previous=entries[-1] if repeat_author and entries else None,
-        )
-        if not key:
-            entry.pop("_locator_ready", None)
-        entries.append(entry)
+    running_idx = 0
+    for region in regions:
+        items: list[tuple[int, int, str, str]] = []
+        pos = 0
+        n = len(region)
+        while m := _BIBITEM_CMD_RE.search(region, pos):
+            cur = m.end()
+            while cur < n and region[cur].isspace():
+                cur += 1
+            opt_arg = ""
+            if cur < n and region[cur] == "[":
+                opt_end = _skip_balanced(region, cur, "[", "]")
+                opt_arg = region[cur + 1 : opt_end - 1]
+                cur = opt_end
+            key, key_end = _read_braced(region, cur)
+            if key is None:
+                pos = m.end()
+                continue
+            items.append((m.start(), key_end, opt_arg, key.strip()))
+            pos = key_end
+
+        region_entries: list[dict[str, Any]] = []
+        for idx, (_cmd_start, body_start, opt_arg, key) in enumerate(items):
+            running_idx += 1
+            body_end = items[idx + 1][0] if idx + 1 < len(items) else len(region)
+            raw_body = region[body_start:body_end].strip()
+            entry = _parse_single_bibitem(
+                key or f"bbl-{running_idx:03d}", opt_arg, raw_body, source_file=source_file,
+                previous=region_entries[-1] if repeat_author and region_entries else None,
+            )
+            if not key:
+                entry.pop("_locator_ready", None)
+            region_entries.append(entry)
+        entries.extend(region_entries)
     key_counts = Counter(entry["ID"] for entry in entries)
     for entry in entries:
         if key_counts[entry["ID"]] > 1:

@@ -38,15 +38,27 @@ MAX_PROJECT_BYTES: int = 50 * 1024 * 1024
 MAX_REQUEST_BYTES: int = 50 * 1024 * 1024
 MAX_TEXT_CHARS: int = 80_000
 _ZIP_CHUNK_SIZE: int = 64 * 1024
+ALLOWED_PROJECT_EXTENSIONS: frozenset[str] = frozenset(
+    {".tex", ".bib", ".bbl", ".sty", ".cls", ".bst", ".ltx", ".inc", ".txt"}
+)
 
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s<>\"{}]+", re.I)
 _ARXIV_RE = re.compile(
-    r"(?:arxiv\s*:\s*|arxiv\s*,\s*abs/\s*|(?<![\w.-])(?:www\.|export\.)?arxiv\.org/(?:abs|pdf)/\s*)"
+    r"(?:arxiv\s*:\s*|arxiv\s*,\s*abs/\s*|(?<![\w.-])(?:www\.|export\.)?arxiv\.org/(?:abs|pdf|html)/\s*)"
     r"(\d{4}\.\s*\d{4,5}(?:v\d+)?)(?!\d)",
     re.I,
 )
 _URL_RE = re.compile(r'https?://[^\s<>"{}]+', re.I)
-_HEADING_RE = re.compile(r"(?im)^\s*(?:\d+[.\s]+)?(?:references|reference[ \t]+list|bibliography|参考文献)[ \t]*:?[ \t]*$")
+_HEADING_RE = re.compile(
+    r"(?im)^\s*(?:\d+[.\s]+)?(?:"
+    r"references(?:[ \t]+and[ \t]+notes)?"
+    r"|reference[ \t]+list"
+    r"|bibliography"
+    r"|works[ \t]+cited"
+    r"|literature[ \t]+cited"
+    r"|参考文献"
+    r")[ \t]*:?[ \t]*$"
+)
 _FLATTENED_APA_HEADING_RE = re.compile(
     r"(?m)^[ \t]*(?i:references|bibliography)[ \t]+"
     r"[A-ZÀ-ÖØ-Þ][\w’' -]+,[ \t]+[A-Z]\.[^\n]+"
@@ -136,16 +148,19 @@ def extract_project_zip(
     *,
     max_bytes: int = MAX_PROJECT_BYTES,
     max_files: int = 500,
+    max_members: int = 5000,
 ) -> Path:
     """Safely extract a ZIP archive by streaming decompressed bytes in 64KB chunks.
 
     Tracks actual decompressed bytes across all entries (immune to spoofed ZipInfo.file_size),
+    enforces a total member cap including directories, extracts only LaTeX/bib-relevant files,
     rejects symlinks and path traversal, and immediately aborts & deletes target_dir on violation.
     """
     root = Path(target_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     total_bytes = 0
     file_count = 0
+    member_count = 0
 
     def _abort(msg: str) -> None:
         shutil.rmtree(root, ignore_errors=True)
@@ -159,6 +174,10 @@ def extract_project_zip(
 
     with archive:
         for info in archive.infolist():
+            member_count += 1
+            if member_count > max_members:
+                _abort(f"ZIP archive exceeds maximum member limit ({max_members})")
+
             raw_name = info.filename.replace("\\", "/")
             if not raw_name or raw_name.startswith("__MACOSX/") or "/__MACOSX/" in raw_name:
                 continue
@@ -182,7 +201,11 @@ def extract_project_zip(
                 _abort(f"ZIP archive entry escapes target directory: {raw_name[:120]}")
 
             if info.is_dir():
-                dest.mkdir(parents=True, exist_ok=True)
+                continue
+
+            # Skip binary figure assets (PNG/PDF/EPS/etc.) so figure-heavy papers
+            # do not hit max_files or decompressed size budgets.
+            if Path(raw_name).suffix.lower() not in ALLOWED_PROJECT_EXTENSIONS:
                 continue
 
             file_count += 1
@@ -230,6 +253,12 @@ def _clean_pdf_page(text: str, number: int, repeated_edges: set[str]) -> str:
         lines.pop()
     if lines and lines[-1].strip() == str(number):
         lines.pop()
+    if lines and _page_edge(lines[-1], number) in repeated_edges:
+        lines.pop()
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines and lines[-1].strip() == str(number):
+            lines.pop()
     if len(lines) >= 2 and lines[-1].strip().isdigit() and re.fullmatch(r"_{10,}", lines[-2].strip()):
         # Some documents print their own folio below a horizontal divider.
         # The folio may differ from the physical PDF page index.
@@ -321,6 +350,8 @@ def _reference_parts(raw: str) -> tuple[str, str, str, str]:
         rest = text[len(apa_prefix) :].lstrip(" :")
         return text, apa_prefix.rstrip(":"), rest, ""
     author_end = re.search(r"(?<!\b[A-Za-z])\.\s+(?!https?://)", text)
+    if not author_end and "。" in text:
+        author_end = re.search(r"。\s*(?!https?://)", text)
     if (
         dated
         and author_end
@@ -416,6 +447,15 @@ def _literal_arxiv_ids(raw: str) -> set[str]:
     return values
 
 
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_CJK_SINGLE_NAME_RE = re.compile(r"^[\u4e00-\u9fff]{2,6}(?:[·•][\u4e00-\u9fff]{1,6})*$")
+_GBT7714_TYPE_RE = re.compile(r"\[(?P<doc_type>J|C|M|D|R|N|S|P|G|A|Z|EB)(?:/OL)?\]")
+_FULL_AUTHOR_DATE_LINE_RE = re.compile(
+    r"^[ \t]*[A-ZÀ-ÖØ-Þ][^\d\n:;/]{2,180}(?:\.[ \t]+(?:19|20)\d{2}[a-z]?\.[ \t]+|[ \t]+\((?:19|20)\d{2}[a-z]?\)\.[ \t]+)"
+)
+_CJK_REF_START_RE = re.compile(r"^[ \t]*[\u4e00-\u9fff]{2,6}(?:[，,、]\s*[\u4e00-\u9fff]{2,6}|[，,、\s]*等)*[。.]")
+
+
 def _literal_authors(prefix: str) -> str:
     prefix = prefix.strip()
     prefix = re.sub(r"(?<=[a-z])\.$", "", prefix)
@@ -430,11 +470,25 @@ def _literal_authors(prefix: str) -> str:
     prefix = re.sub(r"([A-Z]\.(?:-[A-Za-z]\.)?)(?=[A-ZÀ-ÖØ-Þ])", r"\1 ", prefix)
     prefix = re.sub(r"(?<=\w)-\s+(?=[a-z])", "", prefix)
     prefix = re.sub(r"(?<=\w)-\s+(?=[A-Z])", "-", prefix)
-    truncated = bool(re.search(r"(?:\bet\s+al|\bothers)\.?$", prefix, re.I))
+    truncated = bool(
+        re.search(r"(?:\bet\s+al|\bothers)\.?$", prefix, re.I)
+        or re.search(r"[,，、\s]*等\.?$", prefix)
+    )
     if truncated:
         prefix = re.sub(
             r"[,;\s]*(?:and\s+)?(?:et\s+al|others)\.?$", "", prefix, flags=re.I
         ).strip()
+        prefix = re.sub(r"[,，、\s]*等\.?$", "", prefix).strip()
+    if _CJK_CHAR_RE.search(prefix) and not re.search(r"[:：/]", prefix):
+        cjk_parts = [
+            p.strip()
+            for p in re.split(r"[,，、;；]\s*(?:和\s*|与\s*)?|\s+(?:and|和|与)\s+", prefix)
+            if p.strip()
+        ]
+        if cjk_parts and all(_CJK_SINGLE_NAME_RE.fullmatch(p) for p in cjk_parts):
+            if truncated:
+                cjk_parts.append("others")
+            return " and ".join(cjk_parts)
     if re.fullmatch(r"[A-Z][\w -]*Team,\s*[A-Z][\w -]+", prefix):
         return "{" + prefix + "}"
     apa = list(_APA_PERSON_RE.finditer(prefix))
@@ -514,10 +568,22 @@ def split_references(text: str) -> list[str]:
         starts = bracket_starts
     else:
         # A wrapped page range can end with a line such as "148. ".
-        # Treat decimal labels as numbering only when the section begins with one.
-        starts = list(re.finditer(r"(?m)^[ \t]*\d{1,3}[.)][ \t]+(?=\S)", text))
+        # Accept decimal labels at index 0, or after a short non-reference intro line
+        # when the numbering clearly starts at 1, 2, ...
+        starts = list(re.finditer(r"(?m)^[ \t]*(\d{1,3})[.)][ \t]+(?=\S)", text))
         if starts and starts[0].start() != 0:
-            starts = []
+            preamble = text[: starts[0].start()].strip()
+            has_seq_one_two = (
+                len(starts) >= 2
+                and starts[0].group(1) == "1"
+                and starts[1].group(1) == "2"
+            )
+            preamble_is_short_intro = (
+                len(preamble) <= 200
+                and not re.search(r"\((?:19|20)\d{2}[a-z]?\)", preamble)
+            )
+            if not (has_seq_one_two and preamble_is_short_intro):
+                starts = []
     if starts:
         return [
             text[m.start() : starts[i + 1].start() if i + 1 < len(starts) else len(text)].strip()
@@ -535,15 +601,41 @@ def split_references(text: str) -> list[str]:
     author_start = re.compile(r"^[ \t]*[A-ZÀ-ÖØ-Þ][\w’' -]+,[ \t]+[A-Z]\.")
     blocks: list[str] = []
     for paragraph in re.split(r"\n[ \t]*\n", text):
+        lines = paragraph.splitlines()
         current: list[str] = []
-        for line in paragraph.splitlines():
-            if (
-                current
-                and author_start.match(line)
-                and re.search(r"\((?:19|20)\d{2}[a-z]?\)\.", "\n".join(current))
-            ):
-                blocks.append("\n".join(current).strip())
-                current = []
+        for line_idx, line in enumerate(lines):
+            if current:
+                joined_cur = "\n".join(current)
+                prev_trimmed = current[-1].rstrip()
+                cur_has_apa_year = bool(re.search(r"\((?:19|20)\d{2}[a-z]?\)\.", joined_cur))
+                cur_has_any_year = bool(re.search(r"(?:19|20)\d{2}[a-z]?\b", joined_cur))
+                next_window = line if line_idx + 1 >= len(lines) else f"{line} {lines[line_idx + 1].strip()}"
+                if author_start.match(line) and cur_has_apa_year:
+                    blocks.append(joined_cur.strip())
+                    current = []
+                elif (
+                    cur_has_any_year
+                    and prev_trimmed.endswith((".", "。", ")"))
+                    and not prev_trimmed.endswith(("et al.", "e.g.", "i.e."))
+                    and (
+                        _FULL_AUTHOR_DATE_LINE_RE.match(line)
+                        or (
+                            _FULL_AUTHOR_DATE_LINE_RE.match(next_window)
+                            and re.match(r"^[ \t]*[A-ZÀ-ÖØ-Þ][\w’'-]+(?:\s+[A-ZÀ-ÖØ-Þ][\w’'.-]+|,)", line)
+                        )
+                    )
+                ):
+                    blocks.append(joined_cur.strip())
+                    current = []
+                elif (
+                    _CJK_REF_START_RE.match(line)
+                    and (
+                        _GBT7714_TYPE_RE.search(joined_cur)
+                        or (cur_has_any_year and prev_trimmed.endswith((".", "。")))
+                    )
+                ):
+                    blocks.append(joined_cur.strip())
+                    current = []
             current.append(line)
         if "\n".join(current).strip():
             blocks.append("\n".join(current).strip())
@@ -605,7 +697,83 @@ _SERIES_TAIL_RE = re.compile(
 )
 
 
+def _parse_gbt7714(raw: str, index: int) -> dict[str, Any] | None:
+    """Parse Chinese/English GB/T 7714 references marked with [J]/[C]/[M]/[D]/[R]/[EB/OL]."""
+    text = " ".join(raw.split())
+    body = re.sub(r"^(?:\[\d+\]|\d+[.)])\s+", "", text)
+    marker = _GBT7714_TYPE_RE.search(body)
+    if not marker:
+        return None
+    before_marker = body[: marker.start()].strip()
+    after_marker = body[marker.end() :].lstrip(" .。/")
+    split_m = re.search(r"(?:(?<!\b[A-Za-z])\.[ \t]+|。[ \t]*)", before_marker)
+    if not split_m:
+        return None
+    author_raw = before_marker[: split_m.start()].strip()
+    title = before_marker[split_m.end() :].strip(" .。:：")
+    if not title:
+        return None
+    authors = _literal_authors(author_raw)
+    doc_type = marker.group("doc_type")
+    type_map = {
+        "J": "article",
+        "C": "inproceedings",
+        "M": "book",
+        "D": "phdthesis",
+        "R": "techreport",
+        "EB": "misc",
+    }
+    entry: dict[str, Any] = {
+        "ID": f"ref-{index:03d}",
+        "ENTRYTYPE": type_map.get(doc_type, "article"),
+        "title": title,
+        "_raw_reference": raw,
+        "_extraction_review": True,
+    }
+    if authors:
+        entry["author"] = authors
+
+    # Parse venue, year, volume, number, pages from after_marker
+    year_m = re.search(r"\b((?:19|20)\d{2})\b", after_marker)
+    if year_m:
+        entry["year"] = year_m.group(1)
+    if doc_type in {"J", "C"} and after_marker:
+        venue_seg = re.split(r"[,，.。]\s*(?:(?:19|20)\d{2}\b|北京|上海|天津|南京|武汉|西安|成都|杭州|广州|深圳)", after_marker, maxsplit=1)[0]
+        venue_seg = venue_seg.strip(" .。,，/：:")
+        if venue_seg:
+            entry["journal" if doc_type == "J" else "booktitle"] = venue_seg
+    loc_m = re.search(
+        r"(?:(?:19|20)\d{2}[,，\s]+)?(?P<volume>\d+)\s*(?:\((?P<number>[^)\s]+)\))?\s*[:：]\s*(?P<pages>[A-Za-z]?\d+(?:\s*[-–—]\s*[A-Za-z]?\d+)?)",
+        after_marker,
+    )
+    if loc_m:
+        entry["volume"] = loc_m.group("volume")
+        if loc_m.group("number"):
+            entry["number"] = loc_m.group("number")
+        entry["pages"] = loc_m.group("pages")
+    else:
+        yr_pg = re.search(r"(?:19|20)\d{2}\s*[:：]\s*(?P<pages>[A-Za-z]?\d+(?:\s*[-–—]\s*[A-Za-z]?\d+)?)", after_marker)
+        if yr_pg:
+            entry["pages"] = yr_pg.group("pages")
+
+    dois = _literal_dois(raw)
+    if len(dois) == 1:
+        entry["doi"] = next(iter(dois))
+    identifiers = _literal_arxiv_ids(raw)
+    if len(identifiers) == 1:
+        entry["eprint"] = next(iter(identifiers))
+        entry["archiveprefix"] = "arXiv"
+    urls = {_trim_token(m.group()) for m in _URL_RE.finditer(raw)}
+    if len(urls) == 1:
+        entry["url"] = next(iter(urls))
+    entry["_declared_fields"] = {k: v for k, v in entry.items() if not k.startswith("_")}
+    return entry
+
+
 def literal_fields(raw: str, index: int) -> dict[str, Any]:
+    gbt_entry = _parse_gbt7714(raw, index)
+    if gbt_entry is not None:
+        return gbt_entry
     dois = _literal_dois(raw)
     quoted = re.search(r'(?<!\\)[“"]([^”"]{4,})(?<!\\)[”"]', raw)
     text, prefix, rest, explicit_date = _reference_parts(raw)
@@ -671,7 +839,7 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
     )
     year = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", year_src)
     authors = _literal_authors(prefix)
-    if not authors and (explicit_date.endswith(":") or _CHICAGO_AUTHOR_DATE_RE.match(text)) and "," in prefix:
+    if not authors and (explicit_date.endswith(":") or leading_year or _CHICAGO_AUTHOR_DATE_RE.match(text)) and "," in prefix:
         surname, _, remaining = prefix.partition(",")
         parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", remaining.strip(), maxsplit=1)
         given = parts[0]
@@ -737,9 +905,15 @@ def literal_fields(raw: str, index: int) -> dict[str, Any]:
 
 
 def _reference_start(text: str) -> int | None:
-    heading = _HEADING_RE.search(text)
-    if heading:
-        return heading.end()
+    headings = list(_HEADING_RE.finditer(text))
+    if headings:
+        if len(headings) == 1:
+            return headings[0].end()
+        halfway = len(text) // 2
+        back_half = [m for m in headings if m.start() >= halfway]
+        if back_half:
+            return back_half[0].end()
+        return headings[-1].end()
     # Some journals start the bibliography directly with [1]. A list in
     # the body is insufficient: require a run of dated publication entries.
     markers = list(re.finditer(r"(?m)^[ \t]*\[(\d{1,4})\][ \t]+", text))
@@ -1011,8 +1185,23 @@ def _extract_reference_section_from_text(
         )
     ]
     if len(section) > MAX_TEXT_CHARS:
-        section = section[:MAX_TEXT_CHARS]
-        notes.append(_diag("TEXT_TRUNCATED", "Extracted reference text truncated at limit", "warning"))
+        cut_pos = MAX_TEXT_CHARS
+        boundary = section.rfind("\n", int(MAX_TEXT_CHARS * 0.8), MAX_TEXT_CHARS)
+        if boundary > 0:
+            cut_pos = boundary
+        omitted = section[cut_pos:]
+        truncated_chars = len(omitted)
+        truncated_entries = len(split_references(omitted)) if omitted.strip() else 0
+        section = section[:cut_pos]
+        trunc_note = _diag(
+            "TEXT_TRUNCATED",
+            f"Extracted reference text truncated at {MAX_TEXT_CHARS} characters "
+            f"({truncated_chars} characters / ~{truncated_entries} references omitted)",
+            "warning",
+        )
+        trunc_note["truncated_chars"] = truncated_chars
+        trunc_note["truncated_entries"] = truncated_entries
+        notes.append(trunc_note)
     return section.strip(), notes
 
 
@@ -1037,7 +1226,7 @@ def _extract_pdf_references(data: bytes) -> tuple[str, list[dict[str, Any]], lis
 
             def visitor(chunk: str, cm: Any, tm: Any, _font: Any, _size: Any, _a: list[tuple[str, float]] = anchors) -> None:
                 first = chunk.strip().splitlines()
-                if first and len(first[0]) > 12:
+                if first and len(first[0]) >= 3:
                     x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
                     _a.append((first[0], float(x)))
 
@@ -1072,7 +1261,15 @@ def _extract_pdf_references(data: bytes) -> tuple[str, list[dict[str, Any]], lis
             for line in page["text"].splitlines()
             if line.strip() and not line.strip().isdigit()
         ]
-        edges.update(_page_edge(line, page["page"]) for line in lines[:1])
+        page_edges: set[str] = set()
+        if lines:
+            page_edges.add(_page_edge(lines[0], page["page"]))
+        if len(lines) >= 2:
+            bottom_edge = _page_edge(lines[-1], page["page"])
+            # Guard against stripping short single-word/year lines (e.g. "2025.") in fragmented PDFs.
+            if len(bottom_edge) >= 8 and re.search(r"[A-Za-z\u4e00-\u9fff]{3,}", bottom_edge):
+                page_edges.add(bottom_edge)
+        edges.update(page_edges)
     repeated_edges = {
         line for line, count in edges.items() if count >= 2 and not _HEADING_RE.fullmatch(line)
     }
@@ -1528,25 +1725,42 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Preview payload must be a JSON object")
 
-    grobid_url = str(payload.get("grobid_url") or os.environ.get("CITESIEVE_GROBID_URL") or "").strip()
+    payload_grobid_url = str(payload.get("grobid_url") or "").strip()
+    env_grobid_url = str(os.environ.get("CITESIEVE_GROBID_URL") or "").strip()
+    grobid_url = payload_grobid_url or env_grobid_url
+    allow_private = bool(payload.get("allow_private_provider", False))
+    # Server-configured CITESIEVE_GROBID_URL is trusted; request-supplied grobid_url obeys allow_private_provider.
+    grobid_allow_private = allow_private if payload_grobid_url else True
 
     arxiv_spec = payload.get("arxiv_id")
     if isinstance(arxiv_spec, str) and arxiv_spec.strip():
         from citesieve.project.arxiv_source import fetch_arxiv_paper
 
-        return fetch_arxiv_paper(arxiv_spec.strip(), grobid_url=grobid_url)
+        return fetch_arxiv_paper(
+            arxiv_spec.strip(),
+            grobid_url=grobid_url,
+            allow_private_provider=grobid_allow_private,
+        )
 
     openreview_spec = payload.get("openreview_id")
     if isinstance(openreview_spec, str) and openreview_spec.strip():
         from citesieve.project.remote_sources import fetch_openreview_paper
 
-        return fetch_openreview_paper(openreview_spec.strip(), grobid_url=grobid_url)
+        return fetch_openreview_paper(
+            openreview_spec.strip(),
+            grobid_url=grobid_url,
+            allow_private_provider=grobid_allow_private,
+        )
 
     pdf_url_spec = payload.get("pdf_url")
     if isinstance(pdf_url_spec, str) and pdf_url_spec.strip():
         from citesieve.project.remote_sources import fetch_pdf_url_paper
 
-        return fetch_pdf_url_paper(pdf_url_spec.strip(), grobid_url=grobid_url)
+        return fetch_pdf_url_paper(
+            pdf_url_spec.strip(),
+            grobid_url=grobid_url,
+            allow_private_provider=grobid_allow_private,
+        )
 
     filename = Path(str(payload.get("filename") or "references.txt")).name
     fmt_hint = str(payload.get("format") or "").strip().lower()
@@ -1557,7 +1771,6 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
         raw_content = payload.get("text", "")
     main_tex = str(payload.get("main_tex") or "").strip()
     provider = payload.get("provider") or {}
-    allow_private = bool(payload.get("allow_private_provider", False))
 
     if b64_data:
         if not isinstance(b64_data, str):
@@ -1572,7 +1785,10 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
 
                 try:
                     grobid_entries = extract_references_grobid(
-                        raw_bytes, grobid_url, filename=filename
+                        raw_bytes,
+                        grobid_url,
+                        filename=filename,
+                        allow_private_provider=grobid_allow_private,
                     )
                     for entry in grobid_entries:
                         entry["_source_file"] = filename
@@ -1595,7 +1811,9 @@ def preview_input(payload: dict[str, Any]) -> dict[str, Any]:
                         "diagnostics": [],
                         "tex_files": [],
                         "selected_main": "",
-                        "extraction_review_required": False,
+                        "extraction_review_required": any(
+                            entry.get("_extraction_review") for entry in grobid_entries
+                        ),
                         "raw_bib": None,
                     }
                 except RuntimeError as exc:
