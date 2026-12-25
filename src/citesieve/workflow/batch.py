@@ -7,7 +7,6 @@ import csv
 import html
 import io
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -16,17 +15,21 @@ from citesieve.i18n import normalize_lang, risk_label
 from citesieve.workflow.followup import needs_follow_up, review_reference, unverified_follow_up
 from citesieve.workflow.jobs import make_report
 from citesieve.workflow.pipeline import verify_entries
+from citesieve.workflow.runner import resolve_remote_intake, run_parallel_followup
 
 
 def _load_batch_target(raw_target: str | Path, *, grobid_url: str = "") -> dict[str, Any]:
     """Load entries and metadata for one batch input (local path, arxiv:, openreview:, or PDF URL)."""
     spec = str(raw_target).strip()
-    if project.parse_arxiv_spec(spec):
-        return project.fetch_arxiv_paper(spec, grobid_url=grobid_url)
-    if project.parse_openreview_spec(spec):
-        return project.fetch_openreview_paper(spec, grobid_url=grobid_url)
-    if project.is_pdf_url(spec):
-        return project.fetch_pdf_url_paper(spec, grobid_url=grobid_url)
+    remote = resolve_remote_intake(
+        spec,
+        grobid_url=grobid_url,
+        arxiv_fetcher=project.fetch_arxiv_paper,
+        openreview_fetcher=project.fetch_openreview_paper,
+        pdf_url_fetcher=project.fetch_pdf_url_paper,
+    )
+    if remote is not None:
+        return remote
 
     p = Path(spec)
     if not p.exists():
@@ -70,24 +73,15 @@ def _audit_one_paper(
         entries = list(loaded.get("entries") or [])
         results = verify_entries(entries, max_workers=max(1, workers), lang=lang)
         if follow_up and results:
-            by_key = {str(e.get("ID") or ""): e for e in entries}
-            targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
-            if targets:
-                fu_workers = max(1, min(workers, len(targets)))
-
-                def _fu(slot: int) -> tuple[int, dict[str, Any]]:
-                    res = results[slot]
-                    entry = by_key.get(str(res.get("key") or ""), res.get("original_fields") or {})
-                    try:
-                        return slot, review_reference(entry, res, lang=lang)
-                    except Exception as exc:
-                        return slot, unverified_follow_up(res, exc, lang=lang)
-
-                with ThreadPoolExecutor(max_workers=fu_workers) as pool:
-                    futs = [sources.submit_in_context(pool, _fu, slot) for slot in targets]
-                    for fut in as_completed(futs):
-                        slot, updated = fut.result()
-                        results[slot] = updated
+            run_parallel_followup(
+                entries,
+                results,
+                max_workers=workers,
+                lang=lang,
+                review_fn=review_reference,
+                needs_followup_fn=needs_follow_up,
+                unverified_fn=unverified_follow_up,
+            )
 
         rt = sources.current_runtime()
         report = make_report(

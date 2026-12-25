@@ -10,7 +10,6 @@ import re
 import subprocess
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +21,7 @@ from rich.table import Table
 from citesieve import __version__, core, sources
 from citesieve.i18n import normalize_lang, risk_label, status_label
 from citesieve.models import ENTRY_STATUSES, RISK_LEVELS
-from citesieve.project.arxiv_source import fetch_arxiv_paper, parse_arxiv_spec
+from citesieve.project.arxiv_source import fetch_arxiv_paper
 from citesieve.project.bbl import omit_ambiguous_bbl_contexts
 from citesieve.project.bib_patch import build_bib_patch
 from citesieve.project.claims import extract_citation_contexts
@@ -31,9 +30,8 @@ from citesieve.project.latex import collect_latex_project
 from citesieve.project.remote_sources import (
     fetch_openreview_paper,
     fetch_pdf_url_paper,
-    is_pdf_url,
-    parse_openreview_spec,
 )
+from citesieve.sources.cs import inspect_acl_index
 from citesieve.workflow.batch import (
     batch_summary_csv,
     batch_summary_html,
@@ -46,6 +44,11 @@ from citesieve.workflow.jobs import make_report, render_entries_bibtex
 from citesieve.workflow.mcp_server import run_mcp_server
 from citesieve.workflow.pipeline import verify_entries
 from citesieve.workflow.report import report_html, report_json, report_markdown
+from citesieve.workflow.runner import (
+    followup_target_indices,
+    resolve_remote_intake,
+    run_parallel_followup,
+)
 from citesieve.workflow.server import create_server
 
 _BIB_ENTRY_HEADER_RE = re.compile(r"^\s*@[A-Za-z][A-Za-z0-9_-]*\s*[{(]\s*([^,\s}]+)\s*,")
@@ -191,49 +194,26 @@ def _load_cli_input(
     raw_arg = str(input_arg).strip()
     input_path = Path(raw_arg)
 
-    if not input_path.exists() and parse_arxiv_spec(raw_arg) is not None:
-        fetched = fetch_arxiv_paper(raw_arg, grobid_url=grobid_url)
+    remote = resolve_remote_intake(
+        raw_arg,
+        grobid_url=grobid_url,
+        allow_private_provider=allow_private_provider,
+        arxiv_fetcher=fetch_arxiv_paper,
+        openreview_fetcher=fetch_openreview_paper,
+        pdf_url_fetcher=fetch_pdf_url_paper,
+    )
+    if remote is not None:
         return {
-            "filename": fetched["filename"],
-            "source_kind": fetched.get("source_kind", "arxiv_pdf"),
-            "entries": fetched["entries"],
-            "diagnostics": fetched["diagnostics"],
-            "raw_bib": fetched.get("raw_bib") or "",
+            "filename": remote["filename"],
+            "source_kind": remote["source_kind"],
+            "entries": remote["entries"],
+            "diagnostics": remote["diagnostics"],
+            "raw_bib": remote.get("raw_bib") or "",
             "bib_paths": [],
             "protected_inputs": [],
             "unused_entries": 0,
             "used_keys": None,
-            "citation_contexts": fetched.get("citation_contexts") or {},
-        }
-
-    if not input_path.exists() and parse_openreview_spec(raw_arg) is not None:
-        fetched = fetch_openreview_paper(raw_arg, grobid_url=grobid_url)
-        return {
-            "filename": fetched["filename"],
-            "source_kind": fetched.get("source_kind", "openreview_pdf"),
-            "entries": fetched["entries"],
-            "diagnostics": fetched["diagnostics"],
-            "raw_bib": fetched.get("raw_bib") or "",
-            "bib_paths": [],
-            "protected_inputs": [],
-            "unused_entries": 0,
-            "used_keys": None,
-            "citation_contexts": {},
-        }
-
-    if not input_path.exists() and is_pdf_url(raw_arg):
-        fetched = fetch_pdf_url_paper(raw_arg, grobid_url=grobid_url)
-        return {
-            "filename": fetched["filename"],
-            "source_kind": fetched.get("source_kind", "remote_pdf"),
-            "entries": fetched["entries"],
-            "diagnostics": fetched["diagnostics"],
-            "raw_bib": fetched.get("raw_bib") or "",
-            "bib_paths": [],
-            "protected_inputs": [],
-            "unused_entries": 0,
-            "used_keys": None,
-            "citation_contexts": {},
+            "citation_contexts": remote.get("citation_contexts") or {},
         }
 
     if not input_path.exists():
@@ -532,52 +512,29 @@ def _cmd_check(args: argparse.Namespace) -> int:
                     )
 
             if not args.no_followup:
-                by_key = {e["ID"]: e for e in entries}
-                targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
+                targets = followup_target_indices(results, needs_followup_fn=needs_follow_up)
                 if targets:
                     total_fu = len(targets)
-                    fu_workers = max(1, min(args.workers, total_fu))
-
-                    def _run_fu_item(idx: int) -> tuple[int, dict[str, Any]]:
-                        res = results[idx]
-                        try:
-                            updated = review_reference(by_key[res["key"]], res, lang=lang)
-                        except Exception as exc:
-                            updated = unverified_follow_up(res, exc, lang=lang)
-                        return idx, updated
-
-                    def _execute_followup(on_done: Any) -> None:
-                        if fu_workers == 1:
-                            for idx in targets:
-                                slot, updated = _run_fu_item(idx)
-                                results[slot] = updated
-                                on_done()
-                            return
-                        with ThreadPoolExecutor(max_workers=fu_workers) as pool:
-                            futures = [
-                                sources.submit_in_context(pool, _run_fu_item, idx)
-                                for idx in targets
-                            ]
-                            for fut in as_completed(futures):
-                                slot, updated = fut.result()
-                                results[slot] = updated
-                                on_done()
-
                     if plain_progress:
-                        fu_done = 0
-
-                        def _on_plain_fu() -> None:
-                            nonlocal fu_done
-                            fu_done += 1
-                            if fu_done % 10 == 0 or fu_done == total_fu:
+                        def _on_plain_fu(done: int, total: int) -> None:
+                            if done % 10 == 0 or done == total:
                                 msg = (
-                                    f"[Follow-up] Reviewed {fu_done}/{total_fu} unresolved entries"
+                                    f"[Follow-up] Reviewed {done}/{total} unresolved entries"
                                     if lang == "en"
-                                    else f"[二轮补查] 已复核 {fu_done}/{total_fu} 条"
+                                    else f"[二轮补查] 已复核 {done}/{total} 条"
                                 )
                                 print(msg, flush=True)
 
-                        _execute_followup(_on_plain_fu)
+                        run_parallel_followup(
+                            entries,
+                            results,
+                            max_workers=max(1, args.workers),
+                            on_progress=_on_plain_fu,
+                            lang=lang,
+                            review_fn=review_reference,
+                            needs_followup_fn=needs_follow_up,
+                            unverified_fn=unverified_follow_up,
+                        )
                     else:
                         with Progress(
                             SpinnerColumn(),
@@ -591,7 +548,16 @@ def _cmd_check(args: argparse.Namespace) -> int:
                                 "Follow-up..." if lang == "en" else "二轮补查中...",
                                 total=total_fu,
                             )
-                            _execute_followup(lambda: progress.advance(fu_task, 1))
+                            run_parallel_followup(
+                                entries,
+                                results,
+                                max_workers=max(1, args.workers),
+                                on_progress=lambda _done, _total: progress.advance(fu_task, 1),
+                                lang=lang,
+                                review_fn=review_reference,
+                                needs_followup_fn=needs_follow_up,
+                                unverified_fn=unverified_follow_up,
+                            )
 
     claim_checks: dict[str, Any] | None = None
     if getattr(args, "check_claims", False) and results:
@@ -879,29 +845,15 @@ def _cmd_enrich(args: argparse.Namespace) -> int:
     with sources.use_runtime(rt):
         results = verify_entries(entries, max_workers=max(1, args.workers), lang=lang)
         if not getattr(args, "no_followup", False):
-            by_key = {e["ID"]: e for e in entries}
-            targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
-            if targets:
-                fu_workers = max(1, min(args.workers, len(targets)))
-
-                def _run_fu_item(idx: int) -> tuple[int, dict[str, Any]]:
-                    res = results[idx]
-                    try:
-                        updated = review_reference(by_key[res["key"]], res, lang=lang)
-                    except Exception as exc:
-                        updated = unverified_follow_up(res, exc, lang=lang)
-                    return idx, updated
-
-                if fu_workers == 1:
-                    for idx in targets:
-                        slot, updated = _run_fu_item(idx)
-                        results[slot] = updated
-                else:
-                    with ThreadPoolExecutor(max_workers=fu_workers) as pool:
-                        futs = [sources.submit_in_context(pool, _run_fu_item, idx) for idx in targets]
-                        for fut in as_completed(futs):
-                            slot, updated = fut.result()
-                            results[slot] = updated
+            run_parallel_followup(
+                entries,
+                results,
+                max_workers=max(1, args.workers),
+                lang=lang,
+                review_fn=review_reference,
+                needs_followup_fn=needs_follow_up,
+                unverified_fn=unverified_follow_up,
+            )
         core.annotate_results(results, lang=lang)
         changes = core.plan_enrichment_changes(
             entries,
@@ -958,15 +910,108 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_index_status(args: argparse.Namespace) -> int:
+    rt = sources.Runtime(cache_dir=_default_cache_dir())
+    index_path = Path(args.index_path) if getattr(args, "index_path", "") else None
+    with sources.use_runtime(rt):
+        inspect_acl = getattr(sources, "inspect_acl_index", inspect_acl_index)
+        acl_raw = inspect_acl(index_path=index_path)
+        acl_info = {
+            "ready": bool(acl_raw.get("ready", acl_raw.get("exists", False))),
+            "path": str(acl_raw.get("path") or ""),
+            "records": int(acl_raw.get("count", acl_raw.get("records", 0)) or 0),
+            "updated_at": acl_raw.get("built_at", acl_raw.get("updated_at")),
+        }
+
+        inspect_rw = getattr(sources, "inspect_retraction_watch_index", None)
+        if callable(inspect_rw):
+            rw_raw = inspect_rw(runtime=rt)
+            rw_info = {
+                "ready": bool(rw_raw.get("exists", rw_raw.get("ready", False))),
+                "path": str(rw_raw.get("path") or ""),
+                "records": int(rw_raw.get("records", rw_raw.get("count", 0)) or 0),
+                "updated_at": rw_raw.get("updated_at"),
+                "size_bytes": int(rw_raw.get("size_bytes", 0) or 0),
+            }
+        else:
+            rw_info = {
+                "ready": False,
+                "path": str(_default_cache_dir() / "retraction_watch.sqlite3"),
+                "records": 0,
+                "updated_at": None,
+                "size_bytes": 0,
+            }
+
+    payload = {
+        "acl_anthology": acl_info,
+        "retraction_watch": rw_info,
+    }
+    if getattr(args, "json", False):
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        return 0
+
+    console = Console()
+    table = Table(title="CiteSieve Local Indices", show_header=True)
+    table.add_column("Index", style="bold")
+    table.add_column("Status")
+    table.add_column("Records", justify="right")
+    table.add_column("Path")
+    for label, info in (("ACL Anthology", acl_info), ("Retraction Watch", rw_info)):
+        status_cell = "[green]READY[/green]" if info["ready"] else "[yellow]NOT BUILT[/yellow]"
+        table.add_row(
+            label,
+            status_cell,
+            str(info["records"]),
+            rich_escape(str(info["path"])),
+        )
+    console.print(table)
+    return 0
+
+
 def _cmd_index_update(args: argparse.Namespace) -> int:
     console = Console()
+    err_console = Console(stderr=True)
     index_path = Path(args.index_path) if args.index_path else None
-    try:
-        result = sources.update_acl_index(index_path=index_path)
-    except Exception as exc:
-        Console(stderr=True).print(f"[red]Index update failed:[/red] {rich_escape(str(exc))}")
-        return 2
-    console.print(f"[green]ACL Anthology index updated:[/green] {rich_escape(json.dumps(result, ensure_ascii=False))}")
+    update_all = bool(getattr(args, "all", False))
+    want_rw = bool(getattr(args, "retraction_watch", False))
+    update_acl = update_all or not want_rw
+    update_rw = update_all or want_rw
+    csv_url = str(getattr(args, "retraction_watch_url", "") or "").strip() or None
+
+    rt = sources.Runtime(cache_dir=_default_cache_dir())
+    with sources.use_runtime(rt):
+        if update_acl:
+            try:
+                result = sources.update_acl_index(index_path=index_path)
+            except Exception as exc:
+                err_console.print(f"[red]Index update failed:[/red] {rich_escape(str(exc))}")
+                return 2
+            console.print(
+                f"[green]ACL Anthology index updated:[/green] "
+                f"{rich_escape(json.dumps(result, ensure_ascii=False))}"
+            )
+        if update_rw:
+            update_rw_fn = getattr(sources, "update_retraction_watch_index", None)
+            if not callable(update_rw_fn):
+                err_console.print(
+                    "[red]Index update failed:[/red] Retraction Watch index support is unavailable."
+                )
+                return 2
+            try:
+                rw_result = (
+                    update_rw_fn(runtime=rt, csv_url=csv_url)
+                    if csv_url is not None
+                    else update_rw_fn(runtime=rt)
+                )
+            except Exception as exc:
+                err_console.print(
+                    f"[red]Retraction Watch index update failed:[/red] {rich_escape(str(exc))}"
+                )
+                return 2
+            console.print(
+                f"[green]Retraction Watch index updated:[/green] "
+                f"{rich_escape(json.dumps(rw_result, ensure_ascii=False))}"
+            )
     return 0
 
 
@@ -1126,11 +1171,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--json", action="store_true", help="Output health check as JSON")
     p_doc.set_defaults(func=_cmd_doctor)
 
-    # index update
+    # index status / update
     p_idx = sub.add_parser("index", help="Manage local bibliographic search indices")
     idx_sub = p_idx.add_subparsers(dest="index_command")
-    p_idx_upd = idx_sub.add_parser("update", help="Download and build local ACL Anthology SQLite FTS5 index")
-    p_idx_upd.add_argument("--index-path", default="", help="Custom SQLite index path")
+    p_idx_status = idx_sub.add_parser(
+        "status", help="Show readiness and record counts for local ACL Anthology and Retraction Watch indices"
+    )
+    p_idx_status.add_argument("--index-path", default="", help="Custom ACL Anthology SQLite index path")
+    p_idx_status.add_argument("--json", action="store_true", help="Output index status as JSON")
+    p_idx_status.set_defaults(func=_cmd_index_status)
+
+    p_idx_upd = idx_sub.add_parser("update", help="Download and build local bibliographic SQLite indices")
+    p_idx_upd.add_argument("--index-path", default="", help="Custom ACL Anthology SQLite index path")
+    p_idx_upd.add_argument(
+        "--retraction-watch",
+        action="store_true",
+        help="Download and build the local Retraction Watch SQLite index",
+    )
+    p_idx_upd.add_argument(
+        "--all",
+        action="store_true",
+        help="Update all local indices (ACL Anthology and Retraction Watch)",
+    )
+    p_idx_upd.add_argument(
+        "--retraction-watch-url",
+        default="",
+        help="Optional custom Retraction Watch CSV URL",
+    )
     p_idx_upd.set_defaults(func=_cmd_index_update)
 
     return parser

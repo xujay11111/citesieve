@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -26,7 +27,43 @@ SUPPLEMENTARY_SOURCES: frozenset[str] = frozenset(
         "acl_anthology_title",
         "dblp_title",
         "semantic_scholar_title",
+        "inspire_hep_title",
+        "zbmath_title",
     }
+)
+
+_INSPIRE_HEP_VENUE_RE = re.compile(
+    r"(?:\bphys\.?\s*rev\.?\b|\bphysical\s+review\b|\bjhep\b"
+    r"|\bjournal\s+of\s+high\s+energy\s+physics\b|\bnucl\.?\s*phys\.?\b"
+    r"|\bnuclear\s+physics\b|\bphys\.?\s*lett\.?\b|\bphysics\s+letters\b"
+    r"|\bapj\b|\bastrophys\.?\s*j\.?\b|\bastrophysical\s+journal\b"
+    r"|\bmnras\b|\beur\.?\s*phys\.?\s*j\.?\b|\bclass\.?\s*quant\.?\s*grav\.?\b"
+    r"|\brev\.?\s*mod\.?\s*phys\.?\b|\bjcap\b|\bptep\b)",
+    re.I,
+)
+_INSPIRE_HEP_ARXIV_RE = re.compile(
+    r"\b(?:hep-(?:th|ph|ex|lat)|astro-ph(?:\.[A-Z]{2})?|gr-qc|nucl-(?:th|ex)|quant-ph|cond-mat|math-ph)\b",
+    re.I,
+)
+
+_ZBMATH_VENUE_RE = re.compile(
+    r"(?:\bann\.?\s*(?:of\s+)?math\.?\b|\bannals\s+of\s+mathematics\b"
+    r"|\binvent\.?\s*math\.?\b|\binventiones\s+mathematicae\b"
+    r"|\bj\.?\s*algebra\b|\bjournal\s+of\s+algebra\b"
+    r"|\bduke\s+math\.?\s*j\.?\b|\bj\.?\s*(?:amer\.?|am\.?)\s*math\.?\s*soc\.?\b"
+    r"|\bjams\b|\bacta\s+math\.?\b|\bgeom\.?\s*funct\.?\s*anal\.?\b|\bgafa\b"
+    r"|\bcommun\.?\s*pure\s+appl\.?\s*math\.?\b"
+    r"|\btrans\.?\s*(?:amer\.?|am\.?)\s*math\.?\s*soc\.?\b"
+    r"|\bproc\.?\s*(?:amer\.?|am\.?)\s*math\.?\s*soc\.?\b"
+    r"|\bbull\.?\s*(?:amer\.?|am\.?)\s*math\.?\s*soc\.?\b"
+    r"|\bmath\.?\s*ann\.?\b|\bcompos\.?\s*math\.?\b"
+    r"|\badv\.?\s*math\.?\b|\badvances\s+in\s+mathematics\b"
+    r"|\bsiam\s+j\.?\s*math\.?\b|\bmath\.?\s*z\.?\b"
+    r"|\bj\.?\s*differential\s+geom\.?\b|\balgebra\s*(?:&|and)\s*number\s+theory\b)",
+    re.I,
+)
+_ZBMATH_ARXIV_RE = re.compile(
+    r"(?:\bmath\.[A-Z]{2}\b|\bmath/\d{7}\b)",
 )
 
 _ARXIV_NEW_RE = re.compile(r"(?<!\d)(\d{4}\.\d{4,5}(?:v\d+)?)(?!\d)")
@@ -374,25 +411,30 @@ def unverified_reference(
     return result
 
 
-def _verify_reference_impl(
-    entry: dict[str, Any],
-    *,
-    title_threshold: int = 82,
-    author_threshold: int = 72,
-    cancelled: Callable[[], bool] | None = None,
-    lang: str = "zh",
-    prefetched_arxiv: dict[str, dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    is_cancelled = cancelled or (lambda: False)
-    rt = sources.current_runtime()
+_TierSpec = tuple[str, Callable[[], list[dict[str, Any]]], bool]
+_AssessedCandidate = tuple[
+    list[dict[str, Any]],
+    tuple[tuple[Any, ...], dict[str, Any]] | None,
+]
 
+
+@dataclass
+class _VerifyContext:
+    """Mutable per-reference state shared across pipeline stages."""
+
+    entry: dict[str, Any]
+    title_threshold: int
+    author_threshold: int
+    lang: str
+    is_cancelled: Callable[[], bool]
+    rt: sources.Runtime | None
+    prefetched_arxiv: dict[str, dict[str, Any]] | None = None
     data: dict[str, Any] | None = None
     source: str | None = None
-    errors: list[str] = []
-    supplementary_failures: list[str] = []
-    trace: list[dict[str, Any]] = []
-    trace_lock = threading.Lock()
-
+    errors: list[str] = field(default_factory=list)
+    supplementary_failures: list[str] = field(default_factory=list)
+    trace: list[dict[str, Any]] = field(default_factory=list)
+    trace_lock: threading.Lock = field(default_factory=threading.Lock)
     identifier_issue: str | None = None
     identifier_issue_code: str = "IDENTIFIER_UNVERIFIED"
     identifier_issue_severity: str = "warning"
@@ -401,426 +443,458 @@ def _verify_reference_impl(
     arxiv_source: str | None = None
     arxiv_check: dict[str, Any] | None = None
     arxiv_issue: tuple[str, str] | None = None
-
-    candidate_evidence: list[dict[str, Any]] = []
-    tied_candidates: list[dict[str, Any]] = []
-    corroborating_records: list[dict[str, Any]] = []
-    version_evidence: list[dict[str, Any]] = []
+    candidate_evidence: list[dict[str, Any]] = field(default_factory=list)
+    tied_candidates: list[dict[str, Any]] = field(default_factory=list)
+    corroborating_records: list[dict[str, Any]] = field(default_factory=list)
+    version_evidence: list[dict[str, Any]] = field(default_factory=list)
     version_variant: dict[str, Any] | None = None
-    inspected_histories: set[str] = set()
+    inspected_histories: set[str] = field(default_factory=set)
 
-    def lookup(
-        name: str,
-        operation: Callable[[], Any],
-        *,
-        query: str = "",
-        supplementary: bool = False,
-    ) -> Any:
-        if is_cancelled():
-            return None
-        t0 = time.monotonic()
-        active_rt = sources.current_runtime() or rt
-        hits_before = active_rt.cache_hits if active_rt else 0
-        try:
-            response = operation()
-            elapsed_ms = int((time.monotonic() - t0) * 1000)
-            cached = bool(active_rt and active_rt.cache_hits > hits_before)
-            outcome = "found" if response else "no_match"
-            with trace_lock:
-                trace.append(
-                    {
-                        "source": name,
-                        "query": query,
-                        "outcome": outcome,
-                        "elapsed_ms": elapsed_ms,
-                        "cached": cached,
-                    }
-                )
-            return response
-        except sources.SourceNotFound as exc:
-            elapsed_ms = int((time.monotonic() - t0) * 1000)
-            with trace_lock:
-                trace.append(
-                    {
-                        "source": name,
-                        "query": query,
-                        "outcome": "no_match",
-                        "reason": str(exc)[:300],
-                        "elapsed_ms": elapsed_ms,
-                        "cached": False,
-                    }
-                )
-            return None
-        except sources.ApiRequestError as exc:
-            elapsed_ms = int((time.monotonic() - t0) * 1000)
-            with trace_lock:
-                if supplementary or name in SUPPLEMENTARY_SOURCES:
-                    supplementary_failures.append(f"{name}: {exc}")
-                else:
-                    errors.append(f"{name}: {exc}")
-                trace.append(
-                    {
-                        "source": name,
-                        "query": query,
-                        "outcome": "failed",
-                        "reason": str(exc)[:300],
-                        "elapsed_ms": elapsed_ms,
-                        "cached": False,
-                    }
-                )
-            return None
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            elapsed_ms = int((time.monotonic() - t0) * 1000)
-            with trace_lock:
-                errors.append(f"{name}: invalid source metadata ({type(exc).__name__})")
-                trace.append(
-                    {
-                        "source": name,
-                        "query": query,
-                        "outcome": "failed",
-                        "reason": f"invalid source metadata ({type(exc).__name__})",
-                        "elapsed_ms": elapsed_ms,
-                        "cached": False,
-                    }
-                )
-            return None
 
-    def historical_match(
-        initial_rec: dict[str, Any],
-        current_source: str | None,
-    ) -> tuple[dict[str, Any], str | None]:
-        nonlocal version_variant
-        discovered = record_arxiv_id(initial_rec)
-        declared = entry_arxiv_id(entry)
-        if not discovered or re.search(r"v\d+$", declared):
-            return initial_rec, current_source
-        base = _strip_arxiv_version(discovered)
-        if declared and _strip_arxiv_version(declared) != base:
-            return initial_rec, current_source
-        if base in inspected_histories or len(inspected_histories) >= 2:
-            return initial_rec, current_source
-        initial_check = core.compare_entry(
-            entry,
-            api_data=initial_rec,
-            source=current_source,
-            match_score=100,
-            title_threshold=title_threshold,
-            author_threshold=author_threshold,
-            lang=lang,
-        )
-        conflict_codes = {i["code"] for i in initial_check.get("issue_details", [])}
-        if not conflict_codes & {
-            "TITLE_MISMATCH",
-            "AUTHOR_MISMATCH",
-            "AUTHOR_ORDER",
-            "AUTHOR_ORDER_VARIANT",
-            "AUTHORS_INCOMPLETE",
-        }:
-            return initial_rec, current_source
-        inspected_histories.add(base)
+def _matches_inspire_hep_hint(entry: dict[str, Any]) -> bool:
+    """Return True when venue or arXiv metadata hints at a physics/astrophysics paper."""
+    venue_blob = " ".join(
+        str(entry.get(k) or "") for k in ("journal", "booktitle", "series", "note")
+    )
+    if venue_blob and _INSPIRE_HEP_VENUE_RE.search(venue_blob):
+        return True
+    meta_blob = " ".join(
+        str(entry.get(k) or "")
+        for k in ("eprint", "primaryclass", "archiveprefix", "url", "note", "journal", "booktitle")
+    )
+    return bool(meta_blob and _INSPIRE_HEP_ARXIV_RE.search(meta_blob))
 
-        def acceptable(rec: dict[str, Any]) -> bool:
-            chk = core.compare_entry(
-                entry,
-                api_data=rec,
-                source=rec.get("source", "arxiv"),
-                match_score=100,
-                title_threshold=title_threshold,
-                author_threshold=author_threshold,
-                lang=lang,
-            )
-            return chk["status"] != "ERROR" and all(
-                chk["checks"].get(f, {}).get("state") == "matched"
-                for f in ("title", "authors")
-            )
 
-        history_raw = lookup(
-            "arxiv_history",
-            lambda: sources.arxiv_history_metadata(
-                base, initial=initial_rec, accept=acceptable
-            ),
-            query=base,
-        )
-        if not history_raw:
-            return initial_rec, current_source
+def _matches_zbmath_hint(entry: dict[str, Any]) -> bool:
+    """Return True when venue, MSC, or arXiv metadata hints at a mathematics paper."""
+    if str(entry.get("msc") or "").strip():
+        return True
+    venue_blob = " ".join(
+        str(entry.get(k) or "") for k in ("journal", "booktitle", "series", "note")
+    )
+    if venue_blob and _ZBMATH_VENUE_RE.search(venue_blob):
+        return True
+    meta_blob = " ".join(
+        str(entry.get(k) or "")
+        for k in ("eprint", "primaryclass", "archiveprefix", "url", "note", "journal", "booktitle")
+    )
+    return bool(meta_blob and _ZBMATH_ARXIV_RE.search(meta_blob))
 
-        hist_records = (
-            history_raw.get("records", [])
-            if isinstance(history_raw, dict)
-            else list(history_raw)
-        )
-        version_evidence.append(
-            {
-                "record": initial_rec,
-                "comparison_status": initial_check["status"],
-                "role": "initial_unversioned_record",
-            }
-        )
-        for historical in hist_records:
-            returned = record_arxiv_id(historical)
-            if not returned or _strip_arxiv_version(returned) != base or historical == initial_rec:
-                continue
-            chk = core.compare_entry(
-                entry,
-                api_data=historical,
-                source=historical.get("source", "arxiv"),
-                match_score=100,
-                title_threshold=title_threshold,
-                author_threshold=author_threshold,
-                lang=lang,
-            )
-            version_evidence.append(
+
+def _lookup(
+    ctx: _VerifyContext,
+    name: str,
+    operation: Callable[[], Any],
+    *,
+    query: str = "",
+    supplementary: bool = False,
+) -> Any:
+    if ctx.is_cancelled():
+        return None
+    t0 = time.monotonic()
+    active_rt = sources.current_runtime() or ctx.rt
+    hits_before = active_rt.cache_hits if active_rt else 0
+    try:
+        response = operation()
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        cached = bool(active_rt and active_rt.cache_hits > hits_before)
+        outcome = "found" if response else "no_match"
+        with ctx.trace_lock:
+            ctx.trace.append(
                 {
-                    "record": historical,
-                    "comparison_status": chk["status"],
-                    "role": "historical_version",
+                    "source": name,
+                    "query": query,
+                    "outcome": outcome,
+                    "elapsed_ms": elapsed_ms,
+                    "cached": cached,
                 }
             )
-            if chk["status"] != "ERROR" and all(
-                chk["checks"].get(f, {}).get("state") == "matched"
-                for f in ("title", "authors")
-            ):
-                version_variant = {
-                    "requested_version": returned,
-                    "latest_record": initial_rec,
-                    "discovered_from": "submitted_identifier" if declared else "source_candidate",
-                    "candidate_identifier": base,
+        return response
+    except sources.SourceNotFound as exc:
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        with ctx.trace_lock:
+            ctx.trace.append(
+                {
+                    "source": name,
+                    "query": query,
+                    "outcome": "no_match",
+                    "reason": str(exc)[:300],
+                    "elapsed_ms": elapsed_ms,
+                    "cached": False,
                 }
-                return historical, historical.get("source", "arxiv")
+            )
+        return None
+    except sources.ApiRequestError as exc:
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        with ctx.trace_lock:
+            if supplementary or name in SUPPLEMENTARY_SOURCES:
+                ctx.supplementary_failures.append(f"{name}: {exc}")
+            else:
+                ctx.errors.append(f"{name}: {exc}")
+            ctx.trace.append(
+                {
+                    "source": name,
+                    "query": query,
+                    "outcome": "failed",
+                    "reason": str(exc)[:300],
+                    "elapsed_ms": elapsed_ms,
+                    "cached": False,
+                }
+            )
+        return None
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        with ctx.trace_lock:
+            ctx.errors.append(f"{name}: invalid source metadata ({type(exc).__name__})")
+            ctx.trace.append(
+                {
+                    "source": name,
+                    "query": query,
+                    "outcome": "failed",
+                    "reason": f"invalid source metadata ({type(exc).__name__})",
+                    "elapsed_ms": elapsed_ms,
+                    "cached": False,
+                }
+            )
+        return None
+
+
+def _historical_match(
+    ctx: _VerifyContext,
+    initial_rec: dict[str, Any],
+    current_source: str | None,
+) -> tuple[dict[str, Any], str | None]:
+    discovered = record_arxiv_id(initial_rec)
+    declared = entry_arxiv_id(ctx.entry)
+    if not discovered or re.search(r"v\d+$", declared):
+        return initial_rec, current_source
+    base = _strip_arxiv_version(discovered)
+    if declared and _strip_arxiv_version(declared) != base:
+        return initial_rec, current_source
+    if base in ctx.inspected_histories or len(ctx.inspected_histories) >= 2:
+        return initial_rec, current_source
+    initial_check = core.compare_entry(
+        ctx.entry,
+        api_data=initial_rec,
+        source=current_source,
+        match_score=100,
+        title_threshold=ctx.title_threshold,
+        author_threshold=ctx.author_threshold,
+        lang=ctx.lang,
+    )
+    conflict_codes = {i["code"] for i in initial_check.get("issue_details", [])}
+    if not conflict_codes & {
+        "TITLE_MISMATCH",
+        "AUTHOR_MISMATCH",
+        "AUTHOR_ORDER",
+        "AUTHOR_ORDER_VARIANT",
+        "AUTHORS_INCOMPLETE",
+    }:
+        return initial_rec, current_source
+    ctx.inspected_histories.add(base)
+
+    def acceptable(rec: dict[str, Any]) -> bool:
+        chk = core.compare_entry(
+            ctx.entry,
+            api_data=rec,
+            source=rec.get("source", "arxiv"),
+            match_score=100,
+            title_threshold=ctx.title_threshold,
+            author_threshold=ctx.author_threshold,
+            lang=ctx.lang,
+        )
+        return chk["status"] != "ERROR" and all(
+            chk["checks"].get(f, {}).get("state") == "matched"
+            for f in ("title", "authors")
+        )
+
+    history_raw = _lookup(
+        ctx,
+        "arxiv_history",
+        lambda: sources.arxiv_history_metadata(base, initial=initial_rec, accept=acceptable),
+        query=base,
+    )
+    if not history_raw:
         return initial_rec, current_source
 
-    # ── Phase 1: Identifier Routing (DOI → PMID → arXiv → Web/GitHub) ────────
-    doi = str(entry.get("doi") or "").strip()
-    if doi and not is_cancelled():
-        norm_doi = core.normalize_doi(doi)
-        for src_name, fetcher in (
-            ("crossref", sources.fetch_crossref_doi),
-            ("datacite", sources.fetch_datacite_doi),
-        ):
-            rec = lookup(src_name, lambda f=fetcher, d=norm_doi: f(d), query=norm_doi)
-            if rec:
-                rec = dict(rec)
-                rec["doi"] = rec.get("doi") or norm_doi
-                data = rec
-                source = rec.get("source") or src_name
-                break
-
-    pmid = _clean_pmid(entry)
-    fetch_pmid_fn = getattr(sources, "fetch_pmid", None)
-    if data is None and pmid and callable(fetch_pmid_fn) and not is_cancelled():
-        pmid_rec = lookup(
-            "europe_pmc_pmid",
-            lambda fn=fetch_pmid_fn, p=pmid: fn(p),
-            query=pmid,
+    hist_records = (
+        history_raw.get("records", [])
+        if isinstance(history_raw, dict)
+        else list(history_raw)
+    )
+    ctx.version_evidence.append(
+        {
+            "record": initial_rec,
+            "comparison_status": initial_check["status"],
+            "role": "initial_unversioned_record",
+        }
+    )
+    for historical in hist_records:
+        returned = record_arxiv_id(historical)
+        if not returned or _strip_arxiv_version(returned) != base or historical == initial_rec:
+            continue
+        chk = core.compare_entry(
+            ctx.entry,
+            api_data=historical,
+            source=historical.get("source", "arxiv"),
+            match_score=100,
+            title_threshold=ctx.title_threshold,
+            author_threshold=ctx.author_threshold,
+            lang=ctx.lang,
         )
-        if pmid_rec:
-            data = dict(pmid_rec)
-            source = data.get("source") or "europe_pmc"
+        ctx.version_evidence.append(
+            {
+                "record": historical,
+                "comparison_status": chk["status"],
+                "role": "historical_version",
+            }
+        )
+        if chk["status"] != "ERROR" and all(
+            chk["checks"].get(f, {}).get("state") == "matched"
+            for f in ("title", "authors")
+        ):
+            ctx.version_variant = {
+                "requested_version": returned,
+                "latest_record": initial_rec,
+                "discovered_from": "submitted_identifier" if declared else "source_candidate",
+                "candidate_identifier": base,
+            }
+            return historical, historical.get("source", "arxiv")
+    return initial_rec, current_source
 
-    arxiv_id = entry_arxiv_id(entry)
-    if arxiv_id and not is_cancelled():
-        arxiv_source = "arxiv"
-        prefetched_rec: dict[str, Any] | None = None
-        if prefetched_arxiv:
-            prefetched_rec = (
-                prefetched_arxiv.get(arxiv_id)
-                or prefetched_arxiv.get(_strip_arxiv_version(arxiv_id))
-            )
-        if prefetched_rec is not None:
-            arxiv_record = dict(prefetched_rec)
-            with trace_lock:
-                trace.append(
-                    {
-                        "source": "arxiv",
-                        "query": arxiv_id,
-                        "outcome": "found",
-                        "elapsed_ms": 0,
-                        "cached": True,
-                    }
-                )
-        else:
-            arxiv_record = lookup(
-                "arxiv",
-                lambda aid=arxiv_id: sources.fetch_arxiv_metadata(aid),
-                query=arxiv_id,
-            )
-        if arxiv_record and not re.search(r"v\d+$", arxiv_id):
-            arxiv_record, arxiv_source = historical_match(
-                arxiv_record, arxiv_record.get("source") or "arxiv"
-            )
-        if arxiv_record:
-            arxiv_source = arxiv_record.get("source") or arxiv_source or "arxiv"
-            arxiv_state = "matched"
-            if data is not None:
-                arxiv_check = core.compare_entry(
-                    entry,
-                    api_data=arxiv_record,
-                    source=arxiv_source,
-                    match_score=100,
-                    title_threshold=title_threshold,
-                    author_threshold=author_threshold,
-                    lang=lang,
-                )
-                if arxiv_check["status"] != "OK":
-                    conflict = arxiv_check["status"] == "ERROR"
-                    arxiv_state = "mismatch" if conflict else "needs_review"
-                    identifier_issue_code = (
-                        "ARXIV_METADATA_CONFLICT" if conflict else "ARXIV_METADATA_INCOMPLETE"
-                    )
-                    identifier_issue_severity = "error" if conflict else "warning"
-                    identifier_issue = "; ".join(arxiv_check.get("issues", []))
-            else:
-                data, source = arxiv_record, arxiv_source
-        else:
-            arxiv_traces = [item for item in trace if item["source"] == "arxiv"]
-            if arxiv_traces and all(item["outcome"] == "no_match" for item in arxiv_traces):
-                arxiv_state = "invalid_input"
-                arxiv_issue = (
-                    "ARXIV_NOT_FOUND",
-                    t("issue.ARXIV_NOT_FOUND", lang=lang, arxiv_id=arxiv_id),
-                )
-            else:
-                arxiv_state = "unverified"
-                identifier_issue_code = "ARXIV_UNVERIFIED"
-                identifier_issue = t("issue.IDENTIFIER_UNVERIFIED", lang=lang)
 
-    url = str(entry.get("url") or "").strip()
+def _try_doi_lookup(ctx: _VerifyContext, doi: str) -> None:
+    if not doi or ctx.is_cancelled():
+        return
+    norm_doi = core.normalize_doi(doi)
+    for src_name, fetcher in (
+        ("crossref", sources.fetch_crossref_doi),
+        ("datacite", sources.fetch_datacite_doi),
+    ):
+        rec = _lookup(ctx, src_name, lambda f=fetcher, d=norm_doi: f(d), query=norm_doi)
+        if rec:
+            rec = dict(rec)
+            rec["doi"] = rec.get("doi") or norm_doi
+            ctx.data = rec
+            ctx.source = rec.get("source") or src_name
+            break
+
+
+def _try_pmid_lookup(ctx: _VerifyContext) -> None:
+    pmid = _clean_pmid(ctx.entry)
+    fetch_pmid_fn = getattr(sources, "fetch_pmid", None)
+    if ctx.data is not None or not pmid or not callable(fetch_pmid_fn) or ctx.is_cancelled():
+        return
+    pmid_rec = _lookup(
+        ctx,
+        "europe_pmc_pmid",
+        lambda fn=fetch_pmid_fn, p=pmid: fn(p),
+        query=pmid,
+    )
+    if pmid_rec:
+        ctx.data = dict(pmid_rec)
+        ctx.source = ctx.data.get("source") or "europe_pmc"
+
+
+def _try_arxiv_lookup(ctx: _VerifyContext, arxiv_id: str) -> None:
+    if not arxiv_id or ctx.is_cancelled():
+        return
+    ctx.arxiv_source = "arxiv"
+    prefetched_rec: dict[str, Any] | None = None
+    if ctx.prefetched_arxiv:
+        prefetched_rec = (
+            ctx.prefetched_arxiv.get(arxiv_id)
+            or ctx.prefetched_arxiv.get(_strip_arxiv_version(arxiv_id))
+        )
+    if prefetched_rec is not None:
+        ctx.arxiv_record = dict(prefetched_rec)
+        with ctx.trace_lock:
+            ctx.trace.append(
+                {
+                    "source": "arxiv",
+                    "query": arxiv_id,
+                    "outcome": "found",
+                    "elapsed_ms": 0,
+                    "cached": True,
+                }
+            )
+    else:
+        ctx.arxiv_record = _lookup(
+            ctx,
+            "arxiv",
+            lambda aid=arxiv_id: sources.fetch_arxiv_metadata(aid),
+            query=arxiv_id,
+        )
+    if ctx.arxiv_record and not re.search(r"v\d+$", arxiv_id):
+        ctx.arxiv_record, ctx.arxiv_source = _historical_match(
+            ctx, ctx.arxiv_record, ctx.arxiv_record.get("source") or "arxiv"
+        )
+    if ctx.arxiv_record:
+        ctx.arxiv_source = ctx.arxiv_record.get("source") or ctx.arxiv_source or "arxiv"
+        ctx.arxiv_state = "matched"
+        if ctx.data is not None:
+            ctx.arxiv_check = core.compare_entry(
+                ctx.entry,
+                api_data=ctx.arxiv_record,
+                source=ctx.arxiv_source,
+                match_score=100,
+                title_threshold=ctx.title_threshold,
+                author_threshold=ctx.author_threshold,
+                lang=ctx.lang,
+            )
+            if ctx.arxiv_check["status"] != "OK":
+                conflict = ctx.arxiv_check["status"] == "ERROR"
+                ctx.arxiv_state = "mismatch" if conflict else "needs_review"
+                ctx.identifier_issue_code = (
+                    "ARXIV_METADATA_CONFLICT" if conflict else "ARXIV_METADATA_INCOMPLETE"
+                )
+                ctx.identifier_issue_severity = "error" if conflict else "warning"
+                ctx.identifier_issue = "; ".join(ctx.arxiv_check.get("issues", []))
+        else:
+            ctx.data, ctx.source = ctx.arxiv_record, ctx.arxiv_source
+        return
+
+    arxiv_traces = [item for item in ctx.trace if item["source"] == "arxiv"]
+    if arxiv_traces and all(item["outcome"] == "no_match" for item in arxiv_traces):
+        ctx.arxiv_state = "invalid_input"
+        ctx.arxiv_issue = (
+            "ARXIV_NOT_FOUND",
+            t("issue.ARXIV_NOT_FOUND", lang=ctx.lang, arxiv_id=arxiv_id),
+        )
+    else:
+        ctx.arxiv_state = "unverified"
+        ctx.identifier_issue_code = "ARXIV_UNVERIFIED"
+        ctx.identifier_issue = t("issue.IDENTIFIER_UNVERIFIED", lang=ctx.lang)
+
+
+def _try_web_lookup(ctx: _VerifyContext, url: str, *, is_github: bool) -> None:
+    if ctx.data is not None or ctx.is_cancelled():
+        return
+    if is_github:
+        repo_recs = _lookup(
+            ctx,
+            "github",
+            lambda: sources.repository_records(
+                url, cancelled=ctx.is_cancelled, version=str(ctx.entry.get("version") or "")
+            ),
+            query=url,
+        )
+        if repo_recs:
+            ctx.data = dict(repo_recs[0])
+            ctx.source = ctx.data.get("source") or "github"
+    if ctx.data is None and not ctx.is_cancelled():
+        web_rec = _lookup(ctx, "webpage", lambda: sources.webpage_metadata(url), query=url)
+        if web_rec:
+            ctx.data = dict(web_rec)
+            ctx.source = ctx.data.get("source") or "webpage"
+
+
+def _try_identifier_lookup(ctx: _VerifyContext) -> tuple[str, str, bool, bool]:
+    """Phase 1: Resolve direct identifiers (DOI -> PMID -> arXiv -> Web/GitHub)."""
+    doi = str(ctx.entry.get("doi") or "").strip()
+    _try_doi_lookup(ctx, doi)
+    _try_pmid_lookup(ctx)
+
+    arxiv_id = entry_arxiv_id(ctx.entry)
+    _try_arxiv_lookup(ctx, arxiv_id)
+
+    url = str(ctx.entry.get("url") or "").strip()
     is_github = bool(url and core.github_repository(url))
-    non_paper_url = is_non_paper_url_entry(entry)
+    non_paper_url = is_non_paper_url_entry(ctx.entry)
     web_reference = bool(
         non_paper_url
         or (
             url
-            and not (entry.get("journal") or entry.get("booktitle"))
-            and (str(entry.get("ENTRYTYPE") or "").lower() == "misc" or not str(entry.get("title") or "").strip())
+            and not (ctx.entry.get("journal") or ctx.entry.get("booktitle"))
+            and (
+                str(ctx.entry.get("ENTRYTYPE") or "").lower() == "misc"
+                or not str(ctx.entry.get("title") or "").strip()
+            )
             and not doi
             and not arxiv_id
         )
     )
+    if web_reference:
+        _try_web_lookup(ctx, url, is_github=is_github)
 
-    if data is None and web_reference and not is_cancelled():
-        if is_github:
-            repo_recs = lookup(
-                "github",
-                lambda: sources.repository_records(
-                    url, cancelled=is_cancelled, version=str(entry.get("version") or "")
-                ),
-                query=url,
-            )
-            if repo_recs:
-                data = dict(repo_recs[0])
-                source = data.get("source") or "github"
-        if data is None and not is_cancelled():
-            web_rec = lookup("webpage", lambda: sources.webpage_metadata(url), query=url)
-            if web_rec:
-                data = dict(web_rec)
-                source = data.get("source") or "webpage"
+    return doi, arxiv_id, non_paper_url, web_reference
 
-    # ── Phase 2: Layered Concurrent Title Search ─────────────────────────────
-    title = str(entry.get("title") or "").strip()
-    query = locator_query(entry) if not (data or title or doi or arxiv_id or web_reference or identifier_issue) else ""
-    locator = None
-    if query and not is_cancelled():
-        locator = lookup(
+
+def _try_locator_fallback(
+    ctx: _VerifyContext,
+    *,
+    doi: str,
+    arxiv_id: str,
+    title: str,
+    web_reference: bool,
+) -> list[dict[str, Any]] | None:
+    """Query Crossref bibliographic locator for titleless journal-volume-page entries."""
+    has_direct = bool(ctx.data or title or doi or arxiv_id or web_reference or ctx.identifier_issue)
+    query = locator_query(ctx.entry) if not has_direct else ""
+    if not query or ctx.is_cancelled():
+        return None
+    return (
+        _lookup(
+            ctx,
             "crossref_bibliographic",
-            lambda: candidate_records(entry, sources.search_crossref_locator(query)),
+            lambda: candidate_records(ctx.entry, sources.search_crossref_locator(query)),
             query=query,
-        ) or []
-    if data is None and non_paper_url:
-        with trace_lock:
-            trace.append(
-                {
-                    "source": "academic_title_search",
-                    "query": title,
-                    "outcome": "skipped",
-                    "reason": "non_paper_url_resource",
-                    "elapsed_ms": 0,
-                    "cached": False,
-                }
-            )
-    elif data is None and title and not is_cancelled():
-        author_hint = str(entry.get("author") or "").strip()
+        )
+        or []
+    )
 
-        def assess(candidate: dict[str, Any]) -> tuple[list[dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]] | None]:
-            evidence: list[dict[str, Any]] = []
+
+def _assess_candidate(
+    ctx: _VerifyContext,
+    candidate: dict[str, Any],
+    *,
+    title: str,
+    author_hint: str,
+    doi: str,
+    arxiv_id: str,
+) -> _AssessedCandidate:
+    evidence: list[dict[str, Any]] = []
+    cand_title = str(candidate.get("title") or "")
+    cand_source = str(candidate.get("source") or "unknown")
+    score = fuzz.token_sort_ratio(
+        core.normalize_title(title),
+        core.normalize_title(cand_title),
+    )
+    spacing_cand = _spacing_variant(title, cand_title)
+    if score < ctx.title_threshold and not spacing_cand:
+        declared_authors = core.split_authors(author_hint)
+        shared_author = any(
+            core.same_person(left, right)
+            for left in declared_authors
+            for right in (candidate.get("authors") or [])
+        )
+        if record_arxiv_id(candidate) and shared_author:
+            candidate, _ = _historical_match(ctx, candidate, cand_source)
             cand_title = str(candidate.get("title") or "")
-            cand_source = str(candidate.get("source") or "unknown")
             score = fuzz.token_sort_ratio(
                 core.normalize_title(title),
                 core.normalize_title(cand_title),
             )
-            spacing_cand = _spacing_variant(title, cand_title)
-            if score < title_threshold and not spacing_cand:
-                declared_authors = core.split_authors(author_hint)
-                shared_author = any(
-                    core.same_person(left, right)
-                    for left in declared_authors
-                    for right in (candidate.get("authors") or [])
-                )
-                if record_arxiv_id(candidate) and shared_author:
-                    candidate, _ = historical_match(candidate, cand_source)
-                    cand_title = str(candidate.get("title") or "")
-                    score = fuzz.token_sort_ratio(
-                        core.normalize_title(title),
-                        core.normalize_title(cand_title),
-                    )
-                if score < title_threshold:
-                    return evidence, None
+        if score < ctx.title_threshold:
+            return evidence, None
 
-            comparison = core.compare_entry(
-                entry,
-                api_data=candidate,
-                source=cand_source,
-                match_score=int(round(score)),
-                title_threshold=title_threshold,
-                author_threshold=author_threshold,
-                lang=lang,
-            )
+    comparison = core.compare_entry(
+        ctx.entry,
+        api_data=candidate,
+        source=cand_source,
+        match_score=int(round(score)),
+        title_threshold=ctx.title_threshold,
+        author_threshold=ctx.author_threshold,
+        lang=ctx.lang,
+    )
 
-            if (
-                spacing_cand
-                and score < title_threshold
-                and comparison["checks"].get("authors", {}).get("state") != "matched"
-            ):
-                evidence.append(
-                    {
-                        "source": cand_source,
-                        "title": cand_title,
-                        "doi": candidate.get("doi"),
-                        "url": candidate.get("url"),
-                        "title_similarity": round(float(score), 1),
-                        "status": comparison["status"],
-                        "issue_codes": [i["code"] for i in comparison.get("issue_details", [])],
-                        "selection": "rejected_identity",
-                    }
-                )
-                return evidence, None
-
-            declared_authors = core.split_authors(author_hint)
-            actual_authors = candidate.get("authors") or []
-            unrelated = (
-                core.normalize_title(title) != core.normalize_title(cand_title)
-                and bool(declared_authors and actual_authors)
-                and not any(
-                    core.same_person(left, right)
-                    for left in declared_authors
-                    for right in actual_authors
-                )
-            )
-            candidate_doi = core.normalize_doi(str(candidate.get("doi") or "")).casefold()
-            candidate_arxiv = record_arxiv_id(candidate)
-            exact_identifier = bool(
-                (doi and candidate_doi == doi.casefold())
-                or (arxiv_id and candidate_arxiv == arxiv_id)
-            )
-            selection = "eligible"
-            if not exact_identifier and unrelated_component(title, candidate):
-                selection = "rejected_component"
-            elif unrelated and not exact_identifier:
-                selection = "rejected_identity"
-            elif not exact_identifier and distant_title_candidate(comparison, candidate):
-                selection = "rejected_year_author_conflict"
-            match_evidence = {
+    if (
+        spacing_cand
+        and score < ctx.title_threshold
+        and comparison["checks"].get("authors", {}).get("state") != "matched"
+    ):
+        evidence.append(
+            {
                 "source": cand_source,
                 "title": cand_title,
                 "doi": candidate.get("doi"),
@@ -828,266 +902,561 @@ def _verify_reference_impl(
                 "title_similarity": round(float(score), 1),
                 "status": comparison["status"],
                 "issue_codes": [i["code"] for i in comparison.get("issue_details", [])],
-                "selection": selection,
+                "selection": "rejected_identity",
             }
-            if selection in {"rejected_year_author_conflict", "rejected_identity"}:
-                match_evidence["year"] = candidate.get("year")
-                match_evidence["authors"] = actual_authors
-            evidence.append(match_evidence)
-            if selection != "eligible":
-                return evidence, None
-            rank = (
-                comparison["status"] == "OK",
-                comparison["status"] not in {"ERROR", "UNVERIFIED"},
-                round(float(score), 2),
-                -len(comparison.get("issues", [])),
-            )
-            return evidence, (rank, candidate)
-
-        assessed_all: list[tuple[list[dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]] | None]] = []
-
-        def run_tier(
-            tier_specs: list[tuple[str, Callable[[], list[dict[str, Any]]], bool]],
-        ) -> bool:
-            """Run a concurrent tier of search sources via as_completed(); return True if an OK match was found."""
-            nonlocal data, source, identifier_issue, identifier_issue_code, candidate_evidence
-            nonlocal tied_candidates, corroborating_records
-            if not tier_specs or is_cancelled():
-                return False
-
-            assessed_by_name: dict[
-                str,
-                list[tuple[list[dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]] | None]],
-            ] = {}
-            pool = ThreadPoolExecutor(max_workers=len(tier_specs))
-            future_to_name: dict[Future[Any], str] = {}
-            try:
-                future_to_name = {
-                    _submit_with_runtime(
-                        pool,
-                        lookup,
-                        name,
-                        fn,
-                        query=title,
-                        supplementary=supp,
-                    ): name
-                    for name, fn, supp in tier_specs
-                }
-                for fut in as_completed(future_to_name):
-                    if is_cancelled():
-                        for pending in future_to_name:
-                            pending.cancel()
-                        break
-                    name = future_to_name[fut]
-                    found = list(fut.result() or [])
-                    local_assessed: list[
-                        tuple[list[dict[str, Any]], tuple[tuple[Any, ...], dict[str, Any]] | None]
-                    ] = []
-                    for cand in found:
-                        cand_copy = dict(cand)
-                        if not cand_copy.get("source"):
-                            cand_copy["source"] = name
-                        local_assessed.append(assess(cand_copy))
-                    assessed_by_name[name] = local_assessed
-            finally:
-                pool.shutdown(wait=not is_cancelled(), cancel_futures=is_cancelled())
-
-            for name, _, _ in tier_specs:
-                assessed_all.extend(assessed_by_name.get(name, ()))
-
-            candidate_evidence = [ev for ev_list, _ in assessed_all for ev in ev_list]
-            eligible = [choice for _, choice in assessed_all if choice is not None]
-            if eligible:
-                eligible.sort(key=lambda item: item[0], reverse=True)
-                best_rank, best_cand = eligible[0]
-                data = best_cand
-                source = str(best_cand.get("source") or "")
-                if identifier_issue_code == "CANDIDATE_AMBIGUOUS":
-                    identifier_issue = None
-                    identifier_issue_code = "IDENTIFIER_UNVERIFIED"
-                # Check every top-ranked observation before deduplication. A
-                # duplicate DOI must not conceal a conflicting conference record.
-                top = [cand for rank, cand in eligible if rank == best_rank]
-                distinct: dict[tuple[Any, ...], dict[str, Any]] = {}
-                for pos, cand in enumerate(top):
-                    distinct.setdefault(candidate_identity(cand, pos), cand)
-                tied_candidates = []
-                corroborating_records = []
-                if len(distinct) > 1:
-                    if (
-                        best_rank[0] and not doi and not arxiv_id and not identifier_issue
-                        and corroborating_conference_records(top)
-                    ):
-                        corroborating_records = [
-                            {**_candidate_summary(cand), "metadata_route": cand.get("metadata_route")}
-                            for cand in top
-                        ]
-                    else:
-                        identifier_issue = (
-                            "Multiple distinct candidates tied for best match; manual selection required"
-                            if lang == "en"
-                            else "存在同分且标识符不同的候选，需要人工确认"
-                        )
-                        identifier_issue_code = "CANDIDATE_AMBIGUOUS"
-                        tied_candidates = [_candidate_summary(cand) for cand in distinct.values()]
-                if bool(best_rank[0]):
-                    return True
-            return False
-
-        # Tier 1: Crossref + OpenAlex (when not paused) + arXiv + OpenReview (v2+v1)
-        # (+ Open Library for @book/@inbook/@booklet entries lacking DOI/arXiv)
-        tier1: list[tuple[str, Callable[[], list[dict[str, Any]]], bool]] = [
-            (
-                "crossref_title",
-                lambda: _search_with_rows(sources.search_crossref_title, title, rows=10, limit=5),
-                False,
-            ),
-        ]
-        active_rt = sources.current_runtime() or rt
-        if active_rt and active_rt.paused_source("api.openalex.org"):
-            with trace_lock:
-                trace.append(
-                    {
-                        "source": "openalex_title",
-                        "query": title,
-                        "outcome": "skipped",
-                        "reason": "source_paused",
-                        "elapsed_ms": 0,
-                        "cached": False,
-                    }
-                )
-        else:
-            tier1.append(
-                (
-                    "openalex_title",
-                    lambda: _search_with_rows(sources.search_openalex_title, title, rows=10, limit=5),
-                    False,
-                )
-            )
-        tier1.extend(
-            [
-                (
-                    "arxiv_title",
-                    lambda: sources.search_arxiv_candidates(title, author=author_hint),
-                    False,
-                ),
-                ("openreview_title", lambda: sources.search_openreview(title), True),
-            ]
         )
-        entry_type_lower = str(entry.get("ENTRYTYPE") or "").strip().lower()
-        search_books_fn = getattr(sources, "search_openlibrary_books", None)
-        if (
-            callable(search_books_fn)
-            and entry_type_lower in {"book", "inbook", "booklet"}
-            and not doi
-            and not arxiv_id
-        ):
-            isbn_hint = str(entry.get("isbn") or "").strip()
-            tier1.append(
-                (
-                    "openlibrary_title",
-                    lambda fn=search_books_fn, t_q=title, a_q=author_hint, i_q=isbn_hint: fn(
-                        t_q, author=a_q, isbn=i_q
-                    ),
-                    True,
-                )
-            )
+        return evidence, None
 
-        ok_found = run_tier(tier1)
+    declared_authors = core.split_authors(author_hint)
+    actual_authors = candidate.get("authors") or []
+    unrelated = (
+        core.normalize_title(title) != core.normalize_title(cand_title)
+        and bool(declared_authors and actual_authors)
+        and not any(
+            core.same_person(left, right)
+            for left in declared_authors
+            for right in actual_authors
+        )
+    )
+    candidate_doi = core.normalize_doi(str(candidate.get("doi") or "")).casefold()
+    candidate_arxiv = record_arxiv_id(candidate)
+    exact_identifier = bool(
+        (doi and candidate_doi == doi.casefold())
+        or (arxiv_id and candidate_arxiv == arxiv_id)
+    )
+    selection = "eligible"
+    if not exact_identifier and unrelated_component(title, candidate):
+        selection = "rejected_component"
+    elif unrelated and not exact_identifier:
+        selection = "rejected_identity"
+    elif not exact_identifier and distant_title_candidate(comparison, candidate):
+        selection = "rejected_year_author_conflict"
+    match_evidence: dict[str, Any] = {
+        "source": cand_source,
+        "title": cand_title,
+        "doi": candidate.get("doi"),
+        "url": candidate.get("url"),
+        "title_similarity": round(float(score), 1),
+        "status": comparison["status"],
+        "issue_codes": [i["code"] for i in comparison.get("issue_details", [])],
+        "selection": selection,
+    }
+    if selection in {"rejected_year_author_conflict", "rejected_identity"}:
+        match_evidence["year"] = candidate.get("year")
+        match_evidence["authors"] = actual_authors
+    evidence.append(match_evidence)
+    if selection != "eligible":
+        return evidence, None
+    rank = (
+        comparison["status"] == "OK",
+        comparison["status"] not in {"ERROR", "UNVERIFIED"},
+        round(float(score), 2),
+        -len(comparison.get("issues", [])),
+    )
+    return evidence, (rank, candidate)
 
-        # Tier 2 fallback: only when Tier 1 did NOT yield an OK match and not cancelled
-        if not ok_found and not is_cancelled():
-            tier2: list[tuple[str, Callable[[], list[dict[str, Any]]], bool]] = [
-                (
-                    "datacite_title",
-                    lambda: _search_with_rows(sources.search_datacite_title, title, rows=10, limit=5),
-                    False,
-                ),
-                ("acl_anthology_title", lambda: sources.search_acl_anthology(title), True),
-                ("dblp_title", lambda: sources.search_dblp(title), True),
-                (
-                    "semantic_scholar_title",
-                    lambda: sources.search_semantic_scholar(title),
-                    True,
-                ),
-            ]
-            search_epmc_fn = getattr(sources, "search_europe_pmc", None)
-            if callable(search_epmc_fn):
-                tier2.append(
-                    (
-                        "europe_pmc_title",
-                        lambda fn=search_epmc_fn, t_q=title: fn(t_q),
-                        True,
+
+def _evaluate_tier_candidates(
+    ctx: _VerifyContext,
+    tier_specs: list[_TierSpec],
+    assessed_all: list[_AssessedCandidate],
+    *,
+    title: str,
+    author_hint: str,
+    doi: str,
+    arxiv_id: str,
+) -> bool:
+    """Run one concurrent title-search tier via as_completed(); return True on an OK match."""
+    if not tier_specs or ctx.is_cancelled():
+        return False
+
+    assessed_by_name: dict[str, list[_AssessedCandidate]] = {}
+    pool = ThreadPoolExecutor(max_workers=len(tier_specs))
+    future_to_name: dict[Future[Any], str] = {}
+    try:
+        future_to_name = {
+            _submit_with_runtime(
+                pool,
+                _lookup,
+                ctx,
+                name,
+                fn,
+                query=title,
+                supplementary=supp,
+            ): name
+            for name, fn, supp in tier_specs
+        }
+        for fut in as_completed(future_to_name):
+            if ctx.is_cancelled():
+                for pending in future_to_name:
+                    pending.cancel()
+                break
+            name = future_to_name[fut]
+            found = list(fut.result() or [])
+            local_assessed: list[_AssessedCandidate] = []
+            for cand in found:
+                cand_copy = dict(cand)
+                if not cand_copy.get("source"):
+                    cand_copy["source"] = name
+                local_assessed.append(
+                    _assess_candidate(
+                        ctx,
+                        cand_copy,
+                        title=title,
+                        author_hint=author_hint,
+                        doi=doi,
+                        arxiv_id=arxiv_id,
                     )
                 )
-            run_tier(tier2)
+            assessed_by_name[name] = local_assessed
+    finally:
+        pool.shutdown(wait=not ctx.is_cancelled(), cancel_futures=ctx.is_cancelled())
 
-    # ── Phase 3: Cross-check identifiers, historical match & final compare ───
-    selected_arxiv = record_arxiv_id(data) if (data and arxiv_id) else ""
-    if selected_arxiv and _strip_arxiv_version(selected_arxiv) != _strip_arxiv_version(arxiv_id):
-        arxiv_state = "mismatch"
-        arxiv_issue = (
-            "ARXIV_MISMATCH",
-            t("issue.ARXIV_MISMATCH", lang=lang),
+    for name, _, _ in tier_specs:
+        assessed_all.extend(assessed_by_name.get(name, ()))
+
+    ctx.candidate_evidence = [ev for ev_list, _ in assessed_all for ev in ev_list]
+    eligible = [choice for _, choice in assessed_all if choice is not None]
+    if not eligible:
+        return False
+
+    eligible.sort(key=lambda item: item[0], reverse=True)
+    best_rank, best_cand = eligible[0]
+    ctx.data = best_cand
+    ctx.source = str(best_cand.get("source") or "")
+    if ctx.identifier_issue_code == "CANDIDATE_AMBIGUOUS":
+        ctx.identifier_issue = None
+        ctx.identifier_issue_code = "IDENTIFIER_UNVERIFIED"
+
+    top = [cand for rank, cand in eligible if rank == best_rank]
+    distinct: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for pos, cand in enumerate(top):
+        distinct.setdefault(candidate_identity(cand, pos), cand)
+    ctx.tied_candidates = []
+    ctx.corroborating_records = []
+    if len(distinct) > 1:
+        if (
+            best_rank[0]
+            and not doi
+            and not arxiv_id
+            and not ctx.identifier_issue
+            and corroborating_conference_records(top)
+        ):
+            ctx.corroborating_records = [
+                {**_candidate_summary(cand), "metadata_route": cand.get("metadata_route")}
+                for cand in top
+            ]
+        else:
+            ctx.identifier_issue = (
+                "Multiple distinct candidates tied for best match; manual selection required"
+                if ctx.lang == "en"
+                else "存在同分且标识符不同的候选，需要人工确认"
+            )
+            ctx.identifier_issue_code = "CANDIDATE_AMBIGUOUS"
+            ctx.tied_candidates = [_candidate_summary(cand) for cand in distinct.values()]
+    return bool(best_rank[0])
+
+
+def _build_tier1_specs(
+    ctx: _VerifyContext,
+    *,
+    title: str,
+    author_hint: str,
+    doi: str,
+    arxiv_id: str,
+) -> list[_TierSpec]:
+    """Build Tier-1 title search specs (Crossref, OpenAlex, arXiv, OpenReview, Open Library)."""
+    tier1: list[_TierSpec] = [
+        (
+            "crossref_title",
+            lambda: _search_with_rows(sources.search_crossref_title, title, rows=10, limit=5),
+            False,
+        ),
+    ]
+    active_rt = sources.current_runtime() or ctx.rt
+    if active_rt and active_rt.paused_source("api.openalex.org"):
+        with ctx.trace_lock:
+            ctx.trace.append(
+                {
+                    "source": "openalex_title",
+                    "query": title,
+                    "outcome": "skipped",
+                    "reason": "source_paused",
+                    "elapsed_ms": 0,
+                    "cached": False,
+                }
+            )
+    else:
+        tier1.append(
+            (
+                "openalex_title",
+                lambda: _search_with_rows(sources.search_openalex_title, title, rows=10, limit=5),
+                False,
+            )
         )
+    tier1.extend(
+        [
+            (
+                "arxiv_title",
+                lambda: sources.search_arxiv_candidates(title, author=author_hint),
+                False,
+            ),
+            ("openreview_title", lambda: sources.search_openreview(title), True),
+        ]
+    )
+    entry_type_lower = str(ctx.entry.get("ENTRYTYPE") or "").strip().lower()
+    search_books_fn = getattr(sources, "search_openlibrary_books", None)
+    if (
+        callable(search_books_fn)
+        and entry_type_lower in {"book", "inbook", "booklet"}
+        and not doi
+        and not arxiv_id
+    ):
+        isbn_hint = str(ctx.entry.get("isbn") or "").strip()
+        tier1.append(
+            (
+                "openlibrary_title",
+                lambda fn=search_books_fn, t_q=title, a_q=author_hint, i_q=isbn_hint: fn(
+                    t_q, author=a_q, isbn=i_q
+                ),
+                True,
+            )
+        )
+    return tier1
 
-    if version_variant and data:
-        selected_id = record_arxiv_id(data)
-        if not selected_id or _strip_arxiv_version(selected_id) != version_variant["candidate_identifier"]:
-            version_variant = None
 
-    if data and not version_variant and not is_cancelled():
-        data, source = historical_match(data, source)
+def _build_tier2_specs(
+    ctx: _VerifyContext,
+    *,
+    title: str,
+    author_hint: str,
+    year_hint: str,
+) -> list[_TierSpec]:
+    """Build Tier-2 fallback specs (DataCite, ACL, DBLP, S2, Europe PMC, domain adapters)."""
+    tier2: list[_TierSpec] = [
+        (
+            "datacite_title",
+            lambda: _search_with_rows(sources.search_datacite_title, title, rows=10, limit=5),
+            False,
+        ),
+        ("acl_anthology_title", lambda: sources.search_acl_anthology(title), True),
+        ("dblp_title", lambda: sources.search_dblp(title), True),
+        ("semantic_scholar_title", lambda: sources.search_semantic_scholar(title), True),
+    ]
+    search_epmc_fn = getattr(sources, "search_europe_pmc", None)
+    if callable(search_epmc_fn):
+        tier2.append(
+            (
+                "europe_pmc_title",
+                lambda fn=search_epmc_fn, t_q=title: fn(t_q),
+                True,
+            )
+        )
+    search_inspire_fn = getattr(sources, "search_inspire_hep", None)
+    if callable(search_inspire_fn) and _matches_inspire_hep_hint(ctx.entry):
+        tier2.append(
+            (
+                "inspire_hep_title",
+                lambda fn=search_inspire_fn, t_q=title, a_q=author_hint, y_q=year_hint: fn(
+                    t_q, author=a_q, year=y_q, rows=5
+                ),
+                True,
+            )
+        )
+    search_zbmath_fn = getattr(sources, "search_zbmath", None)
+    if callable(search_zbmath_fn) and _matches_zbmath_hint(ctx.entry):
+        tier2.append(
+            (
+                "zbmath_title",
+                lambda fn=search_zbmath_fn, t_q=title, a_q=author_hint, y_q=year_hint: fn(
+                    t_q, author=a_q, year=y_q, rows=5
+                ),
+                True,
+            )
+        )
+    return tier2
 
-    if doi and source not in {"crossref", "datacite"} and data:
+
+def _attach_retraction_watch_notice(ctx: _VerifyContext) -> None:
+    """Check the optional local Retraction Watch SQLite index and propagate retraction flags."""
+    if ctx.data is None or ctx.is_cancelled():
+        return
+    lookup_rw = getattr(sources, "lookup_retraction_watch", None)
+    if not callable(lookup_rw):
+        return
+    rw_doi = str(ctx.data.get("doi") or ctx.entry.get("doi") or "").strip()
+    rw_pmid = str(ctx.data.get("pmid") or _clean_pmid(ctx.entry) or "").strip()
+    rw_title = str(ctx.data.get("title") or ctx.entry.get("title") or "").strip()
+    if not (rw_doi or rw_pmid or rw_title):
+        return
+    t0 = time.monotonic()
+    try:
+        rw_hit = lookup_rw(
+            doi=rw_doi,
+            pmid=rw_pmid,
+            title=rw_title,
+            runtime=sources.current_runtime() or ctx.rt,
+        )
+    except Exception:
+        return
+    if not isinstance(rw_hit, dict):
+        return
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    if rw_hit.get("retracted"):
+        updated = dict(ctx.data)
+        updated["retracted"] = True
+        rw_notice = str(rw_hit.get("retraction_notice") or "").strip()
+        if not rw_notice:
+            parts = [
+                str(rw_hit.get("retraction_nature") or "Retraction").strip(),
+                str(rw_hit.get("retraction_date") or "").strip(),
+                str(rw_hit.get("retraction_reason") or "").strip(),
+            ]
+            rw_notice = " — ".join(p for p in parts if p)
+        if rw_notice and "retraction watch" not in rw_notice.lower():
+            rw_notice = f"{rw_notice} (Retraction Watch)"
+        existing_notice = str(updated.get("retraction_notice") or "").strip()
+        if not existing_notice:
+            updated["retraction_notice"] = rw_notice
+        elif rw_notice and rw_notice not in existing_notice:
+            updated["retraction_notice"] = f"{existing_notice}; {rw_notice}"
+        updated["retraction_watch"] = dict(rw_hit)
+        ctx.data = updated
+        with ctx.trace_lock:
+            ctx.trace.append(
+                {
+                    "source": "retraction_watch",
+                    "query": rw_doi or rw_pmid or rw_title,
+                    "outcome": "found",
+                    "elapsed_ms": elapsed_ms,
+                    "cached": True,
+                }
+            )
+    elif rw_hit.get("expression_of_concern"):
+        updated = dict(ctx.data)
+        updated["expression_of_concern"] = True
+        updated["retraction_watch"] = dict(rw_hit)
+        ctx.data = updated
+        with ctx.trace_lock:
+            ctx.trace.append(
+                {
+                    "source": "retraction_watch",
+                    "query": rw_doi or rw_pmid or rw_title,
+                    "outcome": "found",
+                    "elapsed_ms": elapsed_ms,
+                    "cached": True,
+                }
+            )
+
+
+def _apply_arxiv_and_version_checks(
+    ctx: _VerifyContext,
+    result: dict[str, Any],
+    *,
+    arxiv_id: str,
+    selected_arxiv: str,
+) -> None:
+    if arxiv_id:
+        if not ctx.arxiv_issue and ctx.source in {
+            "arxiv",
+            "datacite_arxiv",
+            "arxiv_version_html",
+            "arxiv_abstract_html",
+            "arxiv_title",
+        }:
+            meta_states = [
+                result["checks"].get(f, {}).get("state")
+                for f in ("title", "authors", "year")
+            ]
+            if "mismatch" in meta_states:
+                ctx.arxiv_state = "mismatch"
+            elif any(s != "matched" for s in meta_states):
+                ctx.arxiv_state = "needs_review"
+        result["checks"]["arxiv"] = {
+            "state": ctx.arxiv_state,
+            "input_value": arxiv_id,
+            "source_value": ctx.arxiv_record.get("url") if ctx.arxiv_record else None,
+            "evidence_route": ctx.arxiv_source if ctx.arxiv_record else None,
+        }
+
+    if ctx.arxiv_check and ctx.arxiv_check.get("issue_details"):
+        result["arxiv_comparison"] = {
+            "source": ctx.arxiv_source,
+            "checks": ctx.arxiv_check["checks"],
+            "issue_details": ctx.arxiv_check["issue_details"],
+        }
+
+    if ctx.supplementary_failures:
+        result["supplementary_source_failures"] = ctx.supplementary_failures
+
+    if ctx.arxiv_issue:
+        result["issue_details"].append(
+            {
+                "code": ctx.arxiv_issue[0],
+                "field": "arxiv",
+                "severity": "error",
+                "input_value": arxiv_id,
+                "source_value": selected_arxiv or None,
+                "message": ctx.arxiv_issue[1],
+            }
+        )
+        result["issues"].append(ctx.arxiv_issue[1])
+        if result["status"] in {"OK", "WARNING", "UNVERIFIED"}:
+            result["status"] = "ERROR"
+
+    if ctx.version_variant:
+        ver_msg = (
+            f"Unversioned arXiv ID matched historical version {ctx.version_variant['requested_version']}; confirm cited edition."
+            if ctx.lang == "en"
+            else f"未指定 arXiv 版本；历史版本 {ctx.version_variant['requested_version']} 匹配提交的标题与作者，请确认实际引用版本。"
+        )
+        result["issue_details"].append(
+            {
+                "code": "ARXIV_VERSION_VARIANT",
+                "field": "arxiv",
+                "severity": "warning",
+                "input_value": arxiv_id or None,
+                "source_value": ctx.data.get("url") if ctx.data else None,
+                "message": ver_msg,
+            }
+        )
+        result["issues"].append(ver_msg)
+        result["checks"].setdefault(
+            "arxiv",
+            {
+                "input_value": arxiv_id or None,
+                "source_value": ctx.data.get("url") if ctx.data else None,
+            },
+        )["state"] = "needs_review"
+        if result["status"] == "OK":
+            result["status"] = "WARNING"
+
+    if ctx.version_evidence:
+        result["arxiv_version_evidence"] = ctx.version_evidence
+
+
+def _apply_ambiguous_identifier_checks(ctx: _VerifyContext, result: dict[str, Any]) -> None:
+    ambiguous = ctx.entry.get("_ambiguous_identifiers")
+    if not isinstance(ambiguous, dict):
+        return
+    for field_name, values in ambiguous.items():
+        if (
+            field_name not in {"doi", "eprint", "url"}
+            or ctx.entry.get(field_name)
+            or not isinstance(values, list)
+            or len(values) < 2
+        ):
+            continue
+        check_field = {"doi": "identifier", "eprint": "arxiv", "url": "url"}[field_name]
+        msg = (
+            f"Source text contains multiple distinct {field_name} values"
+            if ctx.lang == "en"
+            else f"原文包含多个不同的 {field_name}，尚未明确选择要核查的值"
+        )
+        result["issue_details"].append(
+            {
+                "code": "INPUT_IDENTIFIER_AMBIGUOUS",
+                "field": check_field,
+                "severity": "warning",
+                "input_value": values,
+                "source_value": None,
+                "message": msg,
+            }
+        )
+        result["issues"].append(msg)
+        result["checks"][check_field] = {
+            "state": "needs_review",
+            "input_value": values,
+            "source_value": None,
+        }
+        if result["status"] == "OK":
+            result["status"] = "WARNING"
+
+
+def _finalize_result(
+    ctx: _VerifyContext,
+    *,
+    doi: str,
+    arxiv_id: str,
+    title: str,
+    web_reference: bool,
+    locator: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Phase 3: Cross-check identifiers, Retraction Watch, final compare, and risk scoring."""
+    selected_arxiv = record_arxiv_id(ctx.data) if (ctx.data and arxiv_id) else ""
+    if selected_arxiv and _strip_arxiv_version(selected_arxiv) != _strip_arxiv_version(arxiv_id):
+        ctx.arxiv_state = "mismatch"
+        ctx.arxiv_issue = ("ARXIV_MISMATCH", t("issue.ARXIV_MISMATCH", lang=ctx.lang))
+
+    if ctx.version_variant and ctx.data:
+        selected_id = record_arxiv_id(ctx.data)
+        if not selected_id or _strip_arxiv_version(selected_id) != ctx.version_variant["candidate_identifier"]:
+            ctx.version_variant = None
+
+    if ctx.data and not ctx.version_variant and not ctx.is_cancelled():
+        ctx.data, ctx.source = _historical_match(ctx, ctx.data, ctx.source)
+
+    _attach_retraction_watch_notice(ctx)
+
+    if doi and ctx.source not in {"crossref", "datacite"} and ctx.data:
         doi_msg = (
             "Submitted DOI could not be confirmed by Crossref or DataCite. Check the identifier."
-            if lang == "en"
+            if ctx.lang == "en"
             else "原 DOI 未通过注册库核验；保留查询记录，请检查标识符"
         )
-        identifier_issue = f"{identifier_issue}; {doi_msg}" if identifier_issue else doi_msg
+        ctx.identifier_issue = f"{ctx.identifier_issue}; {doi_msg}" if ctx.identifier_issue else doi_msg
 
     manual_only = bool(
-        entry.get("_unparsed_reference") and locator is None and not (data or title or doi or arxiv_id or web_reference)
+        ctx.entry.get("_unparsed_reference")
+        and locator is None
+        and not (ctx.data or title or doi or arxiv_id or web_reference)
     )
-    if not manual_only and locator is None and not data and not title and not doi and not arxiv_id and not web_reference:
-        errors.append(
+    if (
+        not manual_only
+        and locator is None
+        and not ctx.data
+        and not title
+        and not doi
+        and not arxiv_id
+        and not web_reference
+    ):
+        ctx.errors.append(
             "Missing verifiable title or identifier"
-            if lang == "en"
+            if ctx.lang == "en"
             else "缺少可核查标题或标识符"
         )
 
     final_score = (
         fuzz.token_sort_ratio(
             core.normalize_title(title),
-            core.normalize_title(str(data.get("title") or "")),
+            core.normalize_title(str(ctx.data.get("title") or "")),
         )
-        if data
+        if ctx.data
         else 0.0
     )
 
     result = core.compare_entry(
-        entry,
-        api_data=data,
-        source=source,
+        ctx.entry,
+        api_data=ctx.data,
+        source=ctx.source,
         match_score=int(round(final_score)),
-        title_threshold=title_threshold,
-        author_threshold=author_threshold,
-        api_errors=errors,
-        doi_lookup_issue=identifier_issue,
-        identifier_issue_code=identifier_issue_code,
-        identifier_issue_severity=identifier_issue_severity,
-        lang=lang,
+        title_threshold=ctx.title_threshold,
+        author_threshold=ctx.author_threshold,
+        api_errors=ctx.errors,
+        doi_lookup_issue=ctx.identifier_issue,
+        identifier_issue_code=ctx.identifier_issue_code,
+        identifier_issue_severity=ctx.identifier_issue_severity,
+        lang=ctx.lang,
     )
 
-    if not data and any(
+    if not ctx.data and any(
         candidate["selection"] == "rejected_year_author_conflict"
-        for candidate in candidate_evidence
+        for candidate in ctx.candidate_evidence
     ):
         message = (
             "A similar title was found, but its year and author list do not establish "
             "that it is the cited work."
-            if lang == "en"
+            if ctx.lang == "en"
             else "检索到题名相近的候选，但年份相差较大且作者重合度低，需核实原引用。"
         )
         result["issues"].append(message)
@@ -1102,133 +1471,25 @@ def _verify_reference_impl(
             }
         )
 
-    if arxiv_id:
-        if not arxiv_issue and source in {
-            "arxiv",
-            "datacite_arxiv",
-            "arxiv_version_html",
-            "arxiv_abstract_html",
-            "arxiv_title",
-        }:
-            meta_states = [
-                result["checks"].get(f, {}).get("state")
-                for f in ("title", "authors", "year")
-            ]
-            if "mismatch" in meta_states:
-                arxiv_state = "mismatch"
-            elif any(s != "matched" for s in meta_states):
-                arxiv_state = "needs_review"
-        result["checks"]["arxiv"] = {
-            "state": arxiv_state,
-            "input_value": arxiv_id,
-            "source_value": arxiv_record.get("url") if arxiv_record else None,
-            "evidence_route": arxiv_source if arxiv_record else None,
-        }
-
-    if arxiv_check and arxiv_check.get("issue_details"):
-        result["arxiv_comparison"] = {
-            "source": arxiv_source,
-            "checks": arxiv_check["checks"],
-            "issue_details": arxiv_check["issue_details"],
-        }
-
-    if supplementary_failures:
-        result["supplementary_source_failures"] = supplementary_failures
-
-    if arxiv_issue:
-        result["issue_details"].append(
-            {
-                "code": arxiv_issue[0],
-                "field": "arxiv",
-                "severity": "error",
-                "input_value": arxiv_id,
-                "source_value": selected_arxiv or None,
-                "message": arxiv_issue[1],
-            }
-        )
-        result["issues"].append(arxiv_issue[1])
-        if result["status"] in {"OK", "WARNING", "UNVERIFIED"}:
-            result["status"] = "ERROR"
-
-    if version_variant:
-        ver_msg = (
-            f"Unversioned arXiv ID matched historical version {version_variant['requested_version']}; confirm cited edition."
-            if lang == "en"
-            else f"未指定 arXiv 版本；历史版本 {version_variant['requested_version']} 匹配提交的标题与作者，请确认实际引用版本。"
-        )
-        result["issue_details"].append(
-            {
-                "code": "ARXIV_VERSION_VARIANT",
-                "field": "arxiv",
-                "severity": "warning",
-                "input_value": arxiv_id or None,
-                "source_value": data.get("url") if data else None,
-                "message": ver_msg,
-            }
-        )
-        result["issues"].append(ver_msg)
-        result["checks"].setdefault(
-            "arxiv",
-            {
-                "input_value": arxiv_id or None,
-                "source_value": data.get("url") if data else None,
-            },
-        )["state"] = "needs_review"
-        if result["status"] == "OK":
-            result["status"] = "WARNING"
-
-    if version_evidence:
-        result["arxiv_version_evidence"] = version_evidence
-
-    ambiguous = entry.get("_ambiguous_identifiers")
-    if isinstance(ambiguous, dict):
-        for field_name, values in ambiguous.items():
-            if (
-                field_name not in {"doi", "eprint", "url"}
-                or entry.get(field_name)
-                or not isinstance(values, list)
-                or len(values) < 2
-            ):
-                continue
-            check_field = {"doi": "identifier", "eprint": "arxiv", "url": "url"}[field_name]
-            msg = (
-                f"Source text contains multiple distinct {field_name} values"
-                if lang == "en"
-                else f"原文包含多个不同的 {field_name}，尚未明确选择要核查的值"
-            )
-            result["issue_details"].append(
-                {
-                    "code": "INPUT_IDENTIFIER_AMBIGUOUS",
-                    "field": check_field,
-                    "severity": "warning",
-                    "input_value": values,
-                    "source_value": None,
-                    "message": msg,
-                }
-            )
-            result["issues"].append(msg)
-            result["checks"][check_field] = {
-                "state": "needs_review",
-                "input_value": values,
-                "source_value": None,
-            }
-            if result["status"] == "OK":
-                result["status"] = "WARNING"
+    _apply_arxiv_and_version_checks(
+        ctx, result, arxiv_id=arxiv_id, selected_arxiv=selected_arxiv
+    )
+    _apply_ambiguous_identifier_checks(ctx, result)
 
     result.update(
         {
-            "original_fields": entry.get(
+            "original_fields": ctx.entry.get(
                 "_declared_fields",
-                {k: v for k, v in entry.items() if not k.startswith("_")},
+                {k: v for k, v in ctx.entry.items() if not k.startswith("_")},
             ),
-            "resolved_fields": {k: v for k, v in entry.items() if not k.startswith("_")},
-            "inherited_fields": entry.get("_inherited_fields", {}),
-            "source_file": entry.get("_source_file"),
-            "source_line": entry.get("_source_line") or entry.get("_line_start"),
-            "manuscript_locations": list(entry.get("_citation_locations") or []),
-            "source_trace": trace,
-            "candidates": candidate_evidence,
-            "evidence_url": data.get("url") if data else None,
+            "resolved_fields": {k: v for k, v in ctx.entry.items() if not k.startswith("_")},
+            "inherited_fields": ctx.entry.get("_inherited_fields", {}),
+            "source_file": ctx.entry.get("_source_file"),
+            "source_line": ctx.entry.get("_source_line") or ctx.entry.get("_line_start"),
+            "manuscript_locations": list(ctx.entry.get("_citation_locations") or []),
+            "source_trace": ctx.trace,
+            "candidates": ctx.candidate_evidence,
+            "evidence_url": ctx.data.get("url") if ctx.data else None,
             "scope": "bibliography_metadata",
             "claim_support_checked": False,
         }
@@ -1236,24 +1497,102 @@ def _verify_reference_impl(
     if manual_only:
         message = (
             "Check the original citation. No usable title, identifier or journal locator was extracted."
-            if lang == "en" else "未提取到可用的题名、标识符或卷页信息，请对照原文补充。"
+            if ctx.lang == "en"
+            else "未提取到可用的题名、标识符或卷页信息，请对照原文补充。"
         )
         result.update(
-            status="UNVERIFIED", manual_only=True, issues=[message],
-            issue_details=[{"code": "EXTRACTION_INCOMPLETE", "field": "existence",
-                            "severity": "unverified", "message": message,
-                            "input_value": None, "source_value": None}],
-            raw_reference=entry.get("_raw_reference", ""),
+            status="UNVERIFIED",
+            manual_only=True,
+            issues=[message],
+            issue_details=[
+                {
+                    "code": "EXTRACTION_INCOMPLETE",
+                    "field": "existence",
+                    "severity": "unverified",
+                    "message": message,
+                    "input_value": None,
+                    "source_value": None,
+                }
+            ],
+            raw_reference=ctx.entry.get("_raw_reference", ""),
         )
     if locator is not None:
-        attach_locator(result, entry, locator, bool(errors), lang)
-    if tied_candidates:
-        result["tied_candidates"] = tied_candidates
-    if corroborating_records:
-        result["corroborating_records"] = corroborating_records
-    result["hallucination_risk"] = core.assess_risk(result, lang=lang)
+        attach_locator(result, ctx.entry, locator, bool(ctx.errors), ctx.lang)
+    if ctx.tied_candidates:
+        result["tied_candidates"] = ctx.tied_candidates
+    if ctx.corroborating_records:
+        result["corroborating_records"] = ctx.corroborating_records
+    result["hallucination_risk"] = core.assess_risk(result, lang=ctx.lang)
     attach_submitted_links(result)
     return result
+
+
+def _verify_reference_impl(
+    entry: dict[str, Any],
+    *,
+    title_threshold: int = 82,
+    author_threshold: int = 72,
+    cancelled: Callable[[], bool] | None = None,
+    lang: str = "zh",
+    prefetched_arxiv: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    ctx = _VerifyContext(
+        entry=entry,
+        title_threshold=title_threshold,
+        author_threshold=author_threshold,
+        lang=lang,
+        is_cancelled=cancelled or (lambda: False),
+        rt=sources.current_runtime(),
+        prefetched_arxiv=prefetched_arxiv,
+    )
+
+    # Phase 1: Direct identifier routing (DOI -> PMID -> arXiv -> Web/GitHub)
+    doi, arxiv_id, non_paper_url, web_reference = _try_identifier_lookup(ctx)
+
+    # Phase 2: Locator fallback or layered concurrent title search (Tier 1 -> Tier 2)
+    title = str(entry.get("title") or "").strip()
+    locator = _try_locator_fallback(
+        ctx, doi=doi, arxiv_id=arxiv_id, title=title, web_reference=web_reference
+    )
+    if ctx.data is None and non_paper_url:
+        with ctx.trace_lock:
+            ctx.trace.append(
+                {
+                    "source": "academic_title_search",
+                    "query": title,
+                    "outcome": "skipped",
+                    "reason": "non_paper_url_resource",
+                    "elapsed_ms": 0,
+                    "cached": False,
+                }
+            )
+    elif ctx.data is None and title and not ctx.is_cancelled():
+        author_hint = str(entry.get("author") or "").strip()
+        year_hint = str(entry.get("year") or "").strip()
+        assessed_all: list[_AssessedCandidate] = []
+        tier1 = _build_tier1_specs(
+            ctx, title=title, author_hint=author_hint, doi=doi, arxiv_id=arxiv_id
+        )
+        ok_found = _evaluate_tier_candidates(
+            ctx, tier1, assessed_all, title=title, author_hint=author_hint, doi=doi, arxiv_id=arxiv_id
+        )
+        if not ok_found and not ctx.is_cancelled():
+            tier2 = _build_tier2_specs(
+                ctx, title=title, author_hint=author_hint, year_hint=year_hint
+            )
+            _evaluate_tier_candidates(
+                ctx, tier2, assessed_all, title=title, author_hint=author_hint, doi=doi, arxiv_id=arxiv_id
+            )
+
+    # Phase 3: Cross-check identifiers, Retraction Watch, final compare & risk scoring
+    return _finalize_result(
+        ctx,
+        doi=doi,
+        arxiv_id=arxiv_id,
+        title=title,
+        web_reference=web_reference,
+        locator=locator,
+    )
 
 
 def verify_reference(

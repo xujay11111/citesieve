@@ -5,26 +5,24 @@ from __future__ import annotations
 import base64
 import copy
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, TypedDict
 
 from citesieve import core, sources
 from citesieve.i18n import normalize_lang
-from citesieve.project.arxiv_source import fetch_arxiv_paper, parse_arxiv_spec
+from citesieve.project.arxiv_source import fetch_arxiv_paper
 from citesieve.project.bib_patch import build_bib_patch
 from citesieve.project.intake import MAX_PROJECT_BYTES, preview_input
 from citesieve.project.latex import collect_latex_project
 from citesieve.project.remote_sources import (
     fetch_openreview_paper,
     fetch_pdf_url_paper,
-    is_pdf_url,
-    parse_openreview_spec,
 )
 from citesieve.workflow.claims import check_claims as run_claim_checks
 from citesieve.workflow.followup import needs_follow_up, review_reference, unverified_follow_up
 from citesieve.workflow.jobs import make_report, render_entries_bibtex
 from citesieve.workflow.pipeline import verify_entries, verify_reference
+from citesieve.workflow.runner import resolve_remote_intake, run_parallel_followup
 
 
 class _BibFieldChangeRequired(TypedDict):
@@ -137,32 +135,15 @@ def _run_parallel_followup(
     lang: str,
     max_workers: int = 4,
 ) -> list[dict[str, Any]]:
-    by_key = {str(e.get("ID") or ""): e for e in entries}
-    targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
-    if not targets:
-        return results
-
-    def _run_one(slot: int) -> tuple[int, dict[str, Any]]:
-        res = results[slot]
-        entry = by_key.get(str(res.get("key") or ""), res.get("original_fields") or {})
-        try:
-            return slot, review_reference(entry, res, lang=lang)
-        except Exception as exc:
-            return slot, unverified_follow_up(res, exc, lang=lang)
-
-    workers = max(1, min(max_workers, len(targets)))
-    if workers == 1:
-        for slot in targets:
-            idx, updated = _run_one(slot)
-            results[idx] = updated
-        return results
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = [sources.submit_in_context(pool, _run_one, slot) for slot in targets]
-        for fut in as_completed(futs):
-            idx, updated = fut.result()
-            results[idx] = updated
-    return results
+    return run_parallel_followup(
+        entries,
+        results,
+        max_workers=max_workers,
+        lang=lang,
+        review_fn=review_reference,
+        needs_followup_fn=needs_follow_up,
+        unverified_fn=unverified_follow_up,
+    )
 
 
 def _default_cache_dir(use_cache: bool) -> Path | None:
@@ -182,30 +163,19 @@ def _load_project_input(
     unused_count = 0
     used_keys: int | None = None
 
-    if not target.exists() and parse_arxiv_spec(raw_spec) is not None:
-        fetched = fetch_arxiv_paper(raw_spec)
-        entries = fetched["entries"]
-        diagnostics = fetched["diagnostics"]
-        raw_bib = fetched.get("raw_bib") or ""
-        selected_name = fetched["filename"]
-        source_kind = fetched.get("source_kind")
-        citation_contexts = dict(fetched.get("citation_contexts") or {})
-    elif not target.exists() and parse_openreview_spec(raw_spec) is not None:
-        fetched = fetch_openreview_paper(raw_spec)
-        entries = fetched["entries"]
-        diagnostics = fetched["diagnostics"]
-        raw_bib = fetched.get("raw_bib") or ""
-        selected_name = fetched["filename"]
-        source_kind = fetched.get("source_kind")
-        citation_contexts = dict(fetched.get("citation_contexts") or {})
-    elif not target.exists() and is_pdf_url(raw_spec):
-        fetched = fetch_pdf_url_paper(raw_spec)
-        entries = fetched["entries"]
-        diagnostics = fetched["diagnostics"]
-        raw_bib = fetched.get("raw_bib") or ""
-        selected_name = fetched["filename"]
-        source_kind = fetched.get("source_kind")
-        citation_contexts = dict(fetched.get("citation_contexts") or {})
+    remote = resolve_remote_intake(
+        raw_spec,
+        arxiv_fetcher=fetch_arxiv_paper,
+        openreview_fetcher=fetch_openreview_paper,
+        pdf_url_fetcher=fetch_pdf_url_paper,
+    )
+    if remote is not None:
+        entries = remote["entries"]
+        diagnostics = remote["diagnostics"]
+        raw_bib = remote.get("raw_bib") or ""
+        selected_name = remote["filename"]
+        source_kind = remote.get("source_kind")
+        citation_contexts = dict(remote.get("citation_contexts") or {})
     elif target.suffix.lower() in {".zip", ".pdf"}:
         raw_bytes = _read_bounded_bytes(target)
         b64 = base64.b64encode(raw_bytes).decode("ascii")

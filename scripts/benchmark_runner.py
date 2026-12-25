@@ -23,6 +23,7 @@ import sys
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -281,74 +282,42 @@ def _run_offline_single(case: dict[str, Any]) -> dict[str, Any]:
 
         return {"side_effect": unavailable}
 
+    def optional_adapter_kwargs(adapter: str, default: Any) -> dict[str, Any]:
+        if adapter in errors:
+            return {"side_effect": sources.ApiRequestError(errors[adapter])}
+        return {"return_value": mocks.get(adapter, default)}
+
     t0 = time.monotonic()
-    with (
-        patch.object(
-            sources, "fetch_crossref_doi", **adapter_kwargs("crossref_doi", None)
-        ),
-        patch.object(
-            sources, "fetch_datacite_doi", **adapter_kwargs("datacite_doi", None)
-        ),
-        patch.object(
-            sources, "fetch_arxiv_metadata", **adapter_kwargs("arxiv", None)
-        ),
+    patches = [
+        patch.object(sources, "fetch_crossref_doi", **adapter_kwargs("crossref_doi", None)),
+        patch.object(sources, "fetch_datacite_doi", **adapter_kwargs("datacite_doi", None)),
+        patch.object(sources, "fetch_arxiv_metadata", **adapter_kwargs("arxiv", None)),
         patch.object(sources, "arxiv_history_metadata", **adapter_kwargs("arxiv_history", [])),
-        patch("socket.socket.connect", side_effect=AssertionError("Network access during offline replay")),
-        patch("socket.socket.connect_ex", side_effect=AssertionError("Network access during offline replay")),
-        patch.object(
-            sources,
-            "search_crossref_title",
-            **adapter_kwargs("crossref_title", []),
+        patch(
+            "socket.socket.connect",
+            side_effect=AssertionError("Network access during offline replay"),
         ),
-        patch.object(
-            sources,
-            "search_crossref_locator",
-            **adapter_kwargs("crossref_bibliographic", []),
+        patch(
+            "socket.socket.connect_ex",
+            side_effect=AssertionError("Network access during offline replay"),
         ),
+        patch.object(sources, "search_crossref_title", **adapter_kwargs("crossref_title", [])),
         patch.object(
-            sources,
-            "search_openalex_title",
-            **adapter_kwargs("openalex_title", []),
+            sources, "search_crossref_locator", **adapter_kwargs("crossref_bibliographic", [])
         ),
+        patch.object(sources, "search_openalex_title", **adapter_kwargs("openalex_title", [])),
+        patch.object(sources, "search_arxiv_candidates", **adapter_kwargs("arxiv_title", [])),
+        patch.object(sources, "search_openreview", **adapter_kwargs("openreview_title", [])),
+        patch.object(sources, "search_datacite_title", **adapter_kwargs("datacite_title", [])),
+        patch.object(sources, "search_acl_anthology", **adapter_kwargs("acl_title", [])),
+        patch.object(sources, "search_dblp", **adapter_kwargs("dblp_title", [])),
         patch.object(
-            sources,
-            "search_arxiv_candidates",
-            **adapter_kwargs("arxiv_title", []),
+            sources, "search_semantic_scholar", **adapter_kwargs("semantic_scholar_title", [])
         ),
+        patch.object(sources, "repository_records", **adapter_kwargs("github", [])),
+        patch.object(sources, "webpage_metadata", **adapter_kwargs("webpage", None)),
         patch.object(
-            sources,
-            "search_openreview",
-            **adapter_kwargs("openreview_title", []),
-        ),
-        patch.object(
-            sources,
-            "search_datacite_title",
-            **adapter_kwargs("datacite_title", []),
-        ),
-        patch.object(
-            sources,
-            "search_acl_anthology",
-            **adapter_kwargs("acl_title", []),
-        ),
-        patch.object(
-            sources, "search_dblp", **adapter_kwargs("dblp_title", [])
-        ),
-        patch.object(
-            sources,
-            "search_semantic_scholar",
-            **adapter_kwargs("semantic_scholar_title", []),
-        ),
-        patch.object(
-            sources, "repository_records", **adapter_kwargs("github", [])
-        ),
-        patch.object(
-            sources, "webpage_metadata", **adapter_kwargs("webpage", None)
-        ),
-        patch.object(
-            sources,
-            "search_europe_pmc",
-            create=True,
-            **adapter_kwargs("europe_pmc_title", []),
+            sources, "search_europe_pmc", create=True, **adapter_kwargs("europe_pmc_title", [])
         ),
         patch.object(
             sources,
@@ -356,7 +325,28 @@ def _run_offline_single(case: dict[str, Any]) -> dict[str, Any]:
             create=True,
             **adapter_kwargs("openlibrary_title", []),
         ),
-    ):
+        patch.object(
+            sources,
+            "search_inspire_hep",
+            create=True,
+            **optional_adapter_kwargs("inspire_hep_title", []),
+        ),
+        patch.object(
+            sources,
+            "fetch_inspire_hep_doi",
+            create=True,
+            **optional_adapter_kwargs("inspire_hep_doi", None),
+        ),
+        patch.object(
+            sources,
+            "search_zbmath",
+            create=True,
+            **optional_adapter_kwargs("zbmath_title", []),
+        ),
+    ]
+    with ExitStack() as stack:
+        for ctx_mgr in patches:
+            stack.enter_context(ctx_mgr)
         runtime = sources.Runtime(cache_dir=None)
         if openalex_paused:
             runtime.pause_source("api.openalex.org", 3600, "source_paused")

@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ from citesieve.workflow.followup import (
 from citesieve.workflow.pipeline import unverified_reference, verify_entries
 from citesieve.workflow.report import report_html, report_json, report_markdown
 from citesieve.workflow.revisions import build_revision_changes, fingerprint, revision_draft
+from citesieve.workflow.runner import followup_target_indices, run_parallel_followup
 
 
 def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
@@ -829,9 +830,10 @@ class AuditJobs:
                     attach_source(res)
 
                 if follow_up_enabled and not cancel_event.is_set() and len(results) == len(entries):
-                    fu_targets = [i for i, r in enumerate(results) if needs_follow_up(r)]
+                    fu_targets = followup_target_indices(
+                        results, needs_followup_fn=needs_follow_up
+                    )
                     fu_total = len(fu_targets)
-                    fu_done = 0
                     self._publish(
                         job,
                         results,
@@ -844,60 +846,27 @@ class AuditJobs:
                         follow_up_total=fu_total,
                     )
                     if fu_targets:
-                        fu_workers = max(1, min(self.max_workers, len(fu_targets)))
-
-                        def _run_fu_slot(slot: int, res_snap: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-                            if cancel_event.is_set():
-                                return slot, res_snap
-                            try:
-                                updated = review_reference(
-                                    by_entry[res_snap["key"]],
-                                    res_snap,
-                                    cancelled=cancel_event.is_set,
-                                    evidence_prefix=job_id,
-                                    lang=lang,
-                                )
-                            except Exception as exc:
-                                updated = unverified_follow_up(res_snap, exc, lang=lang)
-                            return slot, updated
-
-                        if fu_workers == 1:
-                            for idx in fu_targets:
-                                if cancel_event.is_set():
-                                    break
-                                slot, updated = _run_fu_slot(idx, results[idx])
-                                results[slot] = updated
-                                fu_done += 1
-                                self._publish(
-                                    job,
-                                    results,
-                                    diagnostics,
-                                    complete=False,
-                                    cache_hits=rt.cache_hits,
-                                    phase="follow_up",
-                                    follow_up_done=fu_done,
-                                    follow_up_total=fu_total,
-                                )
-                        else:
-                            with ThreadPoolExecutor(max_workers=fu_workers) as fu_pool:
-                                futs = [
-                                    sources.submit_in_context(fu_pool, _run_fu_slot, idx, results[idx])
-                                    for idx in fu_targets
-                                ]
-                                for fut in as_completed(futs):
-                                    slot, updated = fut.result()
-                                    results[slot] = updated
-                                    fu_done += 1
-                                    self._publish(
-                                        job,
-                                        results,
-                                        diagnostics,
-                                        complete=False,
-                                        cache_hits=rt.cache_hits,
-                                        phase="follow_up",
-                                        follow_up_done=fu_done,
-                                        follow_up_total=fu_total,
-                                    )
+                        run_parallel_followup(
+                            entries,
+                            results,
+                            max_workers=self.max_workers,
+                            should_cancel=cancel_event.is_set,
+                            on_progress=lambda done, total: self._publish(
+                                job,
+                                results,
+                                diagnostics,
+                                complete=False,
+                                cache_hits=rt.cache_hits,
+                                phase="follow_up",
+                                follow_up_done=done,
+                                follow_up_total=total,
+                            ),
+                            lang=lang,
+                            evidence_prefix=job_id,
+                            review_fn=review_reference,
+                            needs_followup_fn=needs_follow_up,
+                            unverified_fn=unverified_follow_up,
+                        )
 
                 complete = _covers_all_entries(entries, results) and not cancel_event.is_set()
                 final_status = "completed" if complete else "cancelled"
@@ -956,7 +925,6 @@ class AuditJobs:
             cancel_event = job["cancel"]
             initial_audit_completed = job["initial_audit_completed"]
 
-        by_entry = {e["ID"]: e for e in entries}
         target_set = set(target_keys)
         final_status = "completed"
         try:
@@ -976,8 +944,6 @@ class AuditJobs:
                     fu_slots.append(idx)
 
                 fu_total = len(fu_slots)
-                fu_done = 0
-                fu_workers = max(1, min(self.max_workers, len(fu_slots))) if fu_slots else 1
                 self._publish(
                     job,
                     results,
@@ -989,60 +955,29 @@ class AuditJobs:
                     follow_up_done=0,
                     follow_up_total=fu_total,
                 )
-
-                def _run_continue_slot(slot: int, res_snap: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-                    if cancel_event.is_set():
-                        return slot, res_snap
-                    try:
-                        updated = review_reference(
-                            by_entry[res_snap["key"]],
-                            res_snap,
-                            cancelled=cancel_event.is_set,
-                            evidence_prefix=job_id,
-                            lang=lang,
-                        )
-                    except Exception as exc:
-                        updated = unverified_follow_up(res_snap, exc, lang=lang)
-                    return slot, updated
-
-                if fu_workers == 1:
-                    for idx in fu_slots:
-                        if cancel_event.is_set():
-                            final_status = "cancelled"
-                            break
-                        slot, updated = _run_continue_slot(idx, results[idx])
-                        results[slot] = updated
-                        fu_done += 1
-                        self._publish(
+                if fu_slots:
+                    run_parallel_followup(
+                        entries,
+                        results,
+                        max_workers=self.max_workers,
+                        should_cancel=cancel_event.is_set,
+                        on_progress=lambda done, total: self._publish(
                             job,
                             results,
                             diagnostics,
                             complete=False,
                             cache_hits=rt.cache_hits,
                             phase="follow_up",
-                            follow_up_done=fu_done,
-                            follow_up_total=fu_total,
-                        )
-                else:
-                    with ThreadPoolExecutor(max_workers=fu_workers) as fu_pool:
-                        futs = [
-                            sources.submit_in_context(fu_pool, _run_continue_slot, idx, results[idx])
-                            for idx in fu_slots
-                        ]
-                        for fut in as_completed(futs):
-                            slot, updated = fut.result()
-                            results[slot] = updated
-                            fu_done += 1
-                            self._publish(
-                                job,
-                                results,
-                                diagnostics,
-                                complete=False,
-                                cache_hits=rt.cache_hits,
-                                phase="follow_up",
-                                follow_up_done=fu_done,
-                                follow_up_total=fu_total,
-                            )
+                            follow_up_done=done,
+                            follow_up_total=total,
+                        ),
+                        force_keys=target_set,
+                        lang=lang,
+                        evidence_prefix=job_id,
+                        review_fn=review_reference,
+                        needs_followup_fn=needs_follow_up,
+                        unverified_fn=unverified_follow_up,
+                    )
                 if cancel_event.is_set():
                     final_status = "cancelled"
                 elif not initial_audit_completed or not _covers_all_entries(entries, results):
@@ -1147,13 +1082,10 @@ class AuditJobs:
                     and not cancel_event.is_set()
                     and _covers_all_entries(entries, results)
                 ):
-                    fu_targets = [
-                        i
-                        for i, r in enumerate(results)
-                        if not r.get("manual_only") and needs_follow_up(r)
-                    ]
+                    fu_targets = followup_target_indices(
+                        results, needs_followup_fn=needs_follow_up
+                    )
                     fu_total = len(fu_targets)
-                    fu_done = 0
                     self._publish(
                         job,
                         results,
@@ -1166,60 +1098,27 @@ class AuditJobs:
                         follow_up_total=fu_total,
                     )
                     if fu_targets:
-                        fu_workers = max(1, min(self.max_workers, len(fu_targets)))
-
-                        def _run_fu_slot(slot: int, res_snap: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-                            if cancel_event.is_set():
-                                return slot, res_snap
-                            try:
-                                updated = review_reference(
-                                    by_entry[res_snap["key"]],
-                                    res_snap,
-                                    cancelled=cancel_event.is_set,
-                                    evidence_prefix=job_id,
-                                    lang=lang,
-                                )
-                            except Exception as exc:
-                                updated = unverified_follow_up(res_snap, exc, lang=lang)
-                            return slot, updated
-
-                        if fu_workers == 1:
-                            for idx in fu_targets:
-                                if cancel_event.is_set():
-                                    break
-                                slot, updated = _run_fu_slot(idx, results[idx])
-                                results[slot] = updated
-                                fu_done += 1
-                                self._publish(
-                                    job,
-                                    results,
-                                    diagnostics,
-                                    complete=False,
-                                    cache_hits=rt.cache_hits,
-                                    phase="follow_up",
-                                    follow_up_done=fu_done,
-                                    follow_up_total=fu_total,
-                                )
-                        else:
-                            with ThreadPoolExecutor(max_workers=fu_workers) as fu_pool:
-                                futs = [
-                                    sources.submit_in_context(fu_pool, _run_fu_slot, idx, results[idx])
-                                    for idx in fu_targets
-                                ]
-                                for fut in as_completed(futs):
-                                    slot, updated = fut.result()
-                                    results[slot] = updated
-                                    fu_done += 1
-                                    self._publish(
-                                        job,
-                                        results,
-                                        diagnostics,
-                                        complete=False,
-                                        cache_hits=rt.cache_hits,
-                                        phase="follow_up",
-                                        follow_up_done=fu_done,
-                                        follow_up_total=fu_total,
-                                    )
+                        run_parallel_followup(
+                            entries,
+                            results,
+                            max_workers=self.max_workers,
+                            should_cancel=cancel_event.is_set,
+                            on_progress=lambda done, total: self._publish(
+                                job,
+                                results,
+                                diagnostics,
+                                complete=False,
+                                cache_hits=rt.cache_hits,
+                                phase="follow_up",
+                                follow_up_done=done,
+                                follow_up_total=total,
+                            ),
+                            lang=lang,
+                            evidence_prefix=job_id,
+                            review_fn=review_reference,
+                            needs_followup_fn=needs_follow_up,
+                            unverified_fn=unverified_follow_up,
+                        )
 
                 complete = _covers_all_entries(entries, results) and not cancel_event.is_set()
                 final_status = "completed" if complete else "cancelled"

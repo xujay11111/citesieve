@@ -219,54 +219,52 @@ def unverified_follow_up(
     return result
 
 
-def _collect_followup_sources(
-    entry: dict[str, Any],
-    initial: dict[str, Any],
+def _append_followup_records(
+    records: list[dict[str, Any]],
+    items: list[dict[str, Any]] | None,
+    *,
+    default_source: str = "",
+) -> None:
+    if not items:
+        return
+    for item in items[:15]:
+        if not isinstance(item, dict):
+            continue
+        rec = copy.deepcopy(item)
+        if default_source and not rec.get("source"):
+            rec["source"] = default_source
+        records.append(rec)
+
+
+def _run_followup_lookup(
+    name: str,
+    operation: Callable[[], Any],
     *,
     cancelled: Callable[[], bool],
-    lang: str = "zh",
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    records: list[dict[str, Any]] = []
-    trace: list[dict[str, Any]] = []
-    rt = sources.current_runtime()
+    rt: sources.Runtime | None,
+) -> tuple[Any, dict[str, Any] | None]:
+    if cancelled():
+        return None, None
+    active_rt = sources.current_runtime() or rt
+    hits_before = active_rt.cache_hits if active_rt else 0
+    try:
+        res = operation()
+        return res, {
+            "source": name,
+            "outcome": "found" if res else "no_match",
+            "cached": bool(active_rt and active_rt.cache_hits > hits_before),
+        }
+    except sources.SourceNotFound as exc:
+        return None, {"source": name, "outcome": "no_match", "reason": str(exc)[:200]}
+    except (sources.ApiRequestError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        return None, {"source": name, "outcome": "failed", "reason": str(exc)[:250]}
 
-    def _run_lookup(
-        name: str, operation: Callable[[], Any]
-    ) -> tuple[Any, dict[str, Any] | None]:
-        if cancelled():
-            return None, None
-        active_rt = sources.current_runtime() or rt
-        hits_before = active_rt.cache_hits if active_rt else 0
-        try:
-            res = operation()
-            return res, {
-                "source": name,
-                "outcome": "found" if res else "no_match",
-                "cached": bool(active_rt and active_rt.cache_hits > hits_before),
-            }
-        except sources.SourceNotFound as exc:
-            return None, {"source": name, "outcome": "no_match", "reason": str(exc)[:200]}
-        except (sources.ApiRequestError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            return None, {"source": name, "outcome": "failed", "reason": str(exc)[:250]}
 
-    def lookup(name: str, operation: Callable[[], Any]) -> Any:
-        res, trace_entry = _run_lookup(name, operation)
-        if trace_entry is not None:
-            trace.append(trace_entry)
-        return res
-
-    def add_records(items: list[dict[str, Any]] | None, *, default_source: str = "") -> None:
-        if not items:
-            return
-        for item in items[:15]:
-            if not isinstance(item, dict):
-                continue
-            rec = copy.deepcopy(item)
-            if default_source and not rec.get("source"):
-                rec["source"] = default_source
-            records.append(rec)
-
-    # 1. Retain initial evidence & any arXiv version evidence
+def _collect_retained_evidence(
+    initial: dict[str, Any],
+    records: list[dict[str, Any]],
+    trace: list[dict[str, Any]],
+) -> None:
     retained = initial.get("api_data")
     if isinstance(retained, dict) and retained.get("title"):
         records.append(
@@ -290,9 +288,22 @@ def _collect_followup_sources(
                 }
             )
 
-    # 2. Inspect submitted URL directly (GitHub / PDF / Webpage)
+
+def _collect_submitted_url_evidence(
+    entry: dict[str, Any],
+    initial: dict[str, Any],
+    *,
+    identifier: str,
+    lookup: Callable[[str, Callable[[], Any]], Any],
+    records: list[dict[str, Any]],
+    trace: list[dict[str, Any]],
+    cancelled: Callable[[], bool],
+) -> bool:
+    """Inspect submitted URL directly; return True if expanded scholarly search should be skipped."""
     submitted_url = str(entry.get("url") or "").strip()
-    identifier = entry_arxiv_id(entry)
+    if not submitted_url or cancelled():
+        return False
+
     non_paper_url = is_non_paper_url_entry(entry)
     already_inspected_url = any(
         isinstance(tr, dict)
@@ -301,69 +312,80 @@ def _collect_followup_sources(
         for tr in (initial.get("source_trace") or [])
     )
 
-    if submitted_url and not cancelled():
-        if core.github_repository(submitted_url):
-            if not (non_paper_url and already_inspected_url):
-                repo_recs = lookup(
-                    "github_follow_up",
-                    lambda: sources.repository_records(
-                        submitted_url,
-                        cancelled=cancelled,
-                        version=str(entry.get("version") or ""),
-                    ),
-                )
-                if repo_recs:
-                    for rec in repo_recs:
-                        records.append({**copy.deepcopy(rec), "submitted_url": submitted_url})
-                elif not cancelled():
-                    web_rec = lookup(
-                        "webpage_follow_up",
-                        lambda: sources.webpage_metadata(submitted_url),
-                    )
-                    if web_rec:
-                        records.append({**copy.deepcopy(web_rec), "submitted_url": submitted_url})
-            # Explicit GitHub repo citation without journal/booktitle/doi/arxiv shouldn't search scholarly registries
-            if (
-                not (entry.get("journal") or entry.get("booktitle"))
-                and not entry.get("doi")
-                and not identifier
-            ):
-                trace.append(
-                    {
-                        "source": "expanded_title_search",
-                        "outcome": "skipped",
-                        "reason": "explicit_github_repository",
-                    }
-                )
-                return records, trace
-        elif _is_pdf_url(submitted_url):
-            pdf_rec = lookup(
-                "pdf_front_matter_follow_up",
-                lambda: sources.fetch_pdf_front_matter(submitted_url),
+    if core.github_repository(submitted_url):
+        if not (non_paper_url and already_inspected_url):
+            repo_recs = lookup(
+                "github_follow_up",
+                lambda: sources.repository_records(
+                    submitted_url,
+                    cancelled=cancelled,
+                    version=str(entry.get("version") or ""),
+                ),
             )
-            if pdf_rec:
-                records.append({**copy.deepcopy(pdf_rec), "submitted_url": submitted_url})
-                if not entry.get("doi") and not identifier:
-                    return records, trace
-        else:
-            if not (non_paper_url and already_inspected_url):
+            if repo_recs:
+                for rec in repo_recs:
+                    records.append({**copy.deepcopy(rec), "submitted_url": submitted_url})
+            elif not cancelled():
                 web_rec = lookup(
                     "webpage_follow_up",
                     lambda: sources.webpage_metadata(submitted_url),
                 )
                 if web_rec:
                     records.append({**copy.deepcopy(web_rec), "submitted_url": submitted_url})
-            if non_paper_url:
-                trace.append(
-                    {
-                        "source": "expanded_title_search",
-                        "outcome": "skipped",
-                        "reason": "non_paper_url_resource",
-                    }
-                )
-                return records, trace
+        if (
+            not (entry.get("journal") or entry.get("booktitle"))
+            and not entry.get("doi")
+            and not identifier
+        ):
+            trace.append(
+                {
+                    "source": "expanded_title_search",
+                    "outcome": "skipped",
+                    "reason": "explicit_github_repository",
+                }
+            )
+            return True
+        return False
 
-    # 3. Direct arXiv and DOI re-checks
+    if _is_pdf_url(submitted_url):
+        pdf_rec = lookup(
+            "pdf_front_matter_follow_up",
+            lambda: sources.fetch_pdf_front_matter(submitted_url),
+        )
+        if pdf_rec:
+            records.append({**copy.deepcopy(pdf_rec), "submitted_url": submitted_url})
+            if not entry.get("doi") and not identifier:
+                return True
+        return False
+
+    if not (non_paper_url and already_inspected_url):
+        web_rec = lookup(
+            "webpage_follow_up",
+            lambda: sources.webpage_metadata(submitted_url),
+        )
+        if web_rec:
+            records.append({**copy.deepcopy(web_rec), "submitted_url": submitted_url})
+    if non_paper_url:
+        trace.append(
+            {
+                "source": "expanded_title_search",
+                "outcome": "skipped",
+                "reason": "non_paper_url_resource",
+            }
+        )
+        return True
+    return False
+
+
+def _collect_direct_identifier_evidence(
+    entry: dict[str, Any],
+    initial: dict[str, Any],
+    *,
+    identifier: str,
+    lookup: Callable[[str, Callable[[], Any]], Any],
+    records: list[dict[str, Any]],
+    cancelled: Callable[[], bool],
+) -> None:
     if identifier and not cancelled():
         arxiv_rec = lookup(
             "arxiv_follow_up",
@@ -390,331 +412,433 @@ def _collect_followup_sources(
             if dc_rec:
                 records.append(copy.deepcopy(dc_rec))
 
-    # 4. Expanded scholarly search — MUST NOT skip @misc (arXiv exports use @misc!)
-    # Run expanded queries concurrently while collecting records & traces in deterministic order.
-    title = str(entry.get("title") or "").strip()
-    entry_type = str(entry.get("ENTRYTYPE") or "article").lower()
-    if title and entry_type not in _NON_SCHOLARLY_TYPES and not cancelled():
-        authors = core.split_authors(str(entry.get("author") or ""))
-        first_author = authors[0] if authors and authors[0].lower() not in {"others", "et al"} else ""
 
-        expanded_tasks: list[tuple[str, str, Callable[[], Any]]] = [
+def _build_expanded_title_tasks(
+    entry: dict[str, Any],
+    rt: sources.Runtime | None,
+    title: str,
+) -> list[tuple[str, str, Callable[[], Any]]]:
+    authors = core.split_authors(str(entry.get("author") or ""))
+    first_author = authors[0] if authors and authors[0].lower() not in {"others", "et al"} else ""
+
+    tasks: list[tuple[str, str, Callable[[], Any]]] = [
+        (
+            "crossref_expanded_title",
+            "crossref",
+            lambda: sources.search_crossref_title(title, rows=10),
+        ),
+    ]
+    active_rt = sources.current_runtime() or rt
+    if not (active_rt and active_rt.paused_source("api.openalex.org")):
+        tasks.append(
             (
-                "crossref_expanded_title",
-                "crossref",
-                lambda: sources.search_crossref_title(title, rows=10),
+                "openalex_expanded_title",
+                "openalex",
+                lambda: sources.search_openalex_title(title, rows=10),
+            )
+        )
+    tasks.extend(
+        [
+            (
+                "datacite_expanded_title",
+                "datacite",
+                lambda: sources.search_datacite_title(title, rows=10),
+            ),
+            (
+                "arxiv_expanded_title",
+                "arxiv",
+                lambda: sources.search_arxiv_candidates(title, author=first_author, max_results=5),
+            ),
+            (
+                "openreview_expanded_title",
+                "openreview",
+                lambda: sources.search_openreview(title, limit=5),
+            ),
+            (
+                "dblp_expanded_title",
+                "dblp",
+                lambda: sources.search_dblp(title, limit=5),
+            ),
+            (
+                "acl_expanded_title",
+                "acl_anthology",
+                lambda: sources.search_acl_anthology(title, limit=5),
+            ),
+            (
+                "semantic_scholar_expanded_title",
+                "semantic_scholar",
+                lambda: sources.search_semantic_scholar(title, limit=5),
             ),
         ]
-        active_rt = sources.current_runtime() or rt
-        if not (active_rt and active_rt.paused_source("api.openalex.org")):
-            expanded_tasks.append(
-                (
-                    "openalex_expanded_title",
-                    "openalex",
-                    lambda: sources.search_openalex_title(title, rows=10),
-                )
+    )
+    return tasks
+
+
+def _collect_expanded_title_evidence(
+    entry: dict[str, Any],
+    *,
+    title: str,
+    rt: sources.Runtime | None,
+    records: list[dict[str, Any]],
+    trace: list[dict[str, Any]],
+    cancelled: Callable[[], bool],
+) -> None:
+    entry_type = str(entry.get("ENTRYTYPE") or "article").lower()
+    if not title or entry_type in _NON_SCHOLARLY_TYPES or cancelled():
+        return
+
+    expanded_tasks = _build_expanded_title_tasks(entry, rt, title)
+    with ThreadPoolExecutor(max_workers=max(1, min(6, len(expanded_tasks)))) as pool:
+        futures = [
+            sources.submit_in_context(
+                pool, _run_followup_lookup, name, op, cancelled=cancelled, rt=rt
             )
-        expanded_tasks.extend(
-            [
-                (
-                    "datacite_expanded_title",
-                    "datacite",
-                    lambda: sources.search_datacite_title(title, rows=10),
-                ),
-                (
-                    "arxiv_expanded_title",
-                    "arxiv",
-                    lambda: sources.search_arxiv_candidates(
-                        title, author=first_author, max_results=5
-                    ),
-                ),
-                (
-                    "openreview_expanded_title",
-                    "openreview",
-                    lambda: sources.search_openreview(title, limit=5),
-                ),
-                (
-                    "dblp_expanded_title",
-                    "dblp",
-                    lambda: sources.search_dblp(title, limit=5),
-                ),
-                (
-                    "acl_expanded_title",
-                    "acl_anthology",
-                    lambda: sources.search_acl_anthology(title, limit=5),
-                ),
-                (
-                    "semantic_scholar_expanded_title",
-                    "semantic_scholar",
-                    lambda: sources.search_semantic_scholar(title, limit=5),
-                ),
-            ]
-        )
+            for name, _default_source, op in expanded_tasks
+        ]
+        for (_name, default_source, _op), fut in zip(expanded_tasks, futures, strict=True):
+            if cancelled():
+                for pending in futures:
+                    pending.cancel()
+                break
+            res, trace_entry = fut.result()
+            if trace_entry is not None:
+                trace.append(trace_entry)
+            _append_followup_records(records, res, default_source=default_source)
 
-        with ThreadPoolExecutor(max_workers=max(1, min(6, len(expanded_tasks)))) as pool:
-            futures = [
-                sources.submit_in_context(pool, _run_lookup, name, op)
-                for name, _default_source, op in expanded_tasks
-            ]
-            for (_name, default_source, _op), fut in zip(expanded_tasks, futures, strict=True):
-                if cancelled():
-                    for pending in futures:
-                        pending.cancel()
-                    break
-                res, trace_entry = fut.result()
-                if trace_entry is not None:
-                    trace.append(trace_entry)
-                add_records(res, default_source=default_source)
 
-    # 5. arXiv version history inspection for unversioned arXiv entries with discrepancies
+def _collect_arxiv_history_evidence(
+    entry: dict[str, Any],
+    *,
+    identifier: str,
+    title: str,
+    lookup: Callable[[str, Callable[[], Any]], Any],
+    records: list[dict[str, Any]],
+    cancelled: Callable[[], bool],
+    lang: str,
+) -> None:
     arxiv_recs = [r for r in records if record_arxiv_id(r)]
-    if arxiv_recs and not re.search(r"v\d+$", identifier) and not cancelled():
-        best_arxiv = max(
-            arxiv_recs,
-            key=lambda r: fuzz.token_sort_ratio(
-                core.normalize_title(title),
-                core.normalize_title(str(r.get("title") or "")),
-            ),
-        )
-        base = _strip_version(record_arxiv_id(best_arxiv))
-        if not identifier or base == identifier:
-            compared = core.compare_entry(
-                entry,
-                api_data=best_arxiv,
-                source=best_arxiv.get("source"),
-                match_score=100,
-                lang=lang,
-            )
-            codes = {i["code"] for i in compared.get("issue_details", [])}
-            if codes & {
-                "TITLE_MISMATCH",
-                "AUTHOR_MISMATCH",
-                "AUTHOR_ORDER",
-                "AUTHOR_ORDER_VARIANT",
-                "AUTHORS_INCOMPLETE",
-                "YEAR_DIFFERENCE",
-            }:
-                hist = lookup(
-                    "arxiv_history_follow_up",
-                    lambda: sources.arxiv_history_metadata(base, initial=best_arxiv),
-                )
-                if hist:
-                    hist_list = hist.get("records", []) if isinstance(hist, dict) else list(hist)
-                    add_records(hist_list, default_source="arxiv")
+    if not arxiv_recs or re.search(r"v\d+$", identifier) or cancelled():
+        return
+    best_arxiv = max(
+        arxiv_recs,
+        key=lambda r: fuzz.token_sort_ratio(
+            core.normalize_title(title),
+            core.normalize_title(str(r.get("title") or "")),
+        ),
+    )
+    base = _strip_version(record_arxiv_id(best_arxiv))
+    if identifier and base != identifier:
+        return
+    compared = core.compare_entry(
+        entry,
+        api_data=best_arxiv,
+        source=best_arxiv.get("source"),
+        match_score=100,
+        lang=lang,
+    )
+    codes = {i["code"] for i in compared.get("issue_details", [])}
+    if not codes & {
+        "TITLE_MISMATCH",
+        "AUTHOR_MISMATCH",
+        "AUTHOR_ORDER",
+        "AUTHOR_ORDER_VARIANT",
+        "AUTHORS_INCOMPLETE",
+        "YEAR_DIFFERENCE",
+    }:
+        return
+    hist = lookup(
+        "arxiv_history_follow_up",
+        lambda: sources.arxiv_history_metadata(base, initial=best_arxiv),
+    )
+    if hist:
+        hist_list = hist.get("records", []) if isinstance(hist, dict) else list(hist)
+        _append_followup_records(records, hist_list, default_source="arxiv")
 
-    return records, trace
 
-
-def _review_reference_impl(
+def _collect_followup_sources(
     entry: dict[str, Any],
     initial: dict[str, Any],
     *,
-    cancelled: Callable[[], bool] | None = None,
-    evidence_prefix: str | None = None,
+    cancelled: Callable[[], bool],
     lang: str = "zh",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    records: list[dict[str, Any]] = []
+    trace: list[dict[str, Any]] = []
+    rt = sources.current_runtime()
+
+    def lookup(name: str, operation: Callable[[], Any]) -> Any:
+        res, trace_entry = _run_followup_lookup(name, operation, cancelled=cancelled, rt=rt)
+        if trace_entry is not None:
+            trace.append(trace_entry)
+        return res
+
+    identifier = entry_arxiv_id(entry)
+    title = str(entry.get("title") or "").strip()
+
+    _collect_retained_evidence(initial, records, trace)
+    if _collect_submitted_url_evidence(
+        entry,
+        initial,
+        identifier=identifier,
+        lookup=lookup,
+        records=records,
+        trace=trace,
+        cancelled=cancelled,
+    ):
+        return records, trace
+
+    _collect_direct_identifier_evidence(
+        entry,
+        initial,
+        identifier=identifier,
+        lookup=lookup,
+        records=records,
+        cancelled=cancelled,
+    )
+    _collect_expanded_title_evidence(
+        entry,
+        title=title,
+        rt=rt,
+        records=records,
+        trace=trace,
+        cancelled=cancelled,
+    )
+    _collect_arxiv_history_evidence(
+        entry,
+        identifier=identifier,
+        title=title,
+        lookup=lookup,
+        records=records,
+        cancelled=cancelled,
+        lang=lang,
+    )
+    return records, trace
+
+
+def _review_locator_retry(
+    entry: dict[str, Any],
+    initial: dict[str, Any],
+    *,
+    cancelled: Callable[[], bool] | None,
+    is_cancelled: Callable[[], bool],
+    lang: str,
 ) -> dict[str, Any]:
-    is_cancelled = cancelled or (lambda: False)
-    if initial.get("manual_only"):
+    updated = verify_reference(entry, cancelled=cancelled, lang=lang)
+    if is_cancelled():
         return initial
-    if initial.get("locator_lookup"):
-        updated = verify_reference(entry, cancelled=cancelled, lang=lang)
-        if is_cancelled():
-            return initial
-        for field in ("source_page", "raw_reference", "extraction_review_required", "evidence_id"):
-            if field in initial:
-                updated[field] = initial[field]
-        lookup = updated.get("locator_lookup") or {}
-        if lookup.get("state") == "failed":
-            lookup["records"] = copy.deepcopy(initial["locator_lookup"]["records"])
-        return updated
-    records, trace = _collect_followup_sources(
-        entry, initial, cancelled=is_cancelled, lang=lang
+    for field in ("source_page", "raw_reference", "extraction_review_required", "evidence_id"):
+        if field in initial:
+            updated[field] = initial[field]
+    lookup = updated.get("locator_lookup") or {}
+    if lookup.get("state") == "failed":
+        lookup["records"] = copy.deepcopy(initial["locator_lookup"]["records"])
+    return updated
+
+
+def _check_full_names_supported(
+    entry: dict[str, Any],
+    record: dict[str, Any],
+    original_codes: set[str],
+) -> bool:
+    if not (original_codes & {"AUTHOR_MISMATCH", "AUTHOR_GIVEN_NAME_VARIANT"}):
+        return True
+    src_authors = record.get("authors") or []
+    for name in core.split_authors(str(entry.get("author") or "")):
+        if name.lower() in {"others", "et al"}:
+            continue
+        parsed_in = core.parse_author(name)
+        if parsed_in.given and len(parsed_in.given[0]) > 1:
+            if not any(
+                core.same_person(name, act)
+                and core.parse_author(act).given
+                and len(core.parse_author(act).given[0]) > 1
+                for act in src_authors
+            ):
+                return False
+    return True
+
+
+def _apply_record_conflict_issues(
+    assessed: dict[str, Any],
+    record: dict[str, Any],
+    *,
+    identifier: str,
+    lang: str,
+) -> None:
+    if record.get("metadata_conflicts"):
+        msg = (
+            "Page contains conflicting structured metadata; cannot confirm entry automatically."
+            if lang == "en"
+            else "同一页面存在冲突的结构化元数据，不能自动确认引用。"
+        )
+        assessed["issue_details"].append(
+            {
+                "code": "SOURCE_METADATA_CONFLICT",
+                "field": "existence",
+                "severity": "warning",
+                "input_value": None,
+                "source_value": record["metadata_conflicts"],
+                "message": msg,
+            }
+        )
+        assessed["issues"].append(msg)
+        if assessed["status"] == "OK":
+            assessed["status"] = "WARNING"
+
+    if _document_version_conflict(record, identifier):
+        msg = (
+            "PDF URL, document header version, and cited arXiv version disagree."
+            if lang == "en"
+            else "官方 PDF 的地址、文档版本头或指定版本不一致，不能据此确认引用版本。"
+        )
+        assessed["issue_details"].append(
+            {
+                "code": "SOURCE_VERSION_CONFLICT",
+                "field": "arxiv",
+                "severity": "warning",
+                "input_value": identifier,
+                "source_value": record_arxiv_id(record),
+                "message": msg,
+            }
+        )
+        assessed["issues"].append(msg)
+        if assessed["status"] == "OK":
+            assessed["status"] = "WARNING"
+
+
+def _evaluate_followup_record(
+    entry: dict[str, Any],
+    record: dict[str, Any],
+    position: int,
+    *,
+    initial: dict[str, Any],
+    original_codes: set[str],
+    identifier: str,
+    title: str,
+    entry_doi: str,
+    evidence_prefix: str | None,
+    lang: str,
+) -> dict[str, Any] | None:
+    rec_title = str(record.get("title") or "")
+    score = fuzz.token_sort_ratio(
+        core.normalize_title(title),
+        core.normalize_title(rec_title),
+    )
+    direct_source = bool(entry.get("url") and record.get("submitted_url") == entry.get("url"))
+    rec_doi = core.normalize_doi(str(record.get("doi") or "")).lower()
+    precise_source = (
+        direct_source
+        or bool(identifier and _record_matches_arxiv(record, identifier))
+        or bool(entry_doi and rec_doi == entry_doi)
+    )
+    compact_match = (
+        bool(core.normalize_title(title))
+        and core.normalize_title(title).replace(" ", "")
+        == core.normalize_title(rec_title).replace(" ", "")
+    )
+    if score < 88 and not precise_source and not compact_match:
+        return None
+
+    compared_rec = {
+        **record,
+        "doi": record.get("doi") or record.get("linked_registry_doi") or "",
+    }
+    comparison = core.compare_entry(
+        entry,
+        api_data=compared_rec,
+        source=str(record.get("source") or "follow_up"),
+        match_score=int(round(score)),
+        lang=lang,
     )
 
-    evidence: list[dict[str, Any]] = []
-    matched: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    assessments: list[tuple[dict[str, Any], str, dict[str, Any]]] = []
-    field_support: dict[str, list[dict[str, Any]]] = {}
-
-    original_codes = {i["code"] for i in initial.get("issue_details", [])}
-    resolved_codes: set[str] = set()
-    identifier = entry_arxiv_id(entry)
-    title = str(entry.get("title") or "")
-    entry_doi = core.normalize_doi(str(entry.get("doi") or "")).lower()
-
-    for position, record in enumerate(records):
-        rec_title = str(record.get("title") or "")
-        score = fuzz.token_sort_ratio(
-            core.normalize_title(title),
-            core.normalize_title(rec_title),
-        )
-        direct_source = bool(entry.get("url") and record.get("submitted_url") == entry.get("url"))
-        rec_doi = core.normalize_doi(str(record.get("doi") or "")).lower()
-        precise_source = (
-            direct_source
-            or bool(identifier and _record_matches_arxiv(record, identifier))
-            or bool(entry_doi and rec_doi == entry_doi)
-        )
-        compact_match = (
-            bool(core.normalize_title(title))
-            and core.normalize_title(title).replace(" ", "")
-            == core.normalize_title(rec_title).replace(" ", "")
-        )
-        if score < 88 and not precise_source and not compact_match:
-            continue
-
-        compared_rec = {
-            **record,
-            "doi": record.get("doi") or record.get("linked_registry_doi") or "",
-        }
-        comparison = core.compare_entry(
+    alternative = None
+    year_str = str(entry.get("year") or "").strip()
+    pub_dates = record.get("publication_dates") or {}
+    matching_dates = [
+        kind
+        for kind, val in pub_dates.items()
+        if kind in _PUBLICATION_DATE_KINDS
+        and re.fullmatch(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", str(val))
+        and str(val)[:4] == year_str
+    ]
+    if matching_dates and comparison["checks"].get("year", {}).get("state") == "needs_review":
+        alternative = core.compare_entry(
             entry,
-            api_data=compared_rec,
+            api_data={**compared_rec, "year": year_str},
             source=str(record.get("source") or "follow_up"),
             match_score=int(round(score)),
             lang=lang,
         )
 
-        # Check alternate legitimate publication dates (print/online/issued)
-        alternative = None
-        year_str = str(entry.get("year") or "").strip()
-        pub_dates = record.get("publication_dates") or {}
-        matching_dates = [
-            kind
-            for kind, val in pub_dates.items()
-            if kind in _PUBLICATION_DATE_KINDS
-            and re.fullmatch(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", str(val))
-            and str(val)[:4] == year_str
-        ]
-        if matching_dates and comparison["checks"].get("year", {}).get("state") == "needs_review":
-            alternative = core.compare_entry(
-                entry,
-                api_data={**compared_rec, "year": year_str},
-                source=str(record.get("source") or "follow_up"),
-                match_score=int(round(score)),
-                lang=lang,
-            )
+    assessed = alternative or comparison
+    _apply_record_conflict_issues(assessed, record, identifier=identifier, lang=lang)
 
-        assessed = alternative or comparison
+    component = not precise_source and unrelated_component(str(entry.get("title") or ""), record)
+    rejected_identity = not precise_source and distant_title_candidate(assessed, record)
+    codes = {i["code"] for i in assessed.get("issue_details", [])}
+    year_resolved = (
+        assessed["checks"].get("authors", {}).get("state") == "matched"
+        and assessed["checks"].get("title", {}).get("state") == "matched"
+        and assessed["checks"].get("year", {}).get("state") == "matched"
+    )
 
-        if record.get("metadata_conflicts"):
-            msg = (
-                "Page contains conflicting structured metadata; cannot confirm entry automatically."
-                if lang == "en"
-                else "同一页面存在冲突的结构化元数据，不能自动确认引用。"
-            )
-            assessed["issue_details"].append(
-                {
-                    "code": "SOURCE_METADATA_CONFLICT",
-                    "field": "existence",
-                    "severity": "warning",
-                    "input_value": None,
-                    "source_value": record["metadata_conflicts"],
-                    "message": msg,
-                }
-            )
-            assessed["issues"].append(msg)
-            if assessed["status"] == "OK":
-                assessed["status"] = "WARNING"
+    prefix = (
+        f"{evidence_prefix}:{entry['ID']}"
+        if evidence_prefix
+        else str(initial.get("evidence_id") or entry.get("ID", "ref"))
+    )
+    ev_id = f"{prefix}:follow-up-{position + 1}"
+    full_names_supported = _check_full_names_supported(entry, record, original_codes)
 
-        if _document_version_conflict(record, identifier):
-            msg = (
-                "PDF URL, document header version, and cited arXiv version disagree."
-                if lang == "en"
-                else "官方 PDF 的地址、文档版本头或指定版本不一致，不能据此确认引用版本。"
-            )
-            assessed["issue_details"].append(
-                {
-                    "code": "SOURCE_VERSION_CONFLICT",
-                    "field": "arxiv",
-                    "severity": "warning",
-                    "input_value": identifier,
-                    "source_value": record_arxiv_id(record),
-                    "message": msg,
-                }
-            )
-            assessed["issues"].append(msg)
-            if assessed["status"] == "OK":
-                assessed["status"] = "WARNING"
+    evidence_item = {
+        "evidence_id": ev_id,
+        "record": record,
+        "comparison_status": assessed["status"],
+        "issue_codes": sorted(codes),
+        "matching_publication_dates": matching_dates,
+        "checks": assessed["checks"],
+        "issue_details": assessed["issue_details"],
+        "submitted_source": direct_source,
+        "full_names_supported": full_names_supported,
+        "selection": (
+            "rejected_component"
+            if component
+            else "rejected_year_author_conflict"
+            if rejected_identity
+            else "eligible"
+        ),
+        "date_interpretation": (
+            "Alternate explicit publication date; original record year retained"
+            if alternative
+            else None
+        ),
+    }
 
-        component = not precise_source and unrelated_component(str(entry.get("title") or ""), record)
-        rejected_identity = not precise_source and distant_title_candidate(assessed, record)
-        codes = {i["code"] for i in assessed.get("issue_details", [])}
-        if (
-            assessed["checks"].get("authors", {}).get("state") == "matched"
-            and assessed["checks"].get("title", {}).get("state") == "matched"
-            and assessed["checks"].get("year", {}).get("state") == "matched"
-        ):
-            resolved_codes.add("YEAR_DIFFERENCE")
+    eligible = not (component or rejected_identity)
+    matched_entry = (
+        (candidate_identity(compared_rec, position), record)
+        if eligible and assessed["status"] == "OK" and full_names_supported
+        else None
+    )
+    return {
+        "evidence": evidence_item,
+        "eligible": eligible,
+        "assessment": (assessed, ev_id, record),
+        "full_names_supported": full_names_supported,
+        "matched": matched_entry,
+        "year_resolved": year_resolved,
+    }
 
-        prefix = (
-            f"{evidence_prefix}:{entry['ID']}"
-            if evidence_prefix
-            else str(initial.get("evidence_id") or entry.get("ID", "ref"))
-        )
-        ev_id = f"{prefix}:follow-up-{position + 1}"
 
-        # Verify full given names when original conflict was author mismatch / given name variant
-        full_name_conflict = bool(
-            original_codes & {"AUTHOR_MISMATCH", "AUTHOR_GIVEN_NAME_VARIANT"}
-        )
-        full_names_supported = True
-        if full_name_conflict:
-            src_authors = record.get("authors") or []
-            for name in core.split_authors(str(entry.get("author") or "")):
-                if name.lower() in {"others", "et al"}:
-                    continue
-                parsed_in = core.parse_author(name)
-                if parsed_in.given and len(parsed_in.given[0]) > 1:
-                    if not any(
-                        core.same_person(name, act)
-                        and core.parse_author(act).given
-                        and len(core.parse_author(act).given[0]) > 1
-                        for act in src_authors
-                    ):
-                        full_names_supported = False
-                        break
-
-        evidence.append(
-            {
-                "evidence_id": ev_id,
-                "record": record,
-                "comparison_status": assessed["status"],
-                "issue_codes": sorted(codes),
-                "matching_publication_dates": matching_dates,
-                "checks": assessed["checks"],
-                "issue_details": assessed["issue_details"],
-                "submitted_source": direct_source,
-                "full_names_supported": full_names_supported,
-                "selection": (
-                    "rejected_component" if component else
-                    "rejected_year_author_conflict" if rejected_identity else "eligible"
-                ),
-                "date_interpretation": (
-                    "Alternate explicit publication date; original record year retained"
-                    if alternative
-                    else None
-                ),
-            }
-        )
-        if component or rejected_identity:
-            continue
-        assessments.append((assessed, ev_id, record))
-
-        for field_name, chk in assessed.get("checks", {}).items():
-            if chk.get("state") == "matched" and (field_name != "authors" or full_names_supported):
-                field_support.setdefault(field_name, []).append(
-                    {
-                        "evidence_id": ev_id,
-                        "source_value": chk.get("source_value"),
-                        "retained_initial_evidence": bool(record.get("retained_initial_evidence")),
-                    }
-                )
-
-        if assessed["status"] == "OK" and full_names_supported:
-            matched.append((candidate_identity(compared_rec, position), record))
-
-    identities = {ident for ident, _ in matched}
+def _resolve_followup_constraints(
+    initial: dict[str, Any],
+    evidence: list[dict[str, Any]],
+    matched: list[tuple[tuple[Any, ...], dict[str, Any]]],
+    identities: set[tuple[Any, ...]],
+    original_codes: set[str],
+    resolved_codes: set[str],
+    identifier: str,
+) -> tuple[set[str], set[str], dict[str, Any]]:
     protected = {
         code
         for code in original_codes
@@ -754,24 +878,42 @@ def _review_reference_impl(
             )
     protected.update(extra_constraints)
     resolved_codes.difference_update(protected)
+    return protected, extra_constraints, inherited_constraints
 
-    best = (
-        max(
-            assessments,
-            key=lambda item: (
-                item[0]["status"] == "OK",
-                item[0]["status"] != "ERROR",
-                sum(
-                    item[0]["checks"].get(f, {}).get("state") == "matched"
-                    for f in ("title", "authors", "year")
-                ),
-                -len(item[0].get("issue_details", [])),
+
+def _select_best_followup_assessment(
+    assessments: list[tuple[dict[str, Any], str, dict[str, Any]]],
+) -> tuple[dict[str, Any], str, dict[str, Any]] | None:
+    if not assessments:
+        return None
+    return max(
+        assessments,
+        key=lambda item: (
+            item[0]["status"] == "OK",
+            item[0]["status"] != "ERROR",
+            sum(
+                item[0]["checks"].get(f, {}).get("state") == "matched"
+                for f in ("title", "authors", "year")
             ),
-        )
-        if assessments
-        else None
+            -len(item[0].get("issue_details", [])),
+        ),
     )
 
+
+def _compute_followup_outcome(
+    initial: dict[str, Any],
+    best: tuple[dict[str, Any], str, dict[str, Any]] | None,
+    evidence: list[dict[str, Any]],
+    trace: list[dict[str, Any]],
+    matched: list[tuple[tuple[Any, ...], dict[str, Any]]],
+    identities: set[tuple[Any, ...]],
+    original_codes: set[str],
+    resolved_codes: set[str],
+    protected: set[str],
+    identifier: str,
+    is_cancelled: Callable[[], bool],
+    lang: str,
+) -> tuple[str, str, set[str], set[str]]:
     new_codes: set[str] = set()
     field_improvement = False
     if best:
@@ -841,7 +983,26 @@ def _review_reference_impl(
             if lang == "en"
             else "补查尚未取得足以解释全部差异的证据，仍需人工复核。"
         )
+    return outcome, explanation, resolved_codes, new_codes
 
+
+def _build_followup_result(
+    initial: dict[str, Any],
+    *,
+    outcome: str,
+    explanation: str,
+    original_codes: set[str],
+    resolved_codes: set[str],
+    extra_constraints: set[str],
+    inherited_constraints: dict[str, Any],
+    identities: set[tuple[Any, ...]],
+    new_codes: set[str],
+    field_support: dict[str, list[dict[str, Any]]],
+    assessments: list[tuple[dict[str, Any], str, dict[str, Any]]],
+    evidence: list[dict[str, Any]],
+    trace: list[dict[str, Any]],
+    is_cancelled: Callable[[], bool],
+) -> dict[str, Any]:
     options = [
         {
             "evidence_id": ev_id,
@@ -876,7 +1037,9 @@ def _review_reference_impl(
         "explanation": explanation,
         "initial_status": initial.get("status", "UNVERIFIED"),
         "resolved_issue_codes": sorted(original_codes & resolved_codes),
-        "remaining_issue_codes": sorted((original_codes - resolved_codes) | extra_constraints | new_codes),
+        "remaining_issue_codes": sorted(
+            (original_codes - resolved_codes) | extra_constraints | new_codes
+        ),
         "new_issue_codes": sorted(new_codes),
         "field_support": field_support,
         "citation_options": options[:6],
@@ -889,6 +1052,109 @@ def _review_reference_impl(
         "claim_support_checked": False,
     }
     return result
+
+
+def _review_reference_impl(
+    entry: dict[str, Any],
+    initial: dict[str, Any],
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    evidence_prefix: str | None = None,
+    lang: str = "zh",
+) -> dict[str, Any]:
+    is_cancelled = cancelled or (lambda: False)
+    if initial.get("manual_only"):
+        return initial
+    if initial.get("locator_lookup"):
+        return _review_locator_retry(
+            entry, initial, cancelled=cancelled, is_cancelled=is_cancelled, lang=lang
+        )
+
+    records, trace = _collect_followup_sources(
+        entry, initial, cancelled=is_cancelled, lang=lang
+    )
+
+    evidence: list[dict[str, Any]] = []
+    matched: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    assessments: list[tuple[dict[str, Any], str, dict[str, Any]]] = []
+    field_support: dict[str, list[dict[str, Any]]] = {}
+
+    original_codes = {i["code"] for i in initial.get("issue_details", [])}
+    resolved_codes: set[str] = set()
+    identifier = entry_arxiv_id(entry)
+    title = str(entry.get("title") or "")
+    entry_doi = core.normalize_doi(str(entry.get("doi") or "")).lower()
+
+    for position, record in enumerate(records):
+        evaluated = _evaluate_followup_record(
+            entry,
+            record,
+            position,
+            initial=initial,
+            original_codes=original_codes,
+            identifier=identifier,
+            title=title,
+            entry_doi=entry_doi,
+            evidence_prefix=evidence_prefix,
+            lang=lang,
+        )
+        if evaluated is None:
+            continue
+        if evaluated["year_resolved"]:
+            resolved_codes.add("YEAR_DIFFERENCE")
+        evidence.append(evaluated["evidence"])
+        if not evaluated["eligible"]:
+            continue
+        assessed, ev_id, rec = evaluated["assessment"]
+        assessments.append((assessed, ev_id, rec))
+        full_ok = evaluated["full_names_supported"]
+        for field_name, chk in assessed.get("checks", {}).items():
+            if chk.get("state") == "matched" and (field_name != "authors" or full_ok):
+                field_support.setdefault(field_name, []).append(
+                    {
+                        "evidence_id": ev_id,
+                        "source_value": chk.get("source_value"),
+                        "retained_initial_evidence": bool(rec.get("retained_initial_evidence")),
+                    }
+                )
+        if evaluated["matched"] is not None:
+            matched.append(evaluated["matched"])
+
+    identities = {ident for ident, _ in matched}
+    protected, extra_constraints, inherited_constraints = _resolve_followup_constraints(
+        initial, evidence, matched, identities, original_codes, resolved_codes, identifier
+    )
+    best = _select_best_followup_assessment(assessments)
+    outcome, explanation, resolved_codes, new_codes = _compute_followup_outcome(
+        initial,
+        best,
+        evidence,
+        trace,
+        matched,
+        identities,
+        original_codes,
+        resolved_codes,
+        protected,
+        identifier,
+        is_cancelled,
+        lang,
+    )
+    return _build_followup_result(
+        initial,
+        outcome=outcome,
+        explanation=explanation,
+        original_codes=original_codes,
+        resolved_codes=resolved_codes,
+        extra_constraints=extra_constraints,
+        inherited_constraints=inherited_constraints,
+        identities=identities,
+        new_codes=new_codes,
+        field_support=field_support,
+        assessments=assessments,
+        evidence=evidence,
+        trace=trace,
+        is_cancelled=is_cancelled,
+    )
 
 
 def review_reference(
