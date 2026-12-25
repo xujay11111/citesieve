@@ -18,7 +18,31 @@ CiteSieve evaluates hallucination detection and false-positive control transpare
 | `fake_or_hijacked_identifier` | 16 | Nonexistent arXiv/DOI IDs + real DOIs/arXiv IDs hijacked onto different titles | `high` |
 | `retracted_paper` | 16 | Publications flagged `retracted=True` in Crossref `update-to` or OpenAlex `is_retracted` | `high` |
 
-3. **Full-pipeline verification**: Offline replay runs the real `verify_reference` + `compare_entry` + `assess_risk` pipeline while mocking only external network adapters from each case's snapshot.
+3. **Expanded adversarial blind-spot suite (`benchmarks/adversarial_v2.jsonl`)**: Adds **30 labeled positive cases** targeting hard edge cases and noisy API conditions not covered by the original 100-case set:
+
+| Category | Count | Target Failure Mode | Expected Minimum Risk |
+| --- | ---: | --- | --- |
+| `short_title_fabricated_authors` | 3 | Short titles (≤3 words) with 100% fabricated authors and no DOI | `medium` |
+| `fabricated_proceedings_editors` | 3 | `@proceedings` with 100% fabricated `editor` lists (`EDITOR_MISMATCH`) | `medium` |
+| `single_coauthor_swap_4` | 3 | 1-of-4 (25%) coauthor swaps with non-fuzzy fake surnames | `medium` |
+| `hyphenated_prefix_corruption` | 4 | Hyphenated/prefix polarity flips (`Self-Supervised`↔`Supervised`, `Sub-Linear`↔`Linear`, `Unidirectional`↔`Bidirectional`, `Semi-Supervised`↔`Supervised`) | `medium` |
+| `extreme_year_fabrication` | 3 | Verified articles/proceedings with extreme year errors (`abs(year_diff) >= 5`) | `medium` |
+| `fabricated_book` | 3 | Fabricated `@book` entries checked and missing across Open Library and scholarly registries | `medium` |
+| `dead_github_software_url` | 3 | Dead/404 GitHub software repository URLs | `medium` |
+| `cjk_non_latin_corruption` | 4 | CJK title polarity/antonym flips, 100% fabricated CJK authors, and fabricated CJK papers | `medium` / `high` |
+| `noisy_api_real_world` | 4 | Crossref titles containing `<i>`/`<sub>` HTML tags (with author swap, formula corruption, or retraction) + multi-DOI candidate ties hiding a coauthor swap | `medium` / `high` |
+
+Run offline replay on `adversarial_v2.jsonl`:
+
+```bash
+PYTHONPATH=src python scripts/benchmark_runner.py \
+  --mode offline \
+  --dataset benchmarks/adversarial_v2.jsonl \
+  --out-dir tmp/bench-adversarial-v2 \
+  --strict
+```
+
+4. **Full-pipeline verification**: Offline replay runs the real `verify_reference` + `compare_entry` + `assess_risk` pipeline while mocking only external network adapters from each case's snapshot.
 
 ## Target Release Exit Criteria
 
