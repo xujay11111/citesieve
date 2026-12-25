@@ -654,6 +654,8 @@ class _WorkbenchHandler(BaseHTTPRequestHandler):
         static_map = {
             "/": "index.html",
             "/index.html": "index.html",
+            "/i18n.js": "i18n.js",
+            "/helpers.js": "helpers.js",
             "/app.js": "app.js",
             "/batch.js": "batch.js",
             "/review.js": "review.js",
