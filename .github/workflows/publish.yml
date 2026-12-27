@@ -83,7 +83,7 @@ jobs:
           /tmp/smoke-venv/bin/citesieve --version
           /tmp/smoke-venv/bin/python -c "import pathlib, citesieve; from citesieve.workflow import verify_reference, create_server; pkg = pathlib.Path(citesieve.__file__).parent; assert (pkg / 'web' / 'index.html').is_file(); assert not (pkg / 'web' / '.gitkeep').exists(); assert (pkg / 'py.typed').is_file(); print(citesieve.__version__)"
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: python-package-distributions
           path: dist/
