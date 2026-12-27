@@ -6,7 +6,12 @@ import base64
 import copy
 import os
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any
+
+try:
+    from typing_extensions import TypedDict
+except ImportError:  # pragma: no cover - stdlib fallback when typing_extensions is absent
+    from typing import TypedDict  # type: ignore[no-redef]
 
 from citesieve import core, sources
 from citesieve.i18n import normalize_lang
