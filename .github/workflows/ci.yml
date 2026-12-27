@@ -74,13 +74,26 @@ jobs:
       - name: Verify MCP server tool registration
         run: |
           python - <<'PY'
-          import asyncio
+          import asyncio, inspect
           from citesieve.workflow.mcp_server import create_mcp_server
 
           server = create_mcp_server()
-          tools = asyncio.run(server.list_tools())
+          if hasattr(server, "list_tools"):
+              res = server.list_tools()
+              tools = asyncio.run(res) if inspect.isawaitable(res) else res
+          else:
+              tools = server._tool_manager.list_tools()
+          tools = getattr(tools, "tools", tools)
           names = {tool.name for tool in tools}
-          expected = {"audit_latex_project", "verify_bib", "check_citation", "export_bib_patch"}
+          expected = {
+              "audit_latex_project",
+              "verify_bib",
+              "check_citation",
+              "export_bib_patch",
+              "enrich_bib",
+              "check_claims",
+              "check_sources_health",
+          }
           missing = expected - names
           assert not missing, f"Missing MCP tools: {sorted(missing)} (got {sorted(names)})"
           print("Verified MCP tools:", sorted(names))

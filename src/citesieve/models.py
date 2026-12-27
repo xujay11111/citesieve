@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import Any, Literal, TypedDict
 
 SCHEMA_VERSION: int = 2
@@ -242,8 +243,8 @@ class SourceRecord:
 
     source: str
     title: str = ""
-    authors: list[str] = field(default_factory=list)
-    editors: list[str] = field(default_factory=list)
+    authors: list[str] = dataclass_field(default_factory=list)
+    editors: list[str] = dataclass_field(default_factory=list)
     year: str = ""
     doi: str = ""
     arxiv_id: str = ""
@@ -256,12 +257,12 @@ class SourceRecord:
     publisher: str = ""
     software_version: str = ""
     metadata_route: str = ""
-    publication_dates: dict[str, str] = field(default_factory=dict)
+    publication_dates: dict[str, str] = dataclass_field(default_factory=dict)
     linked_registry_doi: str = ""
     retracted: bool = False
     retraction_notice: str = ""
     raw_id: str = ""
-    extra: dict[str, Any] = field(default_factory=dict)
+    extra: dict[str, Any] = dataclass_field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -370,21 +371,21 @@ class VerificationResult:
     source: str | None = None
     match_score: int = 0
     api_data: dict[str, Any] | None = None
-    checks: dict[str, dict[str, Any]] = field(default_factory=dict)
-    issues: list[str] = field(default_factory=list)
-    issue_details: list[dict[str, Any]] = field(default_factory=list)
-    source_trace: list[dict[str, Any]] = field(default_factory=list)
-    candidates: list[dict[str, Any]] = field(default_factory=list)
-    original_fields: dict[str, Any] = field(default_factory=dict)
+    checks: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+    issues: list[str] = dataclass_field(default_factory=list)
+    issue_details: list[dict[str, Any]] = dataclass_field(default_factory=list)
+    source_trace: list[dict[str, Any]] = dataclass_field(default_factory=list)
+    candidates: list[dict[str, Any]] = dataclass_field(default_factory=list)
+    original_fields: dict[str, Any] = dataclass_field(default_factory=dict)
     hallucination_risk: dict[str, Any] | None = None
     follow_up: dict[str, Any] | None = None
     follow_up_constraints: dict[str, Any] | None = None
     evidence_id: str = ""
     arxiv_comparison: dict[str, Any] | None = None
-    arxiv_version_evidence: list[dict[str, Any]] = field(default_factory=list)
+    arxiv_version_evidence: list[dict[str, Any]] = dataclass_field(default_factory=list)
     retracted: bool = False
     acknowledged: bool = False
-    extra: dict[str, Any] = field(default_factory=dict)
+    extra: dict[str, Any] = dataclass_field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -493,8 +494,8 @@ class PatchHunk:
     line_start: int = 0
     line_end: int = 0
     reason: str = ""
-    evidence_ids: list[str] = field(default_factory=list)
-    source_urls: list[str] = field(default_factory=list)
+    evidence_ids: list[str] = dataclass_field(default_factory=list)
+    source_urls: list[str] = dataclass_field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {

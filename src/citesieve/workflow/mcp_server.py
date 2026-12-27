@@ -522,16 +522,19 @@ def tool_check_sources_health(
 
 
 def create_mcp_server() -> Any:
-    """Create a FastMCP stdio server registering CiteSieve's verification, enrichment, and claim tools."""
+    """Create an MCP stdio server registering CiteSieve's verification, enrichment, and claim tools."""
     try:
-        from mcp.server.fastmcp import FastMCP
-    except ImportError as exc:
-        raise RuntimeError(
-            "Optional MCP dependency is not installed. Install it with: "
-            "pip install 'citesieve[mcp]' (or run via uvx --with mcp citesieve mcp)"
-        ) from exc
+        from mcp.server.mcpserver import MCPServer as _MCPServerCls
+    except ImportError:
+        try:
+            from mcp.server.fastmcp import FastMCP as _MCPServerCls
+        except ImportError as exc:
+            raise RuntimeError(
+                "Optional MCP dependency is not installed. Install it with: "
+                "pip install 'citesieve[mcp]' (or run via uvx --with mcp citesieve mcp)"
+            ) from exc
 
-    server = FastMCP("citesieve")
+    server = _MCPServerCls("citesieve")
 
     @server.tool()
     def audit_latex_project(
