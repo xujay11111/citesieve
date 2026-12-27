@@ -1,4 +1,4 @@
-# CiteSieve Architecture & Cross-Module Contracts (`v0.3.0b1`)
+# CiteSieve Architecture & Cross-Module Contracts (`v0.3.0`)
 
 This document is the authoritative contract between CiteSieve's five subsystems:
 `core`, `sources`, `project`, `workflow`, and `web`. Every implementation and
@@ -262,7 +262,7 @@ Internal layout:
   "lang": "zh",
   "run": {
     "checked_at": "2026-12-09T18:00:00+00:00",
-    "tool_version": "0.3.0b1",
+    "tool_version": "0.3.0",
     "selected_input": "references.bib",
     "source_kind": "arxiv_bbl",
     "input_files": ["references.bib"],

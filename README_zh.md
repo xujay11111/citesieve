@@ -6,7 +6,7 @@
 
 ![人为修改的演示引用，DOI 与来源一致，题名却多了两个词](docs/assets/demo-zh.png)
 
-## 本机试用 · 0.3.0 Beta 1
+## 本机试用 · 0.3.0
 
 准备 Python 3.10 或更新版本和 Git，在虚拟环境中运行以下两条命令。
 
@@ -147,7 +147,7 @@ citesieve index update
 ```yaml
 repos:
   - repo: https://github.com/xujay11111/citesieve
-    rev: 1e31db4713c6d08770de86afd9971aab506ddd39
+    rev: v0.3.0
     hooks:
       - id: citesieve-changed
 ```
@@ -165,7 +165,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # 启用 changed-only: true 对比 GITHUB_BASE_REF 时必须设置
-      - uses: xujay11111/citesieve@1e31db4713c6d08770de86afd9971aab506ddd39
+      - uses: xujay11111/citesieve@v0.3.0
         with:
           path: main.tex
           lang: zh
@@ -177,7 +177,7 @@ jobs:
 
 ### 4. MCP Server 与 Coding Agent Skill
 
-CiteSieve 内置轻量级 stdio **MCP 服务**（`citesieve mcp`）以及适用于 Claude Code、Codex 与 Antigravity 的标准 **Agent Skill**（`skills/check-citations/SKILL.md`），对外提供 `audit_latex_project`、`verify_bib`、`check_citation` 与 `export_bib_patch` 四个工具。
+CiteSieve 内置轻量级 stdio **MCP 服务**（`citesieve mcp`，兼容 `mcp` 1.x 与 2.x）以及适用于 Claude Code、Codex 与 Antigravity 的标准 **Agent Skill**（`skills/check-citations/SKILL.md`），对外提供 `audit_latex_project`、`verify_bib`、`check_citation`、`export_bib_patch`、`enrich_bib`、`check_claims` 与 `check_sources_health` 工具。
 
 ---
 

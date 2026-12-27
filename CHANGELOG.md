@@ -4,6 +4,30 @@ All notable changes to CiteSieve are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- **Domain Registries & Local Retraction Watch Index**:
+  - Added **INSPIRE-HEP** (physics/astrophysics) and **zbMATH Open** (mathematics) Tier-2 domain-routed adapters (`sources/domain.py`).
+  - Added optional local **Retraction Watch** SQLite index (`sources/retractions.py`) with O(1) DOI/PMID/title lookups, distinguishing retractions from expressions of concern, manageable via `citesieve index status` and `citesieve index update --retraction-watch|--all`.
+- **SQLite WAL Cache, Connection Pooling & Multi-DOI Batching**:
+  - Upgraded disk caching to a thread-safe SQLite WAL store (50,000-row LRU, zlib-compressed payloads, explicit short-TTL negative 404 caching, and `Runtime.offline` mode).
+  - Added per-`Runtime` persistent HTTP/HTTPS keep-alive connection pooling (`HTTPConnectionPool`) and `fetch_openalex_doi_batch()` pre-fetching in `pipeline.py`, alongside `fetch_pmid` Phase-1 routing and Crossref `select=` payload trimming.
+- **Resumable Web Workbench Jobs & Enhanced Claim Checking**:
+  - Added true partial-job resumption (`POST /api/jobs/<id>/resume`) verifying unchecked entries and unlocking exports on completion, `ETag` / `?since_version=` polling, determinate Phase-2 follow-up progress, and `base_fingerprint` optimistic locking.
+  - Parallelized LLM claim checks with 429/5xx backoff, reasoning-model `temperature` compatibility (`o1`/`o3`/`o4`/`gpt-5`), manual citing-sentence input fallback in the Web UI, and expanded abstract aggregation (Semantic Scholar, OpenReview, DataCite, arXiv HTML).
+- **Expanded MCP Server (`mcp` 1.x & 2.x) & Container Packaging**:
+  - Added `enrich_bib`, `check_claims`, and `check_sources_health` MCP tools, `compact`/`include_ok`/`bib_files`/`path=` options, typed `BibFieldChange` schema (`typing_extensions.TypedDict` for Pydantic v2 on Python <3.12), and dual compatibility with `mcp 2.x` (`MCPServer`) and `mcp 1.x` (`FastMCP`).
+  - Added `Dockerfile`, `docker-compose.yml` (with optional GROBID profile), `.github/dependabot.yml`, `mypy` strict CI checks on Layer-0 modules, Python 3.13 CI coverage, and `benchmarks/adversarial_v2.jsonl` (30 new cases covering CJK, `@book`/`@proceedings`, editor swaps, 1-of-4 coauthor swaps, hyphenated prefixes, and noisy HTML titles; 100% recall).
+
+### Changed & Refactored
+- **Layer-0 Normalization & Typed Contracts**: Consolidated duplicated `core/` and `sources/_text.py` normalization functions into pure-stdlib Layer-0 `citesieve.text`; added `TypedDict` contracts in `models.py` and locale-independent `reason_codes` in `assess_risk()`.
+- **Workflow & Frontend Modularization**: Extracted shared `workflow/runner.py` across CLI/Batch/MCP/Jobs; decomposed `_verify_reference_impl` (880 → 66 lines, CC 266 → 13) and `followup.py`; split `web/app.js` into zero-build `web/i18n.js` (453/453 zh/en key parity) and `web/helpers.js` with incremental `data-key` DOM card reconciliation, full `data-i18n-aria`/`placeholder` coverage, and `prefers-reduced-motion` support.
+
+### Fixed
+- **Accuracy & Calibration**: Closed risk-triage false-negative bypasses (short-title 100% fabricated authors, `EDITOR_MISMATCH`, 1-of-4 coauthor swaps, hyphenated-prefix contrasts like `Self-Supervised`↔`Supervised`, explicit-404 `@book`/GitHub URLs, guarded extreme year diffs) paired with false-positive reductions (HTML/JATS stripping, book-vs-review guard, acronym-digit dedup, East Asian hyphenated given names, ordered initial subsequences, Workshop/Findings & journal-series guards, and generalized 6-source corroboration cutting public review burden).
+- **Security & Parsing**: Hardened SSRF protection with IP-pinned HTTP(S) handlers, fail-closed DNS, per-hop `_GrobidRedirectHandler` blocking cloud metadata, secret scrubbing on traces, per-route server body limits, and archive member/extension bounds. Fixed `bib_patch.py` (`%` comments, `\"` escaping, `@string` preservation, CRLF), GROBID (`teiCoordinates=biblStruct`, titleless journals), Vancouver/CJK PDF parsing, LaTeX/BBL edge cases, Crossref `updated-by` vs `update-to` retraction direction, OpenReview `Withdrawn`/`Rejected` status, HTML report appendix filtering, `_cmd_enrich` Pass-2 parity, and `action.yml` `citesieve-version` precedence.
+
 ## [0.3.0b1] - 2026-12-20
 
 ### Added

@@ -44,7 +44,7 @@ inputs:
     required: false
     default: "3.11"
   citesieve-version:
-    description: "Optional version spec for citesieve (e.g. '==0.3.0b1'); empty installs from action checkout or latest"
+    description: "Optional version spec for citesieve (e.g. '==0.3.0'); empty installs from action checkout or latest"
     required: false
     default: ""
   openalex-api-key:

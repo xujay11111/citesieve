@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "citesieve"
-version = "0.3.0b1"
+version = "0.3.0"
 description = "Evidence-linked citation verification, hallucination triage, and format-preserving BibTeX auditing for academic papers."
 readme = "README.md"
 license = { text = "MIT" }

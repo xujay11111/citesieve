@@ -690,7 +690,7 @@ describe("CiteSieve Web Workbench — Optimization Regressions", () => {
 
   it("binds all data-i18n-aria and data-i18n-placeholder keys in both zh and en, adds reduced-motion CSS, and updates demo.json version", () => {
     const demo = JSON.parse(fs.readFileSync(path.join(WEB_DIR, "demo.json"), "utf8"));
-    assert.equal(demo.report.run.tool_version, "0.3.0b1");
+    assert.equal(demo.report.run.tool_version, "0.3.0");
 
     const ariaKeys = [...html.matchAll(/data-i18n-aria="([^"]+)"/g)].map((m) => m[1]);
     const phKeys = [...html.matchAll(/data-i18n-placeholder="([^"]+)"/g)].map((m) => m[1]);

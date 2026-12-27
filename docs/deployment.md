@@ -115,7 +115,7 @@ To catch broken or fabricated citations before they are committed to a LaTeX rep
 ```yaml
 repos:
   - repo: https://github.com/xujay11111/citesieve
-    rev: 1e31db4713c6d08770de86afd9971aab506ddd39
+    rev: v0.3.0
     hooks:
       - id: citesieve-changed
 ```
@@ -132,7 +132,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # Required when changed-only: true diffs against GITHUB_BASE_REF
-      - uses: xujay11111/citesieve@1e31db4713c6d08770de86afd9971aab506ddd39
+      - uses: xujay11111/citesieve@v0.3.0
         with:
           path: main.tex
           lang: en
@@ -140,7 +140,7 @@ jobs:
           changed-only: "true"
 ```
 
-> **Note**: Always set `fetch-depth: 0` on `actions/checkout@v4` whenever `changed-only: true` is enabled so `git diff` can resolve the pull request base commit (`GITHUB_BASE_REF`). To pin a specific PyPI release inside the action, pass `citesieve-version: "==0.3.0b1"`; leaving it empty installs from the checked-out action repository.
+> **Note**: Always set `fetch-depth: 0` on `actions/checkout@v4` whenever `changed-only: true` is enabled so `git diff` can resolve the pull request base commit (`GITHUB_BASE_REF`). To pin a specific PyPI release inside the action, pass `citesieve-version: "==0.3.0"`; leaving it empty installs from the checked-out action repository.
 
 ---
 

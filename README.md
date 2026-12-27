@@ -6,7 +6,7 @@
 
 ![A deliberately altered demo citation has the right DOI but two extra words in its title](docs/assets/demo-en.png)
 
-## Try the local workbench · 0.3.0 Beta 1
+## Try the local workbench · 0.3.0
 
 With Python 3.10+ and Git installed, run these commands in a virtual environment.
 
@@ -88,7 +88,7 @@ The extraction preview shows up to 25 entries per page. Use **Check first** for 
 
 ## Key Capabilities
 
-| Capability | CiteSieve (`v0.3.0b1`) |
+| Capability | CiteSieve (`v0.3.0`) |
 | --- | --- |
 | **Zero-Config Local Engine** | Pure Python concurrent engine; no Node.js, no mandatory LLM API, zero telemetry |
 | **11 Authoritative Sources** | Crossref, DataCite, OpenAlex, arXiv (`id_list` batch + v1–v5 history), OpenReview (v2 + v1), ACL Anthology (optional local SQLite FTS5), DBLP, Semantic Scholar, **Europe PMC** (BioMed + retractions), **Open Library** (Books), GitHub CFF/Releases |
@@ -154,7 +154,7 @@ Add to `.pre-commit-config.yaml` to audit modified BibTeX entries automatically 
 ```yaml
 repos:
   - repo: https://github.com/xujay11111/citesieve
-    rev: 1e31db4713c6d08770de86afd9971aab506ddd39
+    rev: v0.3.0
     hooks:
       - id: citesieve-changed
 ```
@@ -172,7 +172,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # Required when changed-only: true diffs against GITHUB_BASE_REF
-      - uses: xujay11111/citesieve@1e31db4713c6d08770de86afd9971aab506ddd39
+      - uses: xujay11111/citesieve@v0.3.0
         with:
           path: main.tex
           lang: en
@@ -184,7 +184,7 @@ jobs:
 
 ### 5. MCP Server & Coding Agent Skill
 
-CiteSieve ships both a lightweight stdio **MCP server** (`citesieve mcp`) and a standard **Agent Skill** (`skills/check-citations/SKILL.md`) for Claude Code, Codex, and Antigravity, exposing `audit_latex_project`, `verify_bib`, `check_citation`, and `export_bib_patch`.
+CiteSieve ships both a lightweight stdio **MCP server** (`citesieve mcp`, compatible with `mcp` 1.x and 2.x) and a standard **Agent Skill** (`skills/check-citations/SKILL.md`) for Claude Code, Codex, and Antigravity, exposing `audit_latex_project`, `verify_bib`, `check_citation`, `export_bib_patch`, `enrich_bib`, `check_claims`, and `check_sources_health`.
 
 ---
 
